@@ -59,10 +59,10 @@ test('an agent\'s lines: its turn, its last step, and how it ended', () => {
   assert.equal(agents.tasks()[0].lastTool, 'mcp__linear__list_issues');
   assert.equal(agents.noteLine(CHILD, 'item/started', { item: { type: 'agentMessage', id: 'msg-1' } }), false, 'words are not a step');
   tick(4000);
-  assert.equal(agents.noteLine(CHILD, 'turn/completed', { threadId: CHILD, turn: { id: 'turn-c1', status: 'completed' } }), false, 'its turn ending is not the agent ending');
+  assert.equal(agents.noteLine(CHILD, 'turn/completed', { threadId: CHILD, turn: { id: 'turn-c1', status: 'completed' } }), true);
   assert.equal(agents.turnOf(CHILD), null);
-  assert.equal(agents.tasks()[0].status, 'running');
-  // The parent's `wait` call says it finished, and with what.
+  assert.equal(agents.tasks()[0].status, 'completed');
+  // The parent's `wait` call can fill in what the agent found later.
   assert.equal(agents.noteItem(call('wait', { status: 'completed', receiverThreadIds: [CHILD], agentsStates: { [CHILD]: { status: 'completed', message: 'All 746 pass.\nNothing flaky.' } } })), true);
   const [t] = agents.tasks();
   assert.deepEqual([t.status, t.summary, t.endedAt], ['completed', 'All 746 pass.', 5000]);
@@ -111,6 +111,20 @@ test('activity lines keep an agent\'s state current, and can be all that is know
   assert.equal(agents.has(OTHER), true);
   assert.equal(agents.rowOf(OTHER), null, 'no row is known for it, so its steps have nowhere to go');
   assert.deepEqual([agents.tasks()[1].description, agents.tasks()[1].agentType], ['Agent', 'worker']);
+});
+
+test('agent messages do not add the parent to the drawer or revive a finished agent', () => {
+  const agents = createAgents({ rootThread: () => PARENT });
+  const activity = (kind, agentThreadId) => ({ type: 'subAgentActivity', id: 'activity', kind, agentThreadId, agentPath: '/root/worker' });
+  assert.equal(agents.noteItem(activity('interacted', PARENT)), false);
+  assert.equal(agents.noteItem(activity('started', PARENT)), false);
+  agents.noteItem(activity('started', CHILD));
+  agents.noteLine(CHILD, 'turn/completed', { turn: { id: 'turn-1', status: 'completed' } });
+  assert.equal(agents.noteItem(activity('interacted', CHILD)), false);
+  assert.deepEqual(agents.tasks().map((task) => [task.taskId, task.status]), [[CHILD, 'completed']]);
+  agents.noteLine(CHILD, 'turn/started', { turn: { id: 'turn-2' } });
+  assert.equal(agents.noteLine(CHILD, 'turn/completed', { turn: { id: 'turn-1', status: 'completed' } }), false);
+  assert.deepEqual(agents.turnOf(CHILD), { threadId: CHILD, turnId: 'turn-2' });
 });
 
 test('a running agent that says nothing is found, and only until it speaks', () => {

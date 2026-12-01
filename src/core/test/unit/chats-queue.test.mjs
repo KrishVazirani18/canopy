@@ -252,3 +252,21 @@ test('a waiting message can be moved: the queue goes out in the new order', asyn
   sB.finish(); tick();
   assert.deepEqual(sB.sentTo.map((m) => m.text), ['three']);
 });
+
+test('a queued message is counted when it goes out, once; one taken back out of the queue is not counted here', async (t) => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  t.after(() => mock.timers.reset());
+  const counted = [], sessions = [];
+  const h = new ChatHost({ create: (o) => { const s = new Stub(o); sessions.push(s); return s; }, send: () => {}, onQueuedSent: (sid, item) => counted.push(item.text), maxIdle: 8 });
+  const a = await h.open('/p/a', null);
+  const s = sessions[0];
+  s.busy = true;
+  h.queueAdd(a.sid, 'goes out later', []);
+  const { queue } = h.queueAdd(a.sid, 'taken back to steer', []);
+  assert.deepEqual(counted, [], 'nothing is counted while it waits');
+  h.queueRemove(a.sid, queue[1].id); // steering or editing takes it out and sends it the normal way, counted there
+  s.finish(); tick();
+  assert.deepEqual(counted, ['goes out later']);
+  s.finish(); tick();
+  assert.deepEqual(counted, ['goes out later'], 'counted once');
+});

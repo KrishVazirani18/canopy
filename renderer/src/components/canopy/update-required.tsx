@@ -2,12 +2,15 @@
 // (src/core/app-update.mjs: minVersion). One message, in the release's own words, and one button that downloads the
 // update if that has not happened yet, installs it and restarts. Chats that are working are waited for; the screen
 // says so. It only ever appears after a feed was read in this run, so being offline never brings it up, and when the
-// update cannot be downloaded or installed, "Not now" lets Canopy be used all the same.
+// update cannot be downloaded or installed, "Not now" lets Canopy be used all the same, for an hour (SNOOZE_MS).
+//
+// When Canopy can install it, it starts at once: the screen opens already downloading, with how far along it is, and
+// restarts when it's done. There is nothing to decide, so there is no button to press first.
 //
 // Laid out like Canopy's other full-window stops (App.tsx: Install Claude Code, Canopy couldn't start): the mark, a
 // title, a line or two, one button. Under it, room kept for what is going on and, only when the update cannot be had,
 // "Not now", so nothing shifts.
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Dialog as DialogPrimitive } from 'radix-ui';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
@@ -16,13 +19,29 @@ import { requiredView } from '@/lib/app-update-words';
 import { useWorkingChats } from '@/lib/chats';
 import { Logo } from './logo';
 
+/** How long "Not now" puts a required update aside: it comes back after this, and on the next launch. */
+export const SNOOZE_MS = 60 * 60_000;
+
 export function UpdateRequired() {
   const status = useAppUpdate();
   const working = useWorkingChats();
   const [asked, setAsked] = useState(false);      // the button was pressed: install as soon as it can be
-  const [notNow, setNotNow] = useState<string | null>(null); // the version "Not now" was said to, after it could not be installed
+  // The version "Not now" was said to (after it could not be installed), and until when.
+  const [notNow, setNotNow] = useState<{ version: string; until: number } | null>(null);
   const required = status?.required ?? null;
-  const open = !!status && !!required && notNow !== required.version;
+  const snoozed = !!required && !!notNow && notNow.version === required.version && Date.now() < notNow.until;
+  const open = !!status && !!required && !snoozed;
+  // A snooze runs out by itself: the screen comes back an hour later without anything else having to happen.
+  useEffect(() => {
+    if (!notNow) return;
+    const t = setTimeout(() => setNotNow(null), Math.max(0, notNow.until - Date.now()));
+    return () => clearTimeout(t);
+  }, [notNow]);
+  // Installable: start right away, so the screen shows the download under way instead of a button to press.
+  const installable = !!status?.canInstall && !!required;
+  useEffect(() => {
+    if (open && installable && !asked && !status?.error) { setAsked(true); void appUpdate.installRequired(); }
+  }, [open, installable, asked, status?.error]);
   if (!status || !required) return null;
   const view = requiredView(status, asked, working);
 
@@ -31,7 +50,7 @@ export function UpdateRequired() {
     setAsked(true);
     void appUpdate.installRequired();
   };
-  const later = () => { setAsked(false); setNotNow(required.version); void appUpdate.cancelRequired(); };
+  const later = () => { setAsked(false); setNotNow({ version: required.version, until: Date.now() + SNOOZE_MS }); void appUpdate.cancelRequired(); };
 
   return (
     <DialogPrimitive.Root open={open}>
@@ -45,6 +64,9 @@ export function UpdateRequired() {
               <Logo className="mb-5 size-10 text-brand" />
               <DialogPrimitive.Title className="mb-1.5 text-display">Update required</DialogPrimitive.Title>
               <p id="update-required-message" className="text-ui text-muted-foreground">{view.message}</p>
+              {status.notesUrl && (
+                <button type="button" onClick={() => { window.open(status.notesUrl!); }} className="mt-1 rounded text-small text-muted-foreground underline-offset-[0.18em] hover:text-foreground hover:underline">What’s new</button>
+              )}
               <Button autoFocus aria-disabled={view.busy || undefined} className="mt-6 min-w-36 aria-disabled:pointer-events-none aria-disabled:opacity-60"
                 onClick={() => { if (!view.busy) go(); }}>
                 {view.busy && <Spinner className="size-4" />}{view.button}

@@ -88,8 +88,9 @@ export class ChatHost {
    *   onUsed?: (feature: string) => void, maxIdle?: number }} opts
    *   `onUsed`: something of the host's own was used (today: 'notification_clicked'), for usage stats. A name, nothing more.
    */
-  constructor({ create, send, notify, badge, isFocused, isOnScreen, onEvent, onStatus, onUsed, maxIdle = 8 }) {
+  constructor({ create, send, notify, badge, isFocused, isOnScreen, onEvent, onStatus, onUsed, onQueuedSent, maxIdle = 8 }) {
     this.send = send;
+    this.onQueuedSent = typeof onQueuedSent === 'function' ? onQueuedSent : () => {}; // a queued message went out (telemetry counts it then)
     this.notify = notify ?? (() => {});
     this.badge = badge ?? (() => {});
     this.isFocused = isFocused ?? (() => true);
@@ -236,6 +237,7 @@ export class ChatHost {
     const next = q.items.shift();
     q.v++;
     const r = s.send(next.text, next.images);
+    try { this.onQueuedSent(sid, next); } catch { /* counting never stops a send */ }
     // The window shows what went out (a chat off screen reads it from its transcript when you come back). `uuid` is
     // the message's id in the conversation, so its bubble can be edited.
     if (this.#visible(sid) || this.cached.has(sid)) this.send('session:event', { sid, kind: 'queue', ...this.queueOf(sid), sent: { ...next, uuid: r?.id ?? null } });

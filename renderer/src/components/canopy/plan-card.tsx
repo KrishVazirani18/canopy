@@ -7,7 +7,6 @@ import { useContext, useSyncExternalStore } from 'react';
 import { MapIcon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { MessageResponse } from '@/components/ai-elements/message';
-import { choices } from '@/lib/choices';
 import { MODE_SHORT, buildIt, modeAfterPlan, outcomeWord, planTextOf, type PlanItem } from '@/lib/plan';
 import { StoreContext } from '@/lib/store';
 import { AllowButton, Clamp, Shell } from './permission-card';
@@ -30,8 +29,7 @@ export function PlanCard({ item }: { item: PlanItem }) {
     <Shell resolved={false} icon={MapIcon} title="Plan ready">
       <div className="prose-reply prose-compact max-h-[28rem] overflow-y-auto"><MessageResponse>{plan}</MessageResponse></div>
       <div className="mt-4 flex flex-wrap items-center gap-2">
-        {/* The mode it builds in becomes your pick too, so the next chat does not start in Plan by surprise. */}
-        <AllowButton inView onClick={() => { choices.mode = buildIt(store, item); }}>Build it</AllowButton>
+        <AllowButton inView onClick={() => { buildIt(store, item); }}>Build it</AllowButton>
         <Button variant="ghost" onClick={() => window.dispatchEvent(new Event('canopy:focus-composer'))}>Keep planning</Button>
         <span className="ml-auto text-small text-faint">Builds in {MODE_SHORT[mode] ?? MODE_SHORT.default}</span>
       </div>

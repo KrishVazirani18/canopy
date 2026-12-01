@@ -257,3 +257,16 @@ test('the two toasts', () => {
   assert.equal(W.updateToast({ kind: 'updated', version: '0.1.1' }).title, 'Canopy updated to 0.1.1');
   assert.equal(W.updateToast({ kind: 'rolled-back', version: '0.1.2' }).title, 'Canopy 0.1.2 didn’t start');
 });
+
+test('a release names one zip per kind of Mac beside the universal one, and both read back as Canopy expects', () => {
+  const zip = { sha256: 'a'.repeat(64), size: 230 };
+  const zips = { arm64: { sha256: 'b'.repeat(64), size: 115 }, x64: { sha256: 'c'.repeat(64), size: 120 } };
+  const feed = makeFeed({ version: '0.1.4', notes: '', zip, zips, previous: null });
+  assert.equal(feed.zipUrl, info.zipUrl('0.1.4'), 'the universal zip stays for Canopy 0.1.3 and older');
+  assert.equal(feed.zips.arm64.url, 'https://github.com/KrishVazirani18/canopy/releases/download/v0.1.4/Canopy-0.1.4-mac-arm64.zip');
+  assert.equal(feed.zips.x64.url, info.zipUrl('0.1.4', undefined, 'x64'));
+  assert.equal(parseFeed(JSON.stringify(feed), { arch: 'arm64' }).zipSize, 115);
+  assert.equal(parseFeed(JSON.stringify(feed), { arch: 'x64' }).zipSha256, 'c'.repeat(64));
+  assert.equal(info.notesUrl('0.1.4'), 'https://github.com/KrishVazirani18/canopy/releases/tag/v0.1.4');
+  assert.equal(makeFeed({ version: '0.1.4', notes: '', zip, previous: null }).zips, undefined, 'a one-Mac release (--arch) has no zips');
+});

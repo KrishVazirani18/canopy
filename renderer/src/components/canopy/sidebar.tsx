@@ -134,7 +134,7 @@ function ProjectMenu({ dir, name, chats, git, open, onOpenChange, onNew, onRemov
 }
 
 /** A project's header row: the fold toggle, plus "…" and new-chat controls that show on hover, on focus, and for as long as the menu is open. */
-function ProjectRow({ dir, name, chats, open, active, alert, onToggle, onNew, onRemove, onAutoSort }: { dir: string; name: string; chats: number; open: boolean; active: boolean; alert?: boolean; onToggle: () => void; onNew: () => void; onRemove: () => void; onAutoSort?: () => void }) {
+function ProjectRow({ dir, name, chats, open, active, alert, busy, onToggle, onNew, onRemove, onAutoSort }: { dir: string; name: string; chats: number; open: boolean; active: boolean; alert?: boolean; busy?: boolean; onToggle: () => void; onNew: () => void; onRemove: () => void; onAutoSort?: () => void }) {
   const [git, setGit] = useState<GitInfo | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const asked = useRef(0);
@@ -156,7 +156,8 @@ function ProjectRow({ dir, name, chats, open, active, alert, onToggle, onNew, on
       <button onClick={onToggle} aria-expanded={open}
         className="flex h-9 min-w-0 flex-1 items-center gap-3 pr-2 pl-3 text-left text-[14px] leading-5 group-hover:pr-16 group-focus-within:pr-16 group-data-[menu-open]:pr-16">
         <Icon className={cn('size-4 shrink-0', active ? 'text-foreground' : 'text-muted-foreground')} />
-        <span className="min-w-0 flex-1 truncate">{name}</span>
+        {/* Folded with a chat inside still working: the name carries the green shimmer a working chat's title does. */}
+        <span className={cn('min-w-0 flex-1 truncate', busy && !alert && 'working-line font-medium')}>{name}</span>
         {/* Folded with a chat inside that needs you: the same green dot, so nothing hides in a folder. */}
         {alert && <span role="img" aria-label="A chat in here needs you" className="mr-1.5 size-2 shrink-0 rounded-full bg-brand group-hover:hidden group-focus-within:hidden group-data-[menu-open]:hidden" />}
       </button>
@@ -297,6 +298,7 @@ export function Sidebar(props: Props) {
   const pinnedIds = usePinned();
   const statuses = useChatList();
   const looking = new Set(statuses.filter((c) => c.state === 'needs-you' || c.failed).map((c) => c.sessionId));
+  const busyIds = new Set(statuses.filter((c) => c.state !== 'needs-you' && (c.state === 'working' || (c.helpers ?? 0) > 0)).map((c) => c.sessionId));
   const markedForBadge = useMarkedUnread();
   // Dragging, within a list only: a project among the projects, a chat among the chats of its own list (Pinned, a
   // project's, or Recents). A list of chats sorts itself by your last message until you drag in it; then it keeps your
@@ -488,7 +490,7 @@ export function Sidebar(props: Props) {
                   {lineAt('projects', projects.indexOf(p)) && <DropLine top />}
                   {projects.indexOf(p) === projects.length - 1 && lineAt('projects', projects.length) && <DropLine />}
                   <div {...dragFrom('projects', p.dir)}>
-                  <ProjectRow dir={p.dir} name={name} chats={sessions.length} open={open} active={p.dir === activeDir} alert={!open && sessions.some((x) => looking.has(x.id))}
+                  <ProjectRow dir={p.dir} name={name} chats={sessions.length} open={open} active={p.dir === activeDir} alert={!open && sessions.some((x) => looking.has(x.id))} busy={!open && sessions.some((x) => busyIds.has(x.id))}
                     onToggle={() => setExpanded({ ...expanded, [p.dir]: !open })} onNew={() => onNew(p.dir)} onRemove={() => { feature('project_removed'); onRemoveProject(p.dir); }}
                     onAutoSort={chatOrders[key] ? () => clearChatOrder(key) : undefined} />
                   </div>

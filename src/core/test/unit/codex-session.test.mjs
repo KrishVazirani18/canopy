@@ -385,6 +385,19 @@ test('with no mode chosen a chat is Ask, and Full Access needs allowBypass even 
   assert.equal(fake.sent('turn/start')[0].params.approvalPolicy, 'on-request');
 });
 
+test('a reopened chat uses Full Access from warm-up through the first turn', async () => {
+  const { s, fake, w } = make({ resume: CHAT, permissionMode: 'bypassPermissions', allowBypass: true }, { known: [CHAT] });
+  assert.equal((await s.warm()).ok, true);
+  assert.equal(fake.sent('thread/resume')[0].params.sandbox, 'danger-full-access');
+  assert.equal(w.find('init').permissionMode, 'bypassPermissions');
+
+  s.send('go');
+  await idle(w);
+  const turn = fake.sent('turn/start')[0].params;
+  assert.deepEqual(turn.approvalPolicy, ASK_ALL);
+  assert.deepEqual(turn.sandboxPolicy, { type: 'dangerFullAccess' });
+});
+
 test('the mode travels with every turn, so a change made between turns applies to the next one', async () => {
   const { s, fake, w } = make({ allowBypass: true });
   s.send('one');

@@ -13,7 +13,7 @@ const require = createRequire(import.meta.url);
 const packageRoot = new URL('./out/Default/gen/src/', pathToFileURL(require.resolve('chrome-devtools-mcp/package.json')));
 const moduleAt = (name) => import(new URL(name, packageRoot));
 await moduleAt('utils/polyfill.js');
-const [{ BrowserManager }, { McpServer }, { ServerConfig }, { StdioServerTransport }] = await Promise.all([
+const [{ BrowserManager }, { McpServer }, { ServerConfig }, { StdioServerTransport, puppeteer }] = await Promise.all([
   moduleAt('BrowserManager.js'), moduleAt('index.js'), moduleAt('config/ServerConfig.js'), moduleAt('third_party/index.js'),
 ]);
 
@@ -21,9 +21,31 @@ const config = ServerConfig.create({
   cliArgs: { autoConnect: true, usageStatistics: false, performanceCrux: false, pageIdRouting: true },
   env: {},
 });
-const browser = new BrowserManager(config, {});
+// Chrome asks the user to Allow every new debugging connection, so keep one open for the life of the app.
+// The pinned manager pings Chrome and drops the socket after one missed pong, which happens across
+// sleep and wake. Chrome quitting still closes the local socket, so the ping adds nothing here.
+const browser = {
+  current: null,
+  connecting: null,
+  async ensureBrowser() {
+    if (this.current?.connected) return this.current;
+    this.connecting ??= puppeteer.connect({
+      channel: 'chrome', targetFilter: BrowserManager.makeTargetFilter(false), defaultViewport: null, handleDevToolsAsPage: true,
+    }).then((connected) => { this.current = connected; return connected; }, (error) => {
+      throw new Error('Could not connect to Chrome. Check if Chrome is running and remote debugging is enabled by going to chrome://inspect/#remote-debugging.', { cause: error });
+    }).finally(() => { this.connecting = null; });
+    return this.connecting;
+  },
+  async close() {
+    const connected = this.current;
+    this.current = null;
+    if (connected?.connected) await connected.disconnect().catch(() => {});
+  },
+};
 const portFile = path.join(os.homedir(), 'Library', 'Application Support', 'Google', 'Chrome', 'DevToolsActivePort');
+const [socketPath, connectionMarker] = process.argv.slice(2);
 const allowBrowser = chromeAccess({
+  connectionMarker,
   ready: async () => {
     try { return /^\d+\r?\n\/devtools\/browser\//.test(await readFile(portFile, 'ascii')); } catch { return false; }
   },
@@ -74,7 +96,6 @@ async function serve(input, output, interactive) {
   await server.connect(transport);
 }
 
-const socketPath = process.argv[2];
 let closing = false;
 async function shutdown() {
   if (closing) return;

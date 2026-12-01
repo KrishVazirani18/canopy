@@ -522,6 +522,44 @@ test('an agent that says nothing is asked for its lines, and let go of when it e
   await idle(heard.w);
 });
 
+test('Stop finds an active Codex agent whose start notification the parent missed', async () => {
+  const script = (child, turn) => {
+    child.startTurn();
+    child.userItem(turn.params.input);
+    child.note('item/completed', { threadId: child.threadId, turnId: turn.id, item: {
+      type: 'subAgentActivity', id: 'spawn', kind: 'started', agentThreadId: CHILD, agentPath: '/root/worker',
+    } });
+  };
+  const { s, fake, w } = make({ extended: ['tasks'] }, { script, known: [CHILD] });
+  fake.turnsOf[CHILD] = [{ id: 'turn-c1', status: 'inProgress', items: [] }];
+  s.send('use an agent');
+  await w.waitFor('tasks', { ms: 3000 });
+  const child = fake.last;
+  fromChild(child, 'item/completed', { turnId: 'turn-c1', item: {
+    type: 'subAgentActivity', id: 'message', kind: 'interacted', agentThreadId: child.threadId, agentPath: '/root',
+  } });
+  assert.deepEqual(await s.stopTask(CHILD), { ok: true, pending: true });
+  await until(() => fake.sent('turn/interrupt').length === 1, 3000, 'the stop to go out');
+  assert.deepEqual(fake.sent('turn/interrupt')[0].params, { threadId: CHILD, turnId: 'turn-c1' });
+  assert.deepEqual(s.snapshot().tasks.map((t) => t.taskId), [CHILD]);
+  fromChild(child, 'turn/completed', { turn: { id: 'turn-c1', items: [], status: 'interrupted' } });
+  await until(() => s.snapshot().tasks[0].status === 'stopped', 3000, 'the agent to be marked stopped');
+  assert.equal((await s.stopTask(CHILD)).code, 'not-found');
+  assert.equal(s.busy, true, 'the parent turn is still running');
+  child.playText('done');
+  await idle(w);
+});
+
+test('an agent that already finished before it was followed is removed from the running list', async () => {
+  const { s, fake, w } = make({ extended: ['tasks'], timeouts: { agentQuiet: 10 } }, { script: agentTurn, known: [CHILD] });
+  fake.turnsOf[CHILD] = [{ id: 'turn-c1', status: 'completed', items: [] }];
+  s.send('use an agent');
+  await w.waitFor((e) => e.kind === 'tasks' && e.tasks[0]?.status === 'completed', { ms: 3000 });
+  assert.equal(fake.sent('turn/interrupt').length, 0);
+  fake.last.playText('done');
+  await idle(w);
+});
+
 test('when the chat\'s process dies its agents are marked stopped, not left running forever', async () => {
   const { s, fake, w } = make({ extended: ['tasks'], autoRestart: false }, { script: agentTurn });
   s.send('use an agent');

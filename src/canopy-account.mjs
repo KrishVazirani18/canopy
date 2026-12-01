@@ -206,9 +206,14 @@ export class CanopyAccount {
     if (s.expires - 300 > Date.now() / 1000) { this.seen(s.access, this.d.load?.()?.id); return this.view(); }
     const r = await this.token('refresh_token', { refresh_token: s.refresh });
     if (r.error === 'expired') { this.forget(); return this.view(); } // signed out elsewhere: ask again
-    if (!r.error) await this.keep(r);
+    if (!r.error) await this.keep(r); // keep() notes that you're here
     this.emit();
     return this.view();
+  }
+
+  /** While Canopy stays open (it often does for days): note again that you're here, renewing the session if needed. */
+  async touch() {
+    try { const access = await this.access(); if (access) this.seen(access, this.d.load?.()?.id); } catch { /* next time */ }
   }
 
   /** A current access token: the kept one, renewed first if it's about to run out. null when signed out. */

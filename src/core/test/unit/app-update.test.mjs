@@ -409,3 +409,22 @@ test('it checks every hour, and a nudge checks only once the last check is half 
   updater.nudge(); // stopped: nothing
   assert.equal(fetches(), 2);
 });
+
+// ---- one zip per kind of Mac ----
+
+test('a feed with a zip for this kind of Mac uses it; the universal one is for Macs without one', () => {
+  const sha = (c) => c.repeat(64);
+  const text = JSON.stringify({
+    ...feedOf(), zipUrl: 'https://example.com/v/Canopy-0.2.0-mac.zip', zipSha256: sha('a'), zipSize: 230,
+    zips: { arm64: { url: 'https://example.com/v/Canopy-0.2.0-mac-arm64.zip', sha256: sha('b'), size: 115 } },
+  });
+  const arm = parseFeed(text, { arch: 'arm64' });
+  assert.equal(arm.zipUrl, 'https://example.com/v/Canopy-0.2.0-mac-arm64.zip');
+  assert.equal(arm.zipSha256, sha('b'));
+  assert.equal(arm.zipSize, 115);
+  const intel = parseFeed(text, { arch: 'x64' });
+  assert.equal(intel.zipUrl, 'https://example.com/v/Canopy-0.2.0-mac.zip', 'no x64 zip: the universal one');
+  assert.equal(intel.zipSize, 230);
+  const broken = JSON.stringify({ ...JSON.parse(text), zips: { arm64: { url: 'https://example.com/x.zip', sha256: 'nope' } } });
+  assert.equal(parseFeed(broken, { arch: 'arm64' }).zipSha256, sha('a'), 'an incomplete entry is passed over');
+});

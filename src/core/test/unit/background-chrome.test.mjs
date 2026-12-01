@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -81,13 +84,21 @@ test('pinned MCP starts without Chrome and provides its normal tools and a setup
   assert.deepEqual(await exited, [0, null]);
 });
 
-test('first use waits for setup, shares approval across chats, and asks again after disconnect', async () => {
+test('first use waits for setup and shares the connection across chats and reconnects', async () => {
   const { chromeAccess } = await import('../../background-chrome-access.mjs');
-  const { CHROME_CONNECT_PROMPT, CHROME_ALLOW_PROMPT } = await import('../../background-chrome.mjs');
+  const { CHROME_CONNECT_PROMPT } = await import('../../background-chrome.mjs');
   let ready = false;
   let connects = 0;
-  const browser = { connected: true };
-  const gate = chromeAccess({ ready: async () => ready, connect: async () => { connects++; return browser; }, intervalMs: 2 });
+  const browser = { connected: false };
+  const gate = chromeAccess({
+    ready: async () => ready,
+    connect: async () => {
+      connects++;
+      browser.connected = true;
+      return browser;
+    },
+    intervalMs: 2,
+  });
   const signal = new AbortController().signal;
   const asked = [];
   const one = gate(async (text) => { asked.push(text); return 'accept'; }, signal);
@@ -100,9 +111,41 @@ test('first use waits for setup, shares approval across chats, and asks again af
   assert.equal(connects, 1);
   await gate(() => assert.fail('asked while connected'), signal);
   browser.connected = false;
-  await assert.rejects(gate(async (text) => { asked.push(text); return 'decline'; }, signal), /connection skipped/);
-  assert.deepEqual(asked, [CHROME_CONNECT_PROMPT, CHROME_ALLOW_PROMPT]);
-  assert.equal(connects, 1);
+  await gate(() => assert.fail('asked after a successful setup'), signal);
+  assert.equal(connects, 2);
+});
+
+test('only successful Chrome setup survives an app restart', async (t) => {
+  const { chromeAccess } = await import('../../background-chrome-access.mjs');
+  const { CHROME_CONNECT_PROMPT, CHROME_ALLOW_PROMPT } = await import('../../background-chrome.mjs');
+  const dir = await mkdtemp(path.join(tmpdir(), 'canopy-chrome-test-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  let ready = true;
+  let approvedInChrome = false;
+  const options = {
+    ready: async () => ready,
+    connect: async () => {
+      if (!approvedInChrome) throw new Error('Chrome refused the connection');
+      return { connected: true };
+    },
+    connectionMarker: path.join(dir, 'chrome-connected'),
+  };
+  const signal = new AbortController().signal;
+  const accept = async (message) => { assert.equal(message, CHROME_ALLOW_PROMPT); return 'accept'; };
+
+  await assert.rejects(chromeAccess(options)(async () => 'decline', signal), /connection skipped/);
+  await assert.rejects(chromeAccess(options)(accept, signal), /Chrome refused/);
+  approvedInChrome = true;
+  await chromeAccess(options)(accept, signal);
+  await chromeAccess(options)(() => assert.fail('asked after restarting Canopy'), signal);
+
+  approvedInChrome = false;
+  await assert.rejects(chromeAccess(options)(() => assert.fail('asked after restarting Canopy'), signal), /Chrome refused/);
+  ready = false;
+  await assert.rejects(chromeAccess(options)(async (message) => {
+    assert.equal(message, CHROME_CONNECT_PROMPT);
+    return 'decline';
+  }, signal), /connection skipped/);
 });
 
 test('stopping setup prevents a late browser connection', async () => {

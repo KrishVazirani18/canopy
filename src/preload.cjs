@@ -42,7 +42,7 @@ contextBridge.exposeInMainWorld('canopy', {
   },
   listFiles: (cwd) => ipcRenderer.invoke('files:list', cwd),
   pickFiles: (cwd) => ipcRenderer.invoke('files:pick', cwd),
-  attach: () => ipcRenderer.invoke('session:attach'),
+  attach: (permissionMode) => ipcRenderer.invoke('session:attach', permissionMode),
   snapshot: () => ipcRenderer.invoke('session:snapshot'),
   // "Show earlier": the turns just older than the ones a very long chat opened with ({ events } or { error }).
   earlier: (sessionId, cwd, cursor) => ipcRenderer.invoke('session:earlier', sessionId, cwd, cursor),

@@ -17,7 +17,11 @@ export type SessionSummary = { id: string; title: string; updated: number; branc
  *  names are the ones on screen at that moment; they are kept for the "Canopy switched from … → …" line.
  *  `back` (a saved chat only): the chat being opened is gone back to from `from`, in the same thread, and is told
  *  what happened while it was away. */
-export type OpenOpts = { engine?: Engine; replaceEmpty?: boolean; replace?: string; move?: { from: string; fromModel: string; toModel: string }; back?: { from: string; fromModel: string; toModel: string } };
+export type OpenOpts = {
+  engine?: Engine; replaceEmpty?: boolean; replace?: string; permissionMode?: string;
+  move?: { from: string; fromModel: string; toModel: string; mode?: string };
+  back?: { from: string; fromModel: string; toModel: string; mode?: string };
+};
 /** A model picker row, as Claude Code lists them. `supportsFastMode` is true on the models that have Fast and unset on the rest. */
 export type ClaudeModel = { value: string; displayName?: string; description?: string; resolvedModel?: string; supportsFastMode?: boolean };
 /** A model picker row for an OpenAI model, read live from Codex. The id goes over the wire as it is. */
@@ -109,6 +113,7 @@ export type EnvInfo = {
   lastFolder?: string | null;
   userName?: string;
   chatsDir?: string;
+  defaultPermissionMode?: string;
   error?: string;
   /** Codex, when it is installed: where, and the version it reported (null until it has answered). */
   codexPath?: string | null;
@@ -203,6 +208,8 @@ export type AppUpdateStatus = {
   error: string | null; failed: string | null; canInstall: boolean;
   lastCheck: { at: number; result: 'current' | 'available' | 'failed' } | null;
   downloadUrl: string | null;
+  /** The release notes of the version on offer ("What's new"); null when none is. */
+  notesUrl?: string | null;
   note?: { kind: 'updated' | 'rolled-back'; version: string } | null;
 };
 
@@ -255,7 +262,7 @@ export interface CanopyApi {
   readImage?(path: string, cwd?: string | null): Promise<{ mediaType: string; data: string } | { missing: true } | { error: string }>;
   /** A file's Quick Look preview as a PNG data URL, or null when it has none (src/main.mjs). */
   fileThumb?(path: string, cwd?: string | null): Promise<string | null>;
-  attach(): Promise<LiveSession | null | { error: string }>;
+  attach(permissionMode?: string): Promise<LiveSession | null | { error: string }>;
   /** The chat on screen as the engine has it now (like attach, but nothing is restarted or closed for it). */
   snapshot?(): Promise<LiveSession | null | { error: string }>;
   /** "Show earlier": the turns just older than the ones a very long chat opened with, from where `cursor` says. */

@@ -23,6 +23,13 @@ export const downloadUrl = (repo) => `${releases(repo)}/latest/download/${DMG_NA
 export const FEED_NAME = 'latest.json';
 export const feedUrl = (repo) => `${releases(repo)}/latest/download/${FEED_NAME}`;
 
-/** The zip a running Canopy updates itself from, and where a release keeps it. */
-export const zipName = (version) => `${PRODUCT_NAME}-${version}-mac.zip`;
-export const zipUrl = (version, repo) => `${releases(repo)}/download/v${version}/${zipName(version)}`;
+/**
+ * The zip a running Canopy updates itself from, and where a release keeps it. With no `arch` it is the universal app
+ * (Apple silicon and Intel in one, about twice the size): what Canopy 0.1.3 and older download. With `arch` ('arm64'
+ * or 'x64') it is the app for that kind of Mac only, about half the size, which 0.1.4 and newer download (feed.zips).
+ */
+export const UPDATE_ARCHES = ['arm64', 'x64'];
+export const zipName = (version, arch) => `${PRODUCT_NAME}-${version}-mac${arch ? `-${arch}` : ''}.zip`;
+export const zipUrl = (version, repo, arch) => `${releases(repo)}/download/v${version}/${zipName(version, arch)}`;
+/** A release's own page, with its notes ("What's new"). */
+export const notesUrl = (version, repo) => `${releases(repo)}/tag/v${version}`;

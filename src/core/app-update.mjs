@@ -4,7 +4,9 @@
 // the same job with plain files:
 //
 //   feed      one small JSON file on the newest GitHub release (latest.json):
-//               { version, notes, zipUrl, zipSha256, zipSize, minVersion, minMessage }
+//               { version, notes, zipUrl, zipSha256, zipSize, zips, minVersion, minMessage }
+//             zipUrl is the universal app; zips holds one per kind of Mac ({ arm64: { url, sha256, size }, x64 }),
+//             half the size, and is what this Canopy downloads when it is there (parseFeed's `arch`).
 //             the newest version, where its zip is and what the zip must hash to, and the oldest version that may
 //             still be used (minVersion, with the words to show for it: minMessage).
 //   check     a minute after launch, then every hour, and when the Mac wakes or Canopy's window comes back to the
@@ -59,15 +61,21 @@ const oneLine = (v, max) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim
  * The feed, read and checked: null when it is not one. `sameFolder` (a feed under test): the zip is taken from the
  * folder the feed is in, whatever address the feed gives, so a folder of release files can be served as it is.
  */
-export function parseFeed(text, { feedUrl, sameFolder = false } = {}) {
+export function parseFeed(text, { feedUrl, sameFolder = false, arch = process.arch } = {}) {
   let j;
   try { j = JSON.parse(String(text)); } catch { return null; }
   if (!isPlain(j) || typeof j.version !== 'string' || !VERSION.test(j.version) || typeof j.zipUrl !== 'string') return null;
-  const zipSha256 = typeof j.zipSha256 === 'string' ? j.zipSha256.toLowerCase() : '';
+  // The zip for this kind of Mac when the release has one (half the size of the universal app), else the universal one.
+  // One that isn't complete (an address, a checksum) is passed over, never half used.
+  const own = isPlain(j.zips) && isPlain(j.zips[arch]) ? j.zips[arch] : null;
+  const ownOk = own && typeof own.url === 'string' && typeof own.sha256 === 'string' && SHA256.test(own.sha256.toLowerCase());
+  const zipSrc = ownOk ? own.url : j.zipUrl;
+  const zipSha256 = (ownOk ? own.sha256 : typeof j.zipSha256 === 'string' ? j.zipSha256 : '').toLowerCase();
+  const rawSize = ownOk ? own.size : j.zipSize;
   if (!SHA256.test(zipSha256)) return null;
   let zip;
   try {
-    zip = new URL(j.zipUrl, feedUrl);
+    zip = new URL(zipSrc, feedUrl);
     if (sameFolder) zip = new URL(path.posix.basename(zip.pathname), feedUrl);
     else if (zip.protocol !== 'https:') return null;
   } catch { return null; }
@@ -76,7 +84,7 @@ export function parseFeed(text, { feedUrl, sameFolder = false } = {}) {
   if (minVersion && compareVersions(minVersion, j.version) === 1) minVersion = j.version;
   return {
     version: j.version, notes: typeof j.notes === 'string' ? j.notes.slice(0, 4000) : '', zipUrl: zip.href, zipSha256,
-    zipSize: Number.isSafeInteger(j.zipSize) && j.zipSize > 0 ? j.zipSize : null,
+    zipSize: Number.isSafeInteger(rawSize) && rawSize > 0 ? rawSize : null,
     minVersion, minMessage: minVersion ? oneLine(j.minMessage, 300) : '',
   };
 }
@@ -156,6 +164,7 @@ export class AppUpdater {
   constructor(o = {}) {
     this.current = o.current; this.bundleId = o.bundleId; this.feedUrl = o.feedUrl; this.sameFolder = o.sameFolder === true;
     this.dir = o.dir; this.appPath = o.appPath; this.downloadUrl = o.downloadUrl ?? null;
+    this.notesUrl = typeof o.notesUrl === 'function' ? o.notesUrl : null; // a version's release notes ("What's new")
     this.fetch = o.fetch; this.run = o.run ?? run; this.startHelper = o.startHelper ?? startHelper;
     this.load = o.load ?? (() => null); this.save = o.save ?? (() => {});
     this.onChange = o.onChange ?? (() => {}); this.log = o.log ?? (() => {}); this.now = o.now ?? Date.now;
@@ -186,6 +195,8 @@ export class AppUpdater {
       canInstall: !this.problem,     // false: this copy cannot replace itself where it is
       lastCheck: this.lastCheck,     // { at, result: 'current' | 'available' | 'failed' }
       downloadUrl: this.downloadUrl,
+      // The notes of the version on offer (required, downloaded or available), for "What's new". null: none on offer.
+      notesUrl: (() => { const v = this.required?.version ?? this.ready ?? this.available; return v && this.notesUrl ? this.notesUrl(v) : null; })(),
     };
   }
 

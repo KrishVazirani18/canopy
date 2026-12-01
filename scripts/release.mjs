@@ -32,7 +32,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DMG_NAME, FEED_NAME, PRODUCT_NAME, RELEASE_REPO, downloadUrl, feedUrl, zipName, zipUrl } from '../src/app-info.mjs';
+import { DMG_NAME, FEED_NAME, PRODUCT_NAME, RELEASE_REPO, UPDATE_ARCHES, downloadUrl, feedUrl, zipName, zipUrl } from '../src/app-info.mjs';
 import { parseFeed } from '../src/core/app-update.mjs';
 import { compareVersions } from '../src/core/upkeep.mjs';
 import { readBuildFile } from '../src/build-config.mjs';
@@ -76,11 +76,15 @@ export function draftNotes(subjects) {
 }
 
 /** The feed for a release. `previous`: the feed of the release before (or null), whose floor is carried over. */
-export function makeFeed({ version, notes, zip, required, previous, repo }) {
+export function makeFeed({ version, notes, zip, zips, required, previous, repo }) {
   const floor = required ? { minVersion: version, minMessage: required }
     : previous?.minVersion ? { minVersion: previous.minVersion, minMessage: previous.minMessage || null }
     : { minVersion: null, minMessage: null };
-  return { version, notes: notes.slice(0, 4000), zipUrl: zipUrl(version, repo), zipSha256: zip.sha256, zipSize: zip.size, ...floor, publishedAt: new Date().toISOString() };
+  // zipUrl is the universal app, for every Canopy that came before per-Mac zips; `zips` is one per kind of Mac, half the size.
+  const perMac = zips && Object.keys(zips).length
+    ? { zips: Object.fromEntries(Object.entries(zips).map(([arch, z]) => [arch, { url: zipUrl(version, repo, arch), sha256: z.sha256, size: z.size }])) }
+    : {};
+  return { version, notes: notes.slice(0, 4000), zipUrl: zipUrl(version, repo), zipSha256: zip.sha256, zipSize: zip.size, ...perMac, ...floor, publishedAt: new Date().toISOString() };
 }
 
 const sha256 = (file) => new Promise((resolve, reject) => {
@@ -140,6 +144,15 @@ export function placeBuildConfig(values, target = BUILD_CONFIG) {
   if (values) fs.writeFileSync(target, `${JSON.stringify(values, null, 2)}\n`, { mode: 0o600 });
   else fs.rmSync(target, { force: true });
   return () => { if (before) fs.writeFileSync(target, before, { mode: 0o600 }); else fs.rmSync(target, { force: true }); };
+}
+
+/** Is `file` (a path inside the app, like src/build-config.json) packed into the app's app.asar? */
+async function asarHas(app, file) {
+  try {
+    const asar = await import('@electron/asar');
+    const list = (asar.listPackage ?? asar.default?.listPackage)(path.join(app, 'Contents', 'Resources', 'app.asar'), { isPack: false });
+    return list.some((p) => p.replace(/^[/\\]+/, '') === file);
+  } catch { return false; }
 }
 
 /** Runs the built app's check of itself. Throws with what failed. `official`: it must have sign-in and stats. */
@@ -216,6 +229,10 @@ async function main(argv) {
       if (!r.ok) throw new Error(`npm run ${script} failed:\n${r.out.split('\n').slice(-30).join('\n')}`);
       log(`  npm run ${script}: passed`);
     }
+    // Names used but defined nowhere fail only when their line runs, which can be at startup (scripts/check-names.mjs).
+    const names = attempt(process.execPath, [path.join(ROOT, 'scripts', 'check-names.mjs')]);
+    if (!names.ok) throw new Error(names.out);
+    log('  no undefined names: passed');
   }
 
   // ---- 3. the app ----
@@ -226,6 +243,26 @@ async function main(argv) {
   step('The app checks itself');
   const report = await selfTest(built.app, { official });
   log(`  ${report.checks.length} checks passed on ${report.arch} (Electron ${report.electron})`);
+  // One app per kind of Mac as well, for updates half the size (a universal release only: --arch builds one already).
+  // Each is built, signed and notarized on its own. The one for this Mac checks itself like the universal one; the
+  // other is checked for its architecture and its signature (it can't be started here without Rosetta).
+  const thin = {};
+  if (!option('--arch')) {
+    for (const arch of UPDATE_ARCHES) {
+      step(`Building the ${arch === 'arm64' ? 'Apple silicon' : 'Intel'} app`);
+      const back = placeBuildConfig(buildConfig); // the same sign-in and stats values as the universal app
+      let b;
+      try { b = await buildApp({ version, arch, outDir: path.join(ROOT, 'dist', `thin-${arch}`), skipUi: true, log: (m) => log(`  ${m}`) }); } finally { back(); }
+      if (official && !(await asarHas(b.app, 'src/build-config.json'))) throw new Error(`The ${arch} app was built without the sign-in and stats values.`);
+      const archs = sh('/usr/bin/lipo', ['-archs', path.join(b.app, 'Contents', 'MacOS', PRODUCT_NAME)]);
+      const lipoName = { arm64: 'arm64', x64: 'x86_64' }[arch]; // what macOS calls each architecture
+      if (archs !== lipoName) throw new Error(`The ${arch} app holds ${archs || 'nothing'}, not ${lipoName} alone.`);
+      if (!attempt('/usr/bin/codesign', ['--verify', '--deep', '--strict', b.app]).ok) throw new Error(`The ${arch} app's signature does not check out.`);
+      if (arch === process.arch) { const r = await selfTest(b.app, { official }); log(`  ${r.checks.length} checks passed on ${r.arch}`); }
+      else log(`  ${arch} only, signature intact`);
+      thin[arch] = b.app;
+    }
+  }
 
   // ---- 4. the files of a release ----
   step('Making the release files');
@@ -235,6 +272,14 @@ async function main(argv) {
   sh('/usr/bin/ditto', ['-c', '-k', '--sequesterRsrc', '--keepParent', built.app, zipFile]);
   const zip = { sha256: await sha256(zipFile), size: fs.statSync(zipFile).size };
   log(`  ${path.basename(zipFile)} (${Math.round(zip.size / 1024 / 1024)} MB)`);
+  const zips = {}, thinZips = [];
+  for (const [arch, app] of Object.entries(thin)) {
+    const f = path.join(outDir, zipName(version, arch));
+    sh('/usr/bin/ditto', ['-c', '-k', '--sequesterRsrc', '--keepParent', app, f]);
+    zips[arch] = { sha256: await sha256(f), size: fs.statSync(f).size };
+    thinZips.push(f);
+    log(`  ${path.basename(f)} (${Math.round(zips[arch].size / 1024 / 1024)} MB)`);
+  }
   const { dmg } = makeDmg({ app: built.app, out: path.join(outDir, DMG_NAME), log: (m) => log(`  ${m}`) });
 
   // ---- 5. notes and the feed ----
@@ -242,7 +287,7 @@ async function main(argv) {
   const subjects = sh('git', ['log', '--no-merges', '--pretty=%s', ...(lastTag.ok ? [`${lastTag.out}..HEAD`] : ['-n', '200'])]).split('\n').filter(Boolean);
   const notesFile = option('--notes-file');
   const notes = notesFile ? fs.readFileSync(path.resolve(notesFile), 'utf8').trim() : lastTag.ok ? draftNotes(subjects) : 'The first release of Canopy.';
-  const feed = makeFeed({ version, notes, zip, required, previous });
+  const feed = makeFeed({ version, notes, zip, zips, required, previous });
   if (!parseFeed(JSON.stringify(feed))) throw new Error('The feed this would publish is not one Canopy accepts. Nothing was published.');
   const feedFile = path.join(outDir, FEED_NAME);
   fs.writeFileSync(feedFile, `${JSON.stringify(feed, null, 2)}\n`);
@@ -259,7 +304,7 @@ async function main(argv) {
   log(JSON.stringify(feed, null, 2).split('\n').map((l) => `  ${l}`).join('\n'));
 
   // ---- 6. publish ----
-  const assets = [dmg, zipFile, feedFile];
+  const assets = [dmg, zipFile, ...thinZips, feedFile];
   const create = ['release', 'create', tag, ...assets, '--repo', RELEASE_REPO, '--title', `${PRODUCT_NAME} ${version}`, '--notes-file', notesOut, '--latest',
     ...(originIsReleaseRepo ? ['--verify-tag'] : [])];
   if (dryRun) {

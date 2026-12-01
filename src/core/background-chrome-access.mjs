@@ -1,15 +1,20 @@
+import { access, writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { CHROME_ALLOW_PROMPT, CHROME_CONNECT_PROMPT, CHROME_SETUP_HELP } from './background-chrome.mjs';
 
-// One authorization and one browser connection for all chats in this app instance.
-export function chromeAccess({ ready, connect, waitMs = 120_000, intervalMs = 350 }) {
+// All chats share a live connection. Remember successful setup across app restarts as well.
+export function chromeAccess({ ready, connect, connectionMarker, waitMs = 120_000, intervalMs = 350 }) {
   let browser;
   let opening;
   const open = async (ask, signal) => {
     const needsSetup = !(await ready());
-    const answer = await ask(needsSetup ? CHROME_CONNECT_PROMPT : CHROME_ALLOW_PROMPT);
-    signal.throwIfAborted();
-    if (answer !== 'accept') throw new Error('Chrome connection skipped.');
+    const hasConnected = Boolean(browser) || (connectionMarker && await access(connectionMarker).then(() => true, () => false));
+    if (needsSetup || !hasConnected) {
+      signal.throwIfAborted();
+      const answer = await ask(needsSetup ? CHROME_CONNECT_PROMPT : CHROME_ALLOW_PROMPT);
+      signal.throwIfAborted();
+      if (answer !== 'accept') throw new Error('Chrome connection skipped.');
+    }
     if (needsSetup) {
       const expires = Date.now() + waitMs;
       while (!(await ready())) {
@@ -18,7 +23,12 @@ export function chromeAccess({ ready, connect, waitMs = 120_000, intervalMs = 35
       }
     }
     signal.throwIfAborted();
-    return connect();
+    // Chrome still asks for approval when a new debugging session starts.
+    const opened = await connect();
+    if (!hasConnected && connectionMarker) {
+      await writeFile(connectionMarker, '', { flag: 'wx', mode: 0o600 }).catch(() => {});
+    }
+    return opened;
   };
   return async (ask, signal) => {
     signal.throwIfAborted();

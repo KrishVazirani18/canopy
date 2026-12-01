@@ -48,7 +48,7 @@ export function ChatsPage({ env }: { env: EnvInfo | null }) {
     <Page title="Chats">
       <Embed>
         <ModelsPage env={env} part="defaults" />
-        <General part="chats" />
+        <General part="chats" defaultMode={env?.defaultPermissionMode} />
         <Appearance />
       </Embed>
     </Page>

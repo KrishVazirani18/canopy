@@ -89,28 +89,23 @@ function savedModel(store: Store, history: readonly unknown[]): string {
   return rows.find((m) => m.resolvedModel === id && m.value !== 'default')?.value ?? id;
 }
 
-const SHARED_MODES = ['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions'];
-
 /**
  * A chat just opened (a new one, or a saved one that was not still running): give it your choices for the maker it
  * runs on. `engine` is the one the open reply named, whatever was asked for.
  *
  * A Claude chat gets your Claude choices, except its model: a new chat starts on the one you picked last, and a saved
- * one (`history`: its conversation) goes on with the one it ran. An OpenAI chat gets your OpenAI picks and the shared mode, never
- * Ultra's orchestration or Code Mode, which are Claude Code's. Its mode is always sent: an OpenAI chat starts in Ask
- * until told otherwise, and the chip must not say more than the chat does. Its model goes before its effort, because
+ * one (`history`: its conversation) goes on with the one it ran. Main starts Codex in the requested mode and reports
+ * the effective mode when it opens. If the request was refused, send it here so the chat explains why.
+ * A handoff to a still-live chat applies the mode carried by the source chat.
+ * The OpenAI model goes before its effort, because
  * the chat checks effort against the model, and a level or a faster tier the model lacks is simply not asked for.
  */
-export function applyChoices(store: Store, engine: Engine | undefined, defaultMode?: string | null, history?: readonly unknown[] | null) {
+export function applyChoices(store: Store, engine: Engine | undefined, history?: readonly unknown[] | null, permissionMode?: string) {
   store.setEngine(engine);
   if (engine === 'codex') {
     const c = choices.codex ?? {};
-    // Your own choice, else the mode your chats start in, when it is one of the five both makers share.
-    const start = choices.mode ?? defaultMode ?? 'default';
-    const mode = SHARED_MODES.includes(start) ? start : 'default';
     const row = openaiRow(c.model);
-    store.setMeta({ mode });
-    store.set('permissionMode', mode);
+    if (permissionMode && store.meta.mode !== permissionMode) store.set('permissionMode', permissionMode);
     if (c.model) store.set('model', c.model);
     if (c.effort && (!row || keepEffort(row, c.effort))) store.set('effort', c.effort);
     if (typeof c.fast === 'boolean' && !(c.fast && row?.supportsFastMode === false)) { store.set('fast', c.fast); store.setMeta({ fastPref: c.fast }); }
@@ -121,7 +116,7 @@ export function applyChoices(store: Store, engine: Engine | undefined, defaultMo
   store.setMeta({ pick: model || null });
   if (model) store.set('model', model);
   if (choices.effort) store.set('effort', choices.effort);
-  if (choices.mode) store.set('permissionMode', choices.mode);
+  if (permissionMode) store.set('permissionMode', permissionMode);
   if (typeof choices.fast === 'boolean') { store.set('fast', choices.fast); store.setMeta({ fastPref: choices.fast }); }
   if (choices.ultracode) store.set('ultracode', true);
   // A new chat takes the choice. A reopened one keeps the tools it started with, and says so in its answer.

@@ -145,6 +145,7 @@ export const EVENT_TITLES: Record<string, string> = {
   extension_added: 'Extension added',
   setting_changed: 'Setting changed',
   upkeep: 'Claude Code upkeep',
+  app_update: 'Canopy update',
   error: 'Problem in Canopy',
   day_summary: 'Daily summary',
   live: 'Still open',

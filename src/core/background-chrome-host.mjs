@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { backgroundChromeServer } from './background-chrome.mjs';
 
-export function createBackgroundChromeHost({ log = () => {} } = {}) {
+export function createBackgroundChromeHost({ userData, log = () => {} }) {
   let directory;
   let child;
   let closed = false;
@@ -20,7 +20,8 @@ export function createBackgroundChromeHost({ log = () => {} } = {}) {
         const socket = path.join(directory, 'mcp');
         if (!child) {
           rmSync(socket, { force: true });
-          const proc = spawn(base.command, [...base.args, socket], {
+          const connectionMarker = path.join(userData(), 'chrome-connected');
+          const proc = spawn(base.command, [...base.args, socket, connectionMarker], {
             env: { ...process.env, ...base.env, CANOPY_CHROME_TOKEN: token }, stdio: ['pipe', 'ignore', 'ignore'],
           });
           child = proc;

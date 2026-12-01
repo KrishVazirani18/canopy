@@ -26,7 +26,7 @@ export default function CompactingLineMock() {
       </section>
       <section className="flex flex-col gap-3">
         <div className="text-small text-faint">While it runs</div>
-        <CompactingLine elapsed={secs} />
+        <CompactingLine elapsed={secs} engine="claude" />
       </section>
       <section className="flex flex-col gap-3">
         <div className="text-small text-faint">After (the note left in the chat)</div>

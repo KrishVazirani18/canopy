@@ -256,10 +256,10 @@ function bridge(data) {
     );
   }
   /** What a chat says about itself once it is open: Claude lists its models, an OpenAI chat names its model and effort. */
-  const hello = () => {
+  const hello = (permissionMode = 'default') => {
     if (engine === 'codex') {
       const row = groups.openai.find((m) => m.isDefault) ?? groups.openai[0];
-      fire('session:event', { kind: 'init', sid, engine: 'codex', sessionId, model: row?.value ?? null, effort: row?.defaultEffort ?? null, permissionMode: 'default' });
+      fire('session:event', { kind: 'init', sid, engine: 'codex', sessionId, model: row?.value ?? null, effort: row?.defaultEffort ?? null, permissionMode });
       fire('session:event', { kind: 'meta', sid, engine: 'codex', sessionId, model: row?.value ?? null, effort: row?.defaultEffort ?? null, commands: [] });
     } else {
       fire('session:event', { kind: 'init', sid, sessionId, model: 'claude-opus-5-5', permissionMode: 'default' });
@@ -351,8 +351,9 @@ function bridge(data) {
       // A new chat follows the maker asked for, as main does; with no Codex to run it, it is a Claude chat.
       if (!resume && opts && typeof opts === 'object' && 'engine' in opts) engine = opts.engine === 'codex' && groups.openai.length ? 'codex' : 'claude';
       else if (!resume && calls.filter((c) => c.name === 'open').length > 1) engine = 'claude';
-      setTimeout(hello, 30);
-      return { ok: true, sid, engine, history, defaults: { mode: 'default' }, held: (resume && held[resume]) || null };
+      const mode = engine === 'codex' ? opts?.permissionMode ?? 'default' : 'default';
+      setTimeout(() => hello(mode), 30);
+      return { ok: true, sid, engine, history, defaults: { mode }, held: (resume && held[resume]) || null };
     },
     set: async () => ({ ok: true }),
     send: async () => ({ ok: true }),
@@ -408,7 +409,7 @@ function bridge(data) {
   };
   let updateNow = q.get('appUpdate') in UPDATES ? {
     supported: true, off: null, current: '0.1.0', auto: true, state: 'idle', progress: null, available: null, ready: null, required: null, error: null, failed: null,
-    canInstall: true, lastCheck: { at: Date.now() - 12 * 60000, result: 'current' }, downloadUrl: 'https://github.com/KrishVazirani18/canopy/releases/latest/download/Canopy.dmg', note: null,
+    canInstall: true, lastCheck: { at: Date.now() - 12 * 60000, result: 'current' }, downloadUrl: 'https://github.com/KrishVazirani18/canopy/releases/latest/download/Canopy.dmg', notesUrl: 'https://github.com/KrishVazirani18/canopy/releases/tag/v0.2.0', note: null,
     ...UPDATES[q.get('appUpdate')],
   } : null;
   const setUpdate = (patch) => { updateNow = { ...updateNow, ...patch }; fire('app-update:status', updateNow); return updateNow; };

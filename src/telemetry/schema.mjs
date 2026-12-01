@@ -44,6 +44,11 @@ export const SOURCES = [
 /** Kinds of tool a reply ran. Built-in tool names map onto these; MCP tools are all 'mcp'. */
 export const TOOL_KINDS = ['bash', 'edit', 'read', 'web', 'agent', 'mcp', 'question', 'plan', 'other'];
 
+/** Steps of Canopy's own update, as app_update reports them. */
+export const UPDATE_ACTIONS = ['checked', 'downloaded', 'installed', 'rolled_back', 'failed', 'screen_shown', 'not_now', 'move_offered', 'moved', 'move_declined', 'move_failed'];
+/** Why an update stopped: the updater's own codes (src/core/app-update.mjs), plus 'location' (Canopy can't replace itself where it is). */
+export const UPDATE_ERRORS = ['OFFLINE', 'NO_FEED', 'FEED_HTTP', 'BAD_FEED', 'DOWNLOAD_HTTP', 'TOO_BIG', 'WRONG_SIZE', 'WRONG_CHECKSUM', 'UNPACK', 'NOT_CANOPY', 'WRONG_VERSION', 'BROKEN', 'OTHER_SIGNER', 'FAILED', 'location', 'did-not-start'];
+
 export const MILESTONES = ['claude_found', 'claude_signed_in', 'codex_found', 'codex_signed_in', 'first_chat', 'first_message', 'first_reply', 'second_day'];
 
 export const WIDGET_KINDS = ['table', 'chart', 'stat', 'choices', 'diff', 'tabs', 'mockup', 'diagram', 'interactive', 'html', 'other'];
@@ -215,6 +220,12 @@ export const EVENTS = {
   extension_added: { type: ['connector', 'skill', 'plugin'], name: 'extension' },
   setting_changed: { key: SETTING_KEYS, value: settingValue },
   upkeep: { action: ['check', 'update'], result: ['current', 'updated', 'failed', 'skipped'], from: 'version', to: 'version' },
+  // Canopy's own updates (src/core/app-update.mjs): where an update got to, and why one stopped. `error` is one of the
+  // updater's codes, never text; `in_apps`: Canopy runs from the Applications folder; `can_install`: it can replace itself.
+  app_update: {
+    action: UPDATE_ACTIONS, result: ['current', 'available', 'required', 'failed'], error: UPDATE_ERRORS,
+    from: 'version', to: 'version', required: 'bool', in_apps: 'bool', can_install: 'bool',
+  },
   /** A problem, grouped: one event per fingerprint per hour, with how many times it happened. */
   error: { where: ['main', 'ui', 'engine'], fingerprint: 'hex16', type: 'errtype', message: 'errtext', count: 'count' },
   /** One per local day, counted from history already on the Mac. baseline: a day from before Canopy was installed. */

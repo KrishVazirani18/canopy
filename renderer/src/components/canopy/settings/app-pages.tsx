@@ -17,7 +17,7 @@ import { IconButton, Page, Row, Section, Select, Status, Switch } from './kit';
 const send = (key: string, value: unknown) => window.dispatchEvent(new CustomEvent('canopy:control', { detail: { key, value, stay: true } }));
 
 /** `part`: 'chats' is permissions and the finish sound; 'advanced' Code Mode and Canopy Kit. */
-export function General({ part }: { part?: 'chats' | 'advanced' } = {}) {
+export function General({ part, defaultMode }: { part?: 'chats' | 'advanced'; defaultMode?: string } = {}) {
   const { meta } = useStore();
   const [, bump] = useState(0);
   const after = () => setTimeout(() => bump((n) => n + 1));
@@ -27,13 +27,13 @@ export function General({ part }: { part?: 'chats' | 'advanced' } = {}) {
   useEffect(() => { if (typeof api?.kit?.get !== 'function') { setKitOn(true); return; } api.kit.get().then((r) => setKitOn('on' in r ? r.on : true), () => setKitOn(true)); }, []);
   const flipKit = (v: boolean) => { setKitOn(v); api?.kit?.set(v).then((r) => { if ('on' in r) setKitOn(r.on); }); setting('canopy_kit', v); };
   const codeOn = !!choices.codeMode; // your choice for new chats: a chat that has started keeps what it started with
-  const mode = MODES.find((m) => m.value === (choices.mode ?? meta.mode ?? 'default')) ?? MODES[0];
+  const mode = MODES.find((m) => m.value === (choices.mode ?? defaultMode ?? 'default')) ?? MODES[0];
   return (
     <Page title="General">
       <Section title={part === 'chats' ? undefined : 'New chats'}>
         {/* The two modes that run things without asking carry the one small amber dot. */}
         {part !== 'advanced' && <Row label="Permissions" detail={mode.value === 'auto' || mode.value === 'bypassPermissions' ? <Status tone="attention">{mode.hint}</Status> : mode.hint}>
-          <Select label="Permissions" value={mode.value} width="w-72" onChange={(v) => { setMode(v); setting('default_mode', v); after(); }}
+          <Select label="Permissions" value={mode.value} width="w-72" onChange={(v) => { choices.mode = v; setMode(v); setting('default_mode', v); after(); }}
             options={MODES.map((m, i) => ({ value: m.value, label: m.label, detail: m.hint, separatorBefore: i === 3 }))} />
         </Row>}
         {part !== 'chats' && <><Row label="Code Mode" detail={!codeOn && meta.codeBlocked ? meta.codeBlocked : 'Runs multi-step tool work as one script and reads only the result'}>

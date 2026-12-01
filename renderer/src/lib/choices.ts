@@ -1,9 +1,9 @@
-// Composer choices the user made explicitly (model, effort, mode, fast, ultracode, code mode).
+// Saved defaults for opening a chat (model, effort, permissions, fast, ultracode, code mode).
 // Saved across restarts and carried into every new session.
 // Anything unset means "use my Claude Code settings", same as the terminal.
 //
 // Each maker remembers its own picks. The top-level model, effort and fast are Claude's, as they always were, and
-// `codex` holds the OpenAI ones (unset there means "use my Codex settings"). The mode is shared: one chip, one meaning.
+// `codex` holds the OpenAI ones (unset there means "use my Codex settings"). The permission default is shared.
 // `engine` says which maker's model you picked last, so new chats start there; unset means Claude.
 // The proxy only sees top-level writes, so `codex` is always replaced whole: choices.codex = { ...choices.codex, effort }.
 export type CodexChoices = { model?: string; effort?: string; fast?: boolean };

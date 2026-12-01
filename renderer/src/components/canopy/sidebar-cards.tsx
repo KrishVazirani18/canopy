@@ -24,6 +24,8 @@ export type SidebarCardSpec = {
   title: string;
   body: string;
   action: { label: string; run: () => void };
+  /** A quiet link beside the title (Update ready: "What's new", the release notes). */
+  link?: { label: string; run: () => void };
   /** ×: put the card away. Left out: the card stays until what it is about is done (Update ready). */
   close?: () => void;
   /** When it arrived: the newest is in front. */
@@ -59,6 +61,9 @@ export function SidebarCard({ card, quiet = false }: { card: SidebarCardSpec; qu
         <div className="flex items-center gap-2.5">
           <span aria-hidden className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-foreground/[0.06] text-foreground/80">{card.icon}</span>
           <div className="min-w-0 flex-1 truncate text-[15px] leading-5 font-medium text-foreground">{card.title}</div>
+          {card.link && (
+            <button type="button" onClick={card.link.run} className="shrink-0 rounded text-small text-muted-foreground hover:text-foreground">{card.link.label}</button>
+          )}
           {card.close && (
             <button type="button" onClick={card.close} aria-label="Dismiss"
               className="-mt-1 -mr-1 flex size-6 shrink-0 items-center justify-center self-start rounded-md text-faint opacity-0 transition-opacity group-hover/card:opacity-100 focus-visible:opacity-100 hover:bg-accent hover:text-foreground">

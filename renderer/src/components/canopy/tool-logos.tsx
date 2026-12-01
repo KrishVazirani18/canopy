@@ -8,6 +8,7 @@ import { isComputerUse } from '@/lib/computer-use';
 import { CODE_TOOL, FORGET_TOOL, GUIDE_TOOL, LOOK_TOOL, READ_CHAT_TOOL, RECALL_TOOL, REMEMBER_TOOL, SHOW_TOOL, TASK_TOOL, canopySkill, mcpInfo } from './tool-details';
 import { SEND_TOOL } from './chat-text';
 import { Logo } from './logo';
+import chromeLogo from './assets/chrome.svg';
 
 type Step = Pick<ToolItem | CodeCall, 'name' | 'input' | 'icons'> & { calls?: CodeCall[] };
 const INTERNAL = new Set([CODE_TOOL, FORGET_TOOL, GUIDE_TOOL, LOOK_TOOL, READ_CHAT_TOOL, RECALL_TOOL, REMEMBER_TOOL, SHOW_TOOL, TASK_TOOL]);
@@ -16,6 +17,10 @@ const INTERNAL = new Set([CODE_TOOL, FORGET_TOOL, GUIDE_TOOL, LOOK_TOOL, READ_CH
 const CANOPY_TOOLS = new Set([FORGET_TOOL, GUIDE_TOOL, LOOK_TOOL, READ_CHAT_TOOL, RECALL_TOOL, REMEMBER_TOOL, SEND_TOOL]);
 const isCanopy = (t: Step) => CANOPY_TOOLS.has(t.name) || (t.name === 'Skill' && !!canopySkill(t.input));
 const CANOPY = 'Canopy';
+// Canopy's background Chrome: the Chrome mark and the Canopy mark side by side, as the row reads "Canopy Chrome".
+const CANOPY_CHROME = 'mcp__canopy_chrome__';
+const CHROME = 'Chrome';
+const CHROME_ICONS: ToolIcon[] = [{ src: chromeLogo }];
 /** True inside a task card, whose title row already carries the Canopy mark: the step lines under it don't repeat it. */
 export const InTaskCard = createContext(false);
 
@@ -45,6 +50,11 @@ export function ToolLogos({ tools, className }: { tools: Step[]; className?: str
     for (const call of t.calls ?? []) add(call);
     if (isCanopy(t)) { if (!inCard && !apps.has(CANOPY)) apps.set(CANOPY, { app: CANOPY, icons: [] }); return; }
     if (!t.name.startsWith('mcp__') || INTERNAL.has(t.name) || isComputerUse(t.name)) return;
+    if (t.name.startsWith(CANOPY_CHROME)) {
+      if (!apps.has(CHROME)) apps.set(CHROME, { app: CHROME, icons: CHROME_ICONS });
+      if (!inCard && !apps.has(CANOPY)) apps.set(CANOPY, { app: CANOPY, icons: [] });
+      return;
+    }
     const { app } = mcpInfo(t.name, t.input);
     const key = brandKey(app);
     const server = brandKey(t.name.split('__')[1] ?? '');

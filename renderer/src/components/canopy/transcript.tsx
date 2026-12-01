@@ -11,7 +11,7 @@ import { MessageResponse } from '@/components/ai-elements/message';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
-import { api, type ImageAttachment } from '@/lib/api';
+import { api, type Engine, type ImageAttachment } from '@/lib/api';
 import { widgetMemory } from '@/lib/widget-state';
 import { COMPACTING_STATUS, StoreContext, useStore, type Store, type AssistantItem, type CodeCall, type ErrorItem, type HandoffItem, type Item, type ThinkingItem, type ToolItem, type TurnItem, type UserItem } from '@/lib/store';
 import { feature } from '@/lib/telemetry';
@@ -605,9 +605,9 @@ function verbFor(turn: Turn) {
   return VERBS[Math.abs(h) % VERBS.length];
 }
 
-/** The live line while Claude condenses a long chat. It can take a minute and the turn would look stuck, so it says
+/** The live line while Canopy condenses a long chat. It can take a minute and the turn would look stuck, so it says
  *  in plain words what is happening and that the chat carries on. */
-export function CompactingLine({ elapsed }: { elapsed: number }) {
+export function CompactingLine({ elapsed, engine }: { elapsed: number; engine: Engine }) {
   return (
     <div className="flex min-w-0 flex-col gap-0.5 enter-fade [animation-duration:160ms]">
       <div className="flex h-6 min-w-0 items-center gap-2 text-ui tabular-nums">
@@ -618,7 +618,7 @@ export function CompactingLine({ elapsed }: { elapsed: number }) {
         <span className="shrink-0 text-faint">{fmt(elapsed)}</span>
       </div>
       <p className="pl-5 text-small text-faint">
-        This chat got long, so Canopy is condensing the older messages into a short summary Claude can remember. It picks up right where it left off.
+        This chat got long, so Canopy is condensing the older messages into a short summary {engine === 'codex' ? 'Codex' : 'Claude'} can remember. It picks up right where it left off.
       </p>
     </div>
   );
@@ -626,6 +626,7 @@ export function CompactingLine({ elapsed }: { elapsed: number }) {
 
 /** The live line at the bottom of a working turn: what Claude is doing right now, and for how long. */
 function StatusLine({ turn, status }: { turn: Turn; status: string }) {
+  const { engine } = useContext(StoreContext).meta;
   const current = lastOf(turn.all, (it): it is ToolItem | ThinkingItem | AssistantItem => it.t === 'tool' || it.t === 'thinking' || (it.t === 'assistant' && !!it.streaming));
   const computer = current?.t === 'tool' && isComputerUse(current.name) && (current.status === 'running' || current.status === 'approval');
   useTicker(!computer, turn.startedAt);
@@ -638,7 +639,7 @@ function StatusLine({ turn, status }: { turn: Turn; status: string }) {
   // The active Computer Use row already carries its action and clock; a second status repeats it.
   if (computer) return null;
   // Condensing a long chat can take a minute and the turn looks stuck, so it says what is happening and that it is fine.
-  if (what === COMPACTING_STATUS) return <CompactingLine elapsed={elapsed} />;
+  if (what === COMPACTING_STATUS) return <CompactingLine elapsed={elapsed} engine={engine} />;
   return (
     <div className="flex h-6 min-w-0 items-center gap-2 text-ui tabular-nums">
       <span key={what} className="flex min-w-0 items-center gap-1.5 enter-fade [animation-duration:160ms]">
@@ -858,7 +859,7 @@ const reducedMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce
  *  Going between the two, the bubble doesn't jump: it is measured just before the switch and eased from that size to
  *  its new one, so it reads as the same bubble opening up. Its contents are held at their final width meanwhile
  *  (the growing bubble uncovers them) so the words don't rewrap on every frame. */
-export function UserBubble({ user, className, editable = false }: { user: UserItem; className?: string; editable?: boolean }) {
+export function UserBubble({ user, className, editable = false, reserveActionSpace = false }: { user: UserItem; className?: string; editable?: boolean; reserveActionSpace?: boolean }) {
   const store = useContext(StoreContext);
   const [draft, setDraft] = useState<string | null>(null); // null: not editing
   const editing = draft !== null && editable;
@@ -896,7 +897,7 @@ export function UserBubble({ user, className, editable = false }: { user: UserIt
     return () => a.cancel();
   }, [editing]); // eslint-disable-line react-hooks/exhaustive-deps
   if (editing) return <BubbleEditor user={user} initial={draft} className={className} bubble={bubble} onClose={() => switchTo(null, true)} />;
-  return <BubbleView user={user} className={className} bubble={bubble} onEdit={editable ? () => switchTo(user.text) : undefined} />;
+  return <BubbleView user={user} className={className} bubble={bubble} reserveActionSpace={reserveActionSpace} onEdit={editable ? () => switchTo(user.text) : undefined} />;
 }
 
 /** A "Request Updates" question (the agents drawer's button) shows as Canopy asking, not as a message you typed:
@@ -1039,7 +1040,7 @@ function BubbleEditor({ user, initial, className, bubble, onClose }: { user: Use
 }
 
 /** A long paste is clamped to twelve lines so it doesn't push the reply screens away. Copy still copies all of it. */
-function BubbleView({ user, className, bubble, onEdit }: { user: UserItem; className?: string; bubble: React.RefObject<HTMLDivElement | null>; onEdit?: () => void }) {
+function BubbleView({ user, className, bubble, reserveActionSpace, onEdit }: { user: UserItem; className?: string; bubble: React.RefObject<HTMLDivElement | null>; reserveActionSpace: boolean; onEdit?: () => void }) {
   const store = useContext(StoreContext);
   // Files sent with it (a paragraph of @mentions, lib/file-mentions) show as cards above it, not as paths.
   const { text: words, files } = splitFiles(user.text);
@@ -1096,19 +1097,18 @@ function BubbleView({ user, className, bubble, onEdit }: { user: UserItem; class
     if (expanded) body.current?.scrollIntoView({ block: 'nearest' });
   };
   return (
-    <div className={cn('group/u relative ml-auto flex max-w-[85%] flex-col items-end gap-1', className)}>
+    <div className={cn('group/u relative ml-auto flex max-w-[85%] flex-col items-end gap-1', reserveActionSpace && !long && 'mb-3', className)}>
       {user.thumbs?.length ? <MessageImages images={user.thumbs} className="mb-1" /> : null}
       {/* A message another of your chats sent here sits where yours do, since Claude answers it the same way: say whose it is. */}
       {user.peer != null && <div className="mr-1 max-w-full truncate text-micro text-faint">{user.peer ? `From another chat · ${user.peer}` : 'From another chat'}</div>}
       {files.length > 0 && <div className="mb-1 flex flex-wrap justify-end gap-2">{files.map((f) => <FileCard key={f} path={f} cwd={store.cwd} />)}</div>}
-      {(words.trim() || (!user.thumbs?.length && !files.length)) && <div ref={bubble} className="user-bubble break-words rounded-2xl bg-secondary px-4 py-2 text-body">
+      {(words.trim() || (!user.thumbs?.length && !files.length)) && <div ref={bubble} className="user-bubble max-w-full [overflow-wrap:anywhere] rounded-2xl bg-secondary px-4 py-2 text-body">
         <div data-morph>
           <div ref={body} className={cn('whitespace-pre-wrap', long && !expanded && 'max-h-[288px] overflow-hidden [mask-image:linear-gradient(#000_calc(100%_-_48px),transparent)]')}>{words.trim()}</div>
           {user.images > 0 && !user.thumbs?.length && <div className="mt-1 text-small text-muted-foreground">{user.images} image{user.images === 1 ? '' : 's'}</div>}
         </div>
       </div>}
-      {/* Hover row (time, copy) floats just under the bubble: it takes no space, so your message sits as tight
-          to the next one as Claude's do. "Show more" for a long message is the only thing that adds a line. */}
+      {/* The hover row floats below the bubble. Long messages put the row in the layout with "Show more". */}
       {/* Under a short bubble the row is as wide as its contents, not the bubble: "4:49 PM" never wraps under a "yeah". */}
       <div className={cn('flex items-center whitespace-nowrap', long ? 'h-6 w-full' : 'pointer-events-none absolute top-full right-0 h-6 w-max [&>*]:pointer-events-auto')}>
         {long && (
@@ -1290,9 +1290,6 @@ function TurnView({ turn, live, status, retry, asking, editable, taskTitle = '' 
       ? <WorkRun key={sg.key} id={sg.key} items={sg.items} revs={sg.items.map((t) => t.rev).join('.')} />
       : <AnswerItem key={sg.item.key} item={sg.item} rev={sg.item.rev} live={live} retry={sg.item === lastError} />;
   return (
-    // One rhythm, like the terminal's blank line. What you see between two things is the gap plus any line-box air:
-    // turns 24px (the done line is a 24px row), your message → Claude 20px, between Claude's blocks 14px. Measured
-    // on screen these all land at ~30px of visible space, so nothing reads as pulled closer or pushed further.
     <div className={cn('group/turn flex flex-col gap-5', sending && 'turn-in')}
       onAnimationEnd={sending ? (e) => { if ((e.target as Element).classList.contains('send-in')) setSending(false); } : undefined}>
       {/* A message from another of your chats: a text on Claude's side, from that chat, not a bubble of yours. */}
@@ -1302,7 +1299,8 @@ function TurnView({ turn, live, status, retry, asking, editable, taskTitle = '' 
         ? <UpdateRequestBubble user={turn.user} className={cn(sending && 'send-in')} />
         : parseRunReport(turn.user.text)
         ? <RunReportBubble user={turn.user} report={parseRunReport(turn.user.text)!} className={cn(sending && 'send-in')} />
-        : <UserBubble user={turn.user} className={cn(sending && 'send-in')} editable={editable} />)}
+        // Reserve enough room for the floating buttons before hover or a task card appears.
+        : <UserBubble user={turn.user} className={cn(sending && 'send-in')} editable={editable} reserveActionSpace />)}
       {/* Claude asked you something mid-reply: what it wrote so far dims (it's a lead-in, not the answer) and a quiet line
           says it's waiting on you. The answer comes after you pick, in this same reply. */}
       <WholeWidgets.Provider value={!!turn.user && isUpdateRequest(turn.user.text)}>

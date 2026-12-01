@@ -95,8 +95,15 @@ const CODEX_ERRORS = {
   other: ['api', null],
 };
 
-// Start-up lines that say nothing about the chat itself. Shown only with `verbose`.
-const CHATTER = [/^Skill descriptions were shortened/i];
+// Start-up lines that say nothing about the chat itself. Shown only with `verbose`. Codex 0.171 sends some notes about
+// the user's own set-up as plain `warning`s rather than `configWarning`s: a setting in config.toml it does not know,
+// a plugin hook's timeout cut short, anything else that points at a file under ~/.codex.
+const CHATTER = [
+  /^Skill descriptions were shortened/i,
+  /\bunrecognized configuration settings?\b/i,
+  /^clamping \S+ hook timeout\b/i,
+  /\/\.codex\/\S+\.(?:toml|json)\b/i,
+];
 
 // Lines that carry nothing for the transcript. The session reads the ones it needs
 // (thread status, settings echoes, MCP start-up, resolved requests) from the raw line.

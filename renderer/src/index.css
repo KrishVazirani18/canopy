@@ -560,6 +560,8 @@ html[data-style="notebook"] svg.lucide:is(.size-3, .size-3\.5) { stroke-width: 2
 
 /* Toasts sit centred over the conversation column: shifted right by half the sidebar, gliding with it. */
 [data-sonner-toaster][data-x-position="center"] { left: calc(50% + var(--canopy-sidebar, 0px) / 2) !important; transition: left 240ms var(--ease-drawer, ease); }
+/* "Update required" covers the whole window, sidebar and all: there the toasts center on the window. */
+html:has([data-update-required]) [data-sonner-toaster][data-x-position="center"] { left: 50% !important; }
 
 /* Sidebar rail morph: one layer, clipped by its wrapper. Icons never move; labels fade out first on collapse and in last
    on expand; edge bits (shortcut hints, gear, add-project) leave fastest and arrive after the edge passes them. */

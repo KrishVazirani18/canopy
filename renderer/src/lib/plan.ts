@@ -89,8 +89,7 @@ function settle(store: Store, item: PlanItem, outcome: PlanOutcome) {
 
 /**
  * Build it: approve the plan and leave Plan for modeAfterPlan(). The answer carries the mode for both makers; the
- * chip follows at once. Returns the mode, so the caller can save it as your pick (the next chat must not start in
- * Plan by surprise).
+ * chip follows at once. Returns the mode that was sent.
  */
 export function buildIt(store: Store, item: PlanItem): string {
   const mode = modeAfterPlan(store);

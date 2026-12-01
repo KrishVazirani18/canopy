@@ -64,6 +64,7 @@ export function useUpdateCard(): SidebarCardSpec | null {
           : () => { if (app.state === 'idle') void appUpdate.download(); },
       },
       ...(card.kind === 'elsewhere' && { close: () => setPutAway(app.available) }),
+      ...(app.notesUrl && { link: { label: 'What’s new', run: () => { window.open(app.notesUrl!); } } }),
     };
   }
   return {

@@ -365,8 +365,8 @@ export class CodexSession extends EventEmitter {
     this.goalCmd = null;       // a `/goal` in flight: { said } (its own echo is then not said twice)
     this.rateSnapshot = null;  // Codex's last rate-limit snapshot, with its sparse updates laid over it (not `rateLimits`: that is the method below)
     this.limitsOff = false;    // this login has no plan limits (an API key): not asked again
-    this.agents = createAgents();
-    this.agentSubs = new Set();  // agents whose lines were asked for (they did not arrive on their own)
+    this.agents = createAgents({ rootThread: () => this.threadId });
+    this.agentSubs = new Map();  // subscriptions and any in-flight lookup of the agent's latest turn
     this.agentStops = new Set(); // agents asked to stop before their turn was named
     this.ctxSaidAt = 0;
 
@@ -980,16 +980,15 @@ export class CodexSession extends EventEmitter {
     try {
       const id = String(taskId ?? '');
       const proc = this.q;
-      if (!proc || !this.agents.has(id)) return { ok: false, code: 'not-found', message: 'That agent is no longer running.' };
+      if (!proc || id === this.threadId || !this.agents.isRunning(id)) return { ok: false, code: 'not-found', message: 'That agent is no longer running.' };
       const turn = this.agents.turnOf(id);
       if (!turn) {
-        // Its turn has not been named yet: the stop goes out the moment it is, and its lines are asked for meanwhile.
+        // Recover the active turn if the start notification already went by.
         this.agentStops.add(id);
-        this.subscribeAgent(proc, id);
+        this.followAgent(proc, id);
         return { ok: true, pending: true };
       }
-      await proc.request('turn/interrupt', turn, { timeoutMs: this.t.interrupt });
-      return { ok: true };
+      return this.interruptAgent(proc, turn);
     } catch (err) {
       return { ok: false, code: err?.code === 'timeout' ? 'timeout' : 'internal', message: this.redact(errText(err)) };
     }
@@ -2344,10 +2343,7 @@ export class CodexSession extends EventEmitter {
     }
     const row = this.agents.rowOf(id);
     if (row) this.feed(msg, null, { threadId: id, parent: row });
-    if (method === 'turn/started' && this.agentStops.delete(id)) {
-      const turn = this.agents.turnOf(id);
-      if (turn) this.fire(proc.request('turn/interrupt', turn, { timeoutMs: this.t.interrupt }).catch((err) => this.log('warn', 'stopping an agent failed', { error: this.redact(errText(err)) })));
-    }
+    if (method === 'turn/started') this.interruptPendingAgent(proc, id);
     if (changed) this.agentsChanged(proc);
   }
 
@@ -2355,7 +2351,7 @@ export class CodexSession extends EventEmitter {
   agentsChanged(proc) {
     this.emitTasks();
     const running = new Set(this.agents.tasks().filter((t) => t.status === 'running').map((t) => t.taskId));
-    for (const id of [...this.agentSubs]) {
+    for (const id of this.agentSubs.keys()) {
       if (running.has(id)) continue;
       this.agentSubs.delete(id);
       this.agentStops.delete(id);
@@ -2370,19 +2366,62 @@ export class CodexSession extends EventEmitter {
     this.setTimer('agents', this.t.agentQuiet, () => {
       const proc = this.q;
       if (!proc || this.closed) return;
-      for (const id of this.agents.quiet(this.t.agentQuiet)) this.subscribeAgent(proc, id);
+      for (const id of this.agents.quiet(this.t.agentQuiet)) {
+        if (!this.agentSubs.has(id)) this.followAgent(proc, id);
+      }
       this.watchAgents();
     });
   }
 
-  // Whether an agent's lines reach its parent's connection on their own is not known for this Codex (no recording
-  // has an agent). One that stays silent is asked for the way Codex's own apps do: by opening its thread here too.
-  subscribeAgent(proc, id) {
-    if (this.agentSubs.has(id) || !proc?.alive) return;
-    this.agentSubs.add(id);
-    this.fire(proc.request('thread/resume', { threadId: id, excludeTurns: true }, { timeoutMs: this.t.thread }).catch((err) => {
-      this.log('info', 'an agent could not be followed', { error: this.redact(errText(err)) });
-    }));
+  interruptPendingAgent(proc, id) {
+    const turn = this.agents.turnOf(id);
+    if (!turn || !this.agentStops.delete(id)) return;
+    this.fire(this.interruptAgent(proc, turn));
+  }
+
+  async interruptAgent(proc, turn) {
+    try {
+      await proc.request('turn/interrupt', turn, { timeoutMs: this.t.interrupt });
+      return { ok: true };
+    } catch (err) {
+      this.log('warn', 'stopping an agent failed', { error: this.redact(errText(err)) });
+      if (this.proc === proc && this.agents.isRunning(turn.threadId)) this.event({ kind: 'notice', level: 'warn', text: 'Codex could not stop the agent. Try again.' });
+      return { ok: false, code: err?.code === 'timeout' ? 'timeout' : 'internal', message: this.redact(errText(err)) };
+    }
+  }
+
+  // Following a child late gives us its future events. Read its newest turn too so Stop and completion still work.
+  followAgent(proc, id) {
+    if (!proc?.alive) return;
+    let sub = this.agentSubs.get(id);
+    if (!sub) {
+      const ready = proc.request('thread/resume', { threadId: id, excludeTurns: true }, { timeoutMs: this.t.thread }).catch(() => null);
+      sub = { ready, lookup: null };
+      this.agentSubs.set(id, sub);
+    }
+    if (sub.lookup) return;
+    const missedTurn = () => this.proc === proc && this.agentSubs.get(id) === sub && this.agents.isRunning(id) && !this.agents.turnOf(id);
+    sub.lookup = sub.ready.then(async (resumed) => {
+      if (!missedTurn()) return;
+      const result = await proc.request('thread/turns/list', { threadId: id, itemsView: 'summary', sortDirection: 'desc', limit: 1 }, { timeoutMs: this.t.history });
+      const turn = result?.data?.[0];
+      if (!missedTurn()) return;
+      if (!turn?.id) {
+        if (!resumed) throw new Error('The agent’s thread was unavailable.');
+        return; // The child may still be starting. Its turn notification will arrive on the subscription.
+      }
+      const active = turn.status === 'inProgress';
+      if (!active && resumed?.thread?.status?.type === 'active') return;
+      if (this.agents.noteLine(id, active ? 'turn/started' : 'turn/completed', { turn })) this.agentsChanged(proc);
+      if (active) this.interruptPendingAgent(proc, id);
+    }).catch((err) => {
+      this.log('info', 'an agent’s latest turn could not be read', { error: this.redact(errText(err)) });
+      if (missedTurn() && this.agentStops.delete(id)) this.event({ kind: 'notice', level: 'warn', text: 'Codex could not find the agent’s active turn. Try again.' });
+    }).finally(async () => {
+      sub.lookup = null;
+      if (!(await sub.ready) && this.agentSubs.get(id) === sub) this.agentSubs.delete(id);
+    });
+    this.fire(sub.lookup);
   }
 
   emitTasks() { this.event({ kind: 'tasks', tasks: this.agents.tasks(), background: [] }); }

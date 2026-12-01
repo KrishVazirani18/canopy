@@ -79,12 +79,12 @@ import { createTelemetry } from './telemetry/index.mjs';
 import { createEngineTracker } from './telemetry/engine.mjs';
 import { createSummaryScheduler, summarizeDays } from './telemetry/summary.mjs';
 import { AppUpdater, localFeed } from './core/app-update.mjs';
-import { APP_ID, downloadUrl, feedUrl } from './app-info.mjs';
+import { APP_ID, downloadUrl, feedUrl, notesUrl } from './app-info.mjs';
 
 const require = createRequire(import.meta.url);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, '..');
-const chromeHost = createBackgroundChromeHost({ log });
+const chromeHost = createBackgroundChromeHost({ userData: () => app.getPath('userData'), log });
 
 let win = null;
 let envInfo = null;       // { env, claudePath, version, auth, shellOk, codexPath, codexVersion }
@@ -375,7 +375,7 @@ function chatHost() {
             if (refused) codexHeld.refresh({ wide: !by });
             return by ? heldText(by.app) : refused ? heldText(null) : null;
           },
-          allowBypass: !!hostPrefs.allowBypass, appVersion: app.getVersion(),
+          permissionMode: o.codexMode, allowBypass: !!hostPrefs.allowBypass, appVersion: app.getVersion(),
           // Canopy Kit (src/core/plugin.mjs): on unless turned off in Settings > General; read as the chat is made.
           canopyKit: kitOn(),
           // 'tasks': the chat's agents, listed for the agents drawer as a Claude chat's are.
@@ -479,6 +479,7 @@ function chatHost() {
     onStatus: (list) => { menuBar?.update(list); if (quitPending) setTimeout(maybeQuit, 300); if (requiredInstall) setTimeout(maybeInstallRequired, 300); },
     // Telemetry: something of the host's own was used (a notification clicked).
     onUsed: (name) => telemetry.track('feature_used', { name }),
+    onQueuedSent: (sid, item) => engineEvents.onSend({ sid, text: item?.text, images: item?.images, queued: true }), // counted once, as it goes out
     maxIdle: 8,
   });
   chats.manager.on('closed', ({ sid }) => engineEvents.onClose(sid));
@@ -995,7 +996,10 @@ async function openSession(cwd, resume, opts) {
   closeTerm();
   hostPrefs = await readUserPrefs(envInfo?.env);
   const engine = engineToOpen(resume, opts);
-  const r = await chatHost().open(cwd, resume, { ...(engine === 'codex' && { engine }), ...(opts?.handoffKey && { handoffKey: opts.handoffKey }), ...(opts?.handBack && { handBack: opts.handBack }) });
+  const r = await chatHost().open(cwd, resume, {
+    ...(engine === 'codex' && { engine, codexMode: opts?.permissionMode ?? hostPrefs.defaultMode }),
+    ...(opts?.handoffKey && { handoffKey: opts.handoffKey }), ...(opts?.handBack && { handBack: opts.handBack }),
+  });
   if (!r.reused) engineEvents.onOpen({ sid: r.sid, kind: resume ? 'resumed' : 'new' });
   nameOpened(resume, engine, cwd);
   current = r.session;
@@ -1059,7 +1063,7 @@ handle('app:init', async () => {
   return {
     ...publicEnv(), lastFolder: lastFolder && await isDir(lastFolder) ? lastFolder : null,
     home: app.getPath('home'), userName: await fullName(), chatsDir: await chatsDir(),
-    accounts: accounts.view(), everSignedIn,
+    accounts: accounts.view(), everSignedIn, defaultPermissionMode: (await readUserPrefs(envInfo?.env)).defaultMode,
     // For Settings: Canopy's own version and log, and the folders Claude Code and Codex keep their setup in (each tool's
     // own variable moves it, as in the terminal).
     appVersion: app.getVersion(), logFile: logFile(), dev: IS_DEV,
@@ -1253,21 +1257,57 @@ handle('upkeep:clear-drift', async (which) => { (which === 'codex' ? codexUpkeep
 // Never from source (there is no app to replace) and never in an automated run (CANOPY_USER_DATA), unless that run
 // names a feed on this Mac to rehearse an update with: CANOPY_UPDATE_FEED=http://127.0.0.1:8765/latest.json. A
 // rehearsal may also name the copy to replace (CANOPY_UPDATE_INSTALL_PATH); otherwise it is the app that is running.
+// Update stats (app_update in src/telemetry/schema.mjs): where each update got to, and why one stopped, so a Canopy
+// that doesn't update can be explained instead of guessed at. Only steps and codes: never a path or an address.
+// A check that finds nothing new is reported once per launch; anything else every time it happens.
+const inApps = () => { try { return app.isInApplicationsFolder(); } catch { return null; } };
+let updateSeen = { check: null, ready: null, required: null, error: null, quietSent: false };
+function trackUpdate(action, status, extra = {}) {
+  const st = status ?? appUpdate.status();
+  telemetry.track('app_update', {
+    action, from: app.getVersion(), required: !!st.required, can_install: st.canInstall !== false,
+    ...(inApps() != null && { in_apps: inApps() }), ...extra,
+  });
+}
+function reportUpdate(st, note) {
+  try {
+    if (!st?.supported) return;
+    if (note?.kind === 'updated') trackUpdate('installed', st, { to: note.version });
+    if (note?.kind === 'rolled-back') trackUpdate('rolled_back', st, { to: note.version, error: 'did-not-start' });
+    const at = st.lastCheck?.at ?? null;
+    if (at && at !== updateSeen.check) {
+      updateSeen.check = at;
+      const result = st.lastCheck.result === 'failed' ? 'failed' : st.required ? 'required' : st.lastCheck.result === 'available' ? 'available' : 'current';
+      if (result !== 'current' || !updateSeen.quietSent) trackUpdate('checked', st, { result, ...(st.available && { to: st.available }), ...(st.error && { error: st.error }) });
+      if (result === 'current') updateSeen.quietSent = true;
+    }
+    if (st.required && st.required.version !== updateSeen.required) {
+      updateSeen.required = st.required.version;
+      trackUpdate('screen_shown', st, { to: st.required.version, ...(st.canInstall === false && { error: 'location' }) });
+    }
+    if (st.ready && st.ready !== updateSeen.ready) { updateSeen.ready = st.ready; trackUpdate('downloaded', st, { to: st.ready }); }
+    if (st.error && st.state === 'idle' && st.error !== updateSeen.error && st.lastCheck?.result !== 'failed') {
+      trackUpdate('failed', st, { error: st.error, ...(st.available && { to: st.available }) });
+    }
+    updateSeen.error = st.error ?? null;
+  } catch { /* stats never get in the way of an update */ }
+}
 const TEST_FEED = localFeed(process.env.CANOPY_UPDATE_FEED);
 let requiredInstall = false; // "Update required" was answered: install as soon as it is downloaded and no chat is working
 const appUpdate = new AppUpdater({
   current: app.getVersion(), bundleId: APP_ID, feedUrl: TEST_FEED ?? feedUrl(), sameFolder: !!TEST_FEED,
-  dir: path.join(app.getPath('userData'), 'updates'), downloadUrl: downloadUrl(),
+  dir: path.join(app.getPath('userData'), 'updates'), downloadUrl: downloadUrl(), notesUrl: (v) => notesUrl(v),
   // Canopy.app, from Canopy.app/Contents/MacOS/Canopy.
   appPath: (TEST_FEED && process.env.CANOPY_UPDATE_INSTALL_PATH) || path.resolve(process.execPath, '..', '..', '..'),
   fetch: (url, init) => net.fetch(url, init), // Chromium's network stack: the Mac's own proxy and certificates
   off: process.platform !== 'darwin' ? 'platform' : IS_DEV ? 'source' : process.env.CANOPY_USER_DATA && !TEST_FEED ? 'automated' : null,
   load: () => loadState().appUpdate ?? null,
   save: (s) => saveState({ appUpdate: s }),
-  onChange: (status, note) => { send('app-update:status', { ...status, note: note ?? null }); if (requiredInstall) setTimeout(maybeInstallRequired, 0); },
+  onChange: (status, note) => { send('app-update:status', { ...status, note: note ?? null }); reportUpdate(status, note); if (requiredInstall) setTimeout(maybeInstallRequired, 0); },
   log: (m) => log(`update: ${m}`),
   ...(TEST_FEED && { firstCheckMs: 3000 }),
 });
+updateSeen.check = appUpdate.status().lastCheck?.at ?? null; // the last run's check was reported by that run
 handle('app-update:status', async () => ({ ...appUpdate.status(), note: null }));
 const updateStatus = (status) => ({ ...status, note: null });
 handle('app-update:check', async () => updateStatus(await appUpdate.check({ manual: true })));       // Settings: Check for Updates
@@ -1290,7 +1330,7 @@ handle('app-update:required', async () => {
   return { ...appUpdate.status(), note: null };
 });
 // "Not now" on a required update that could not be downloaded or installed: nothing waits for it any more.
-handle('app-update:required-cancel', async () => { requiredInstall = false; return { ...appUpdate.status(), note: null }; });
+handle('app-update:required-cancel', async () => { requiredInstall = false; trackUpdate('not_now', null, { ...(appUpdate.status().required && { to: appUpdate.status().required.version }), ...(appUpdate.status().canInstall === false ? { error: 'location' } : appUpdate.status().error ? { error: appUpdate.status().error } : {}) }); return { ...appUpdate.status(), note: null }; });
 
 // What Codex needs before it can use the Mac (src/computer-use.mjs), for Settings → Codex and for a failed step's
 // "Open Settings". Reads through Codex's own calls; the panes it opens are a fixed list; `turn-on` is Codex's own
@@ -1606,7 +1646,8 @@ handle('session:open', async (cwd, resume, opts) => {
   if (moved) handoffs.bind(moved.key, r.sid);
   if (back?.text && r.reused) r.session.handBack?.(back.text); // still open: told now, as a new session would be
   if (before && before !== r.sid) chats.discardIfUntouched(before);
-  return openedReply(r, { cwd, resume, defaults: { mode: hostPrefs.defaultMode ?? 'default' }, heldAsk });
+  // A Codex chat's mode is the one it was started in (src/core/codex-session.mjs); a Claude chat's default comes from Settings.
+  return openedReply(r, { cwd, resume, defaults: { mode: engineOf(r.session) === 'codex' ? r.session.mode : hostPrefs.defaultMode ?? 'default' }, heldAsk });
 });
 // Is the Codex chat about to be opened open in another app? Asked while its conversation is read, so opening waits
 // for nothing more: { app, line, text } (as `codex:held` gives it), or null for any other chat.
@@ -1648,13 +1689,16 @@ handle('pane:open', async (cwd, resume, opts) => {
   const { moved, back } = checked;
   hostPrefs = await readUserPrefs(envInfo?.env);
   const asked = engineToOpen(resume, opts);
-  const r = await chatHost().openPane(cwd, resume, { ...(asked === 'codex' && { engine: asked }), ...(moved && { handoffKey: moved.key }), ...(back?.text && { handBack: back.text }) });
+  const r = await chatHost().openPane(cwd, resume, {
+    ...(asked === 'codex' && { engine: asked, codexMode: opts?.permissionMode ?? hostPrefs.defaultMode }),
+    ...(moved && { handoffKey: moved.key }), ...(back?.text && { handBack: back.text }),
+  });
   if (back?.text && r.reused) r.session.handBack?.(back.text);
   if (!r.reused) engineEvents.onOpen({ sid: r.sid, kind: resume ? 'resumed' : 'new' });
   if (moved) handoffs.bind(moved.key, r.sid);
   nameOpened(resume, engineOf(r.session), cwd);
   if (typeof opts?.replace === 'string' && opts.replace !== r.sid) chats.discardIfUntouched(opts.replace, { pane: true });
-  return openedReply(r, { cwd, resume, defaults: { mode: hostPrefs.defaultMode ?? 'default' }, heldAsk: heldCheck(resume) });
+  return openedReply(r, { cwd, resume, defaults: { mode: engineOf(r.session) === 'codex' ? r.session.mode : hostPrefs.defaultMode ?? 'default' }, heldAsk: heldCheck(resume) });
 });
 handle('pane:shown', async (sids, cached) => { chats?.setShown(Array.isArray(sids) ? sids : [], Array.isArray(cached) ? cached : undefined); return { ok: true }; });
 handle('pane:send', async (sid, text, images, id) => {
@@ -1679,7 +1723,7 @@ handle('pane:task-stop', async (sid, taskId) => paneChat(sid)?.stopTask(taskId) 
 
 // ---------- IPC: the chat on screen (reattach, send, edit, queue), Home, totals ----------
 // UI reloaded (Cmd+R): reattach to the running session without restarting it.
-handle('session:attach', async () => {
+handle('session:attach', async (permissionMode) => {
   // The page that showed the terminal is gone, and the new one doesn't know about it. Stop that
   // Claude Code before ours starts again: only one process may drive a session.
   closeTerm();
@@ -1690,7 +1734,7 @@ handle('session:attach', async () => {
     if (lastFolder && envInfo?.claudePath) {
       // The folder may have been deleted meanwhile: come back in the chats folder rather than fail.
       // A new chat that had not started comes back on the engine it was on.
-      const again = { engine: loadState().lastEngine };
+      const again = { engine: loadState().lastEngine, permissionMode };
       if (await isDir(lastFolder)) await openSession(lastFolder, lastSession ?? null, again);
       else await openSession(await chatsDir(), null, again);
     }
@@ -1746,11 +1790,10 @@ async function editChat(sid, o) {
 handle('session:edit', async (o) => editChat(chats?.activeSid ?? null, o));
 handle('session:edit-preview', async (messageId) => (chats?.activeSid ? chats.editPreview(chats.activeSid, messageId) : null) ?? null);
 // A message typed while the chat works waits in main (src/chats.mjs) and goes out when its turn ends. Telemetry
-// counts it now, as queued: when it goes out later, nothing here hears of it again.
+// counts it when it goes out (onQueuedSent), not now: one steered into the reply, or taken back out to edit, is sent
+// the normal way and counted there, and one deleted from the queue was never sent.
 function queueMessage(sid, text, images) {
-  const r = chats?.queueAdd(sid, text, images ?? []);
-  if (r?.ok) engineEvents.onSend({ sid, text, images, queued: true });
-  return r;
+  return chats?.queueAdd(sid, text, images ?? []);
 }
 handle('session:queue', async (text, images) => (chats?.activeSid ? queueMessage(chats.activeSid, text, images) : null) ?? { error: 'No session open.' });
 handle('session:unqueue', async (id) => chats?.queueRemove(chats.activeSid, id) ?? { ok: false, removed: false, queue: [], v: 0 });
@@ -2485,13 +2528,48 @@ function shutdown() {
   stopUiWatcher();
 }
 
+// Canopy can only keep itself up to date from the Applications folder: run from the disk image, or from Downloads
+// (where macOS runs a downloaded app from a read-only copy), it can't replace itself, and every update would be a
+// manual download. So when it starts anywhere else, it offers to move itself there, at most once a day. Electron's
+// own move (app.moveToApplicationsFolder) does it: it replaces an older Canopy in Applications and starts the moved
+// copy. Never from source, in an automated run or a self-test. Resolves true when this copy is on its way out.
+const MOVE_ASK_EVERY_MS = 24 * 60 * 60_000;
+async function offerMoveToApplications() {
+  try {
+    // CANOPY_TEST_MOVE=1: rehearse the offer in a run with its own data folder (docs/RELEASING.md).
+    if (process.platform !== 'darwin' || IS_DEV || SELFTEST || (process.env.CANOPY_USER_DATA && process.env.CANOPY_TEST_MOVE !== '1')) return false;
+    if (app.isInApplicationsFolder()) return false;
+    const last = Number(loadState().moveAskedAt) || 0;
+    if (Date.now() - last < MOVE_ASK_EVERY_MS) return false;
+    saveState({ moveAskedAt: Date.now() });
+    const st = appUpdate.status();
+    telemetry.track('app_update', { action: 'move_offered', from: app.getVersion(), in_apps: false, can_install: st.canInstall !== false, required: !!st.required });
+    const { response } = await dialog.showMessageBox({
+      type: 'question', message: 'Move Canopy to your Applications folder?',
+      detail: 'Canopy can only keep itself up to date from the Applications folder. It moves itself there and opens again.',
+      buttons: ['Move to Applications', 'Not Now'], defaultId: 0, cancelId: 1,
+    });
+    if (response !== 0) { telemetry.track('app_update', { action: 'move_declined', from: app.getVersion(), in_apps: false }); return false; }
+    telemetry.track('app_update', { action: 'moved', from: app.getVersion(), in_apps: false });
+    await Promise.race([Promise.resolve(telemetry.flush()).catch(() => {}), new Promise((r) => setTimeout(r, 2000))]); // the move restarts Canopy: send first
+    return app.moveToApplicationsFolder({ conflictHandler: () => true });
+  } catch (err) {
+    log(`move to Applications: ${err?.message ?? err}`);
+    try { telemetry.track('app_update', { action: 'move_failed', from: app.getVersion(), in_apps: false }); } catch {}
+    void dialog.showMessageBox({ type: 'warning', message: 'Canopy couldn’t move itself', detail: 'Drag Canopy into your Applications folder yourself, then open it from there. It can only keep itself up to date from Applications.' }).catch(() => {});
+    return false;
+  }
+}
+
 if (!PRIMARY) app.quit(); // Canopy is already running: that copy comes to the front instead
 else {
   trimLog();
   app.on('second-instance', showWindow);
 
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
     if (stopped) return; // asked to quit before we were ready
+    startTelemetry();
+    if (await offerMoveToApplications()) return; // moved: the copy in Applications starts instead
     try { app.dock?.setIcon(ICON); } catch {}
     if (process.argv.includes('--canopy-reopen')) process.env.CANOPY_REOPEN = '1';
     app.setAboutPanelOptions({ applicationName: 'Canopy', applicationVersion: app.getVersion() });
@@ -2501,8 +2579,10 @@ else {
     // The window comes first: its loading view covers the environment check (login shell, claude
     // version, sign-in state), which runs meanwhile. app:init waits for it.
     ensureEnv().then(() => { startUpkeep(); startCodexUpkeep(); }).catch((err) => reportError('environment check', err));
-    startTelemetry();
     canopyAccount.resume().catch(() => {}); // renews your Canopy session if it's close to running out
+    // "Last seen" on your account stays true while Canopy is left open: every six hours, and when the Mac wakes.
+    setInterval(() => { void canopyAccount.touch(); }, 6 * 60 * 60_000).unref?.();
+    powerMonitor.on('resume', () => { void canopyAccount.touch(); });
     createWindow();
     createMenuBar();
     startRenderer().catch((err) => reportError('ui watcher', err));

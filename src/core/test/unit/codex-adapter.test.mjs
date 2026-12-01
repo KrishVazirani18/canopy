@@ -155,6 +155,20 @@ test('with verbose the set-up notices are shown, once each', { skip: missing }, 
   assert.equal(new Set(notices.map((n) => n.text)).size, notices.length);
 });
 
+test('notes about the user\'s Codex set-up sent as plain warnings stay out of the chat, and show with verbose', { skip: missing }, () => {
+  const lines = [
+    { message: 'Codex is ignoring 1 unrecognized configuration setting. Check for typos or deprecated settings.', details: 'user (/Users/me/.codex/config.toml): `mcp` is ignored.' },
+    { message: 'clamping SessionEnd hook timeout to 3s in /Users/me/.codex/plugins/cache/claude-plugins-official/vercel/0.56.0/hooks/hooks.json' },
+  ];
+  const warn = (p) => ({ method: 'warning', params: { threadId: T, ...p } });
+  const quiet = chat();
+  for (const p of lines) assert.deepEqual(quiet.adapter.adapt(warn(p)), []);
+  // A warning about the chat itself is still said.
+  assert.equal(only(quiet.adapter.adapt(warn({ message: 'The model is overloaded; retrying.' })), 'notice').text, 'The model is overloaded; retrying.');
+  const loud = chat({ verbose: true });
+  for (const p of lines) assert.equal(of(loud.adapter.adapt(warn(p)), 'notice').length, 1);
+});
+
 // ---- codex-text ----
 
 test('text turn: one message-start, the delta, one assistant-text, one successful turn-end', { skip: missing }, () => {

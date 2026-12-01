@@ -74,8 +74,8 @@ export async function moveChat(store: Store, toModel: string, fromModel: string)
       if (!(await free(store, FREE_WAIT_MS))) { toast(MOVE_BUSY, { id: 'move-busy' }); return false; }
     }
     // The mode is shared by both makers and carried as it is, Plan included.
-    const mode = store.meta.mode ?? choices.mode ?? 'default';
-    choices.mode = SHARED_MODES.includes(mode) ? mode : 'default';
+    const current = store.meta.mode ?? choices.mode ?? 'default';
+    const mode = SHARED_MODES.includes(current) ? current : 'default';
     // What you had typed comes along: put in the new chat's box once that chat is on screen.
     const typed = source.pending ? '' : draftOf(source.id);
     const arrived = () => {
@@ -88,11 +88,11 @@ export async function moveChat(store: Store, toModel: string, fromModel: string)
     // (A chat moved here with no message yet goes back to the very chat it came from: `back.to` is `from`.)
     const to = source.pending ? source.id : backTarget(store, otherEngine(store.meta.engine));
     if (to) {
-      const back: Back = { to, from: source.pending ? to : source.id, fromModel: source.model ?? fromModel, toModel };
+      const back: Back = { to, from: source.pending ? to : source.id, fromModel: source.model ?? fromModel, toModel, mode };
       window.dispatchEvent(new CustomEvent('canopy:other-maker', { detail: { back } }));
       return true;
     }
-    const move: Move = { from: source.id, fromModel: source.model ?? fromModel, toModel };
+    const move: Move = { from: source.id, fromModel: source.model ?? fromModel, toModel, mode };
     window.dispatchEvent(new CustomEvent('canopy:other-maker', { detail: { move } }));
     return true;
   } catch { return false; }

@@ -94,6 +94,7 @@ const APPS: Record<string, string> = {
   googlecalendar: 'Google Calendar', gmail: 'Gmail', googledrive: 'Google Drive', googledocs: 'Google Docs', googlesheets: 'Google Sheets',
   slack: 'Slack', notion: 'Notion', jira: 'Jira', github: 'GitHub', linear: 'Linear', hubspot: 'HubSpot', fireflies: 'Fireflies',
   composio: 'Composio', playwright: 'Browser', supabase: 'Supabase', vercel: 'Vercel', context7: 'Docs',
+  canopy_chrome: 'Canopy Chrome',
 };
 const appName = (s: string) => APPS[s.toLowerCase().replace(/^plugin_[^_]+_/, '')] ?? sentence(s.replace(/^plugin_[^_]+_/, ''));
 export function mcpInfo(name: string, i: Record<string, unknown>) {

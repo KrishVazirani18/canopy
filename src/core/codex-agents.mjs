@@ -24,7 +24,7 @@ const MAX_AGENTS = 64;
 const TOOL_NAMES = { commandExecution: 'Bash', fileChange: 'Edit', webSearch: 'WebSearch', imageView: 'Read', mcpToolCall: 'mcp', dynamicToolCall: 'tool', collabAgentToolCall: 'Agent' };
 // Codex's word for an agent's state, as a task status the drawer knows.
 const STATUS = { pendingInit: 'running', running: 'running', completed: 'completed', errored: 'failed', interrupted: 'stopped', shutdown: 'stopped', notFound: 'failed' };
-const ACTIVITY = { started: 'running', interacted: 'running', interrupted: 'stopped', completed: 'completed' };
+const ACTIVITY = { started: 'running', interrupted: 'stopped', completed: 'completed' };
 const HANDS_OVER = new Set(['spawnAgent', 'sendInput', 'sendMessage', 'followupTask', 'resumeAgent']);
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -32,11 +32,12 @@ const str = (v) => (typeof v === 'string' ? v : '');
 const firstLine = (s) => { const l = str(s).split('\n').find((x) => x.trim()) ?? ''; const t = l.trim(); return t.length > 160 ? `${t.slice(0, 159)}…` : t; };
 const isRunning = (status) => status === 'running' || status === 'pending';
 
-export function createAgents({ now = Date.now } = {}) {
+export function createAgents({ now = Date.now, rootThread = () => null } = {}) {
   let agents = new Map();   // child thread id -> record
   let waiting = [];         // "start an agent" calls whose child is not known yet: [{ row, prompt, model, parent }]
 
   const record = (id) => {
+    if (id === rootThread()) return null;
     let a = agents.get(id);
     if (!a) {
       if (agents.size >= MAX_AGENTS) {
@@ -101,11 +102,14 @@ export function createAgents({ now = Date.now } = {}) {
         if (!isObj(item)) return false;
         if (item.type === 'collabAgentToolCall') return noteCall(item);
         if (item.type === 'subAgentActivity' && typeof item.agentThreadId === 'string' && item.agentThreadId) {
+          // A message to another thread does not say whether that thread has work running.
+          const status = ACTIVITY[item.kind];
+          if (!status) return false;
           const known = agents.has(item.agentThreadId);
           const a = record(item.agentThreadId);
           if (!a) return false;
           if (!a.role && str(item.agentPath)) a.role = str(item.agentPath).split('/').filter(Boolean).at(-1) ?? null;
-          return setStatus(a, ACTIVITY[item.kind]) || !known;
+          return setStatus(a, status) || !known;
         }
         return false;
       } catch { return false; }
@@ -141,10 +145,9 @@ export function createAgents({ now = Date.now } = {}) {
           return changed;
         }
         if (method === 'turn/completed') {
+          if (a.turnId && p.turn?.id && p.turn.id !== a.turnId) return false;
           const st = str(p.turn?.status);
-          a.turnId = null;
-          // The agent's own turn ending is not the agent ending (it can be given more work), except when it failed
-          // or was stopped: the call that started it says the rest (`agentsStates`).
+          if (st === 'completed') return setStatus(a, 'completed');
           if (st === 'failed') return setStatus(a, 'failed', firstLine(p.turn?.error?.message) || null);
           if (st === 'interrupted') return setStatus(a, 'stopped');
           return false;
@@ -163,6 +166,7 @@ export function createAgents({ now = Date.now } = {}) {
 
     rowOf(id) { return agents.get(id)?.row ?? null; },
     has(id) { return agents.has(id); },
+    isRunning(id) { const a = agents.get(id); return !!a && isRunning(a.status); },
     turnOf(id) { const a = agents.get(id); return a && a.turnId ? { threadId: a.id, turnId: a.turnId } : null; },
     quiet(ms) {
       const t = now();

@@ -75,7 +75,7 @@ export function Braces({ className }: { className?: string }) {
 export function setMode(v: string, store: Store = mainStore) {
   const from = store.meta.mode;
   notePlanMode(store, from, v); // entering Plan remembers where from: Build it goes back there
-  choices.mode = v; store.setMeta({ mode: v }); store.set('permissionMode', v);
+  store.setMeta({ mode: v }); store.set('permissionMode', v);
   if (from !== v) { feature('mode_changed'); window.dispatchEvent(new CustomEvent('canopy:mode-picked', { detail: { store, mode: v } })); }
 }
 
