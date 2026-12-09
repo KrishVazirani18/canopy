@@ -4,11 +4,14 @@
 import { useSyncExternalStore } from 'react';
 
 let open = false;
+// The intro and What's new are still to come or on screen: from boot (when the intro is due) until What's new closes.
+let welcoming = typeof document !== 'undefined' && !!document.documentElement.dataset.newLook;
 const subs = new Set<() => void>();
 const subscribe = (fn: () => void) => { subs.add(fn); return () => { subs.delete(fn); }; };
-const set = (next: boolean) => { open = next; subs.forEach((fn) => fn()); };
+const set = (next: boolean) => { open = next; if (!next) welcoming = false; subs.forEach((fn) => fn()); };
 
 export const useWhatsNewOpen = () => useSyncExternalStore(subscribe, () => open);
+export const useWelcoming = () => useSyncExternalStore(subscribe, () => welcoming);
 export const openWhatsNew = () => set(true);
 export const closeWhatsNew = () => set(false);
 

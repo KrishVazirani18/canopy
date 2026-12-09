@@ -34,13 +34,14 @@ import { applyChoices, expectedEngine, rememberEngines, startModels } from '@/li
 import { startReleases } from '@/lib/releases';
 import { NewLookIntro } from '@/components/canopy/new-look';
 import { WhatsNewDialog } from '@/components/canopy/whats-new';
+import { useWelcoming } from '@/lib/new-look';
 import type { Back, Move } from '@/lib/move';
 import { repin } from '@/lib/pins';
 import { startSignIn } from '@/lib/signin';
 import { isContent, store, useStore, type HandoffItem } from '@/lib/store';
 import { feature, startTelemetry } from '@/lib/telemetry';
 import { startUpkeep } from '@/lib/upkeep';
-import { startAppUpdate } from '@/lib/app-update';
+import { allowUpdateToast, startAppUpdate } from '@/lib/app-update';
 import { ui, useUi } from '@/lib/ui';
 import { PaneContext } from '@/lib/pane';
 import { usePanelMount } from '@/lib/panel-mount';
@@ -160,6 +161,14 @@ function fetchCtx(tries: number) {
 
 export default function App() {
   const [view, setView] = useState<View>({ name: 'loading' });
+  // "Canopy updated" shows once you are in: the app loaded and settled, and after an update that brings the new look,
+  // once its intro and What's new are behind you (lib/app-update.ts holds it until then).
+  const welcoming = useWelcoming();
+  useEffect(() => {
+    if (view.name !== 'main' || welcoming) return;
+    const t = setTimeout(allowUpdateToast, 800);
+    return () => clearTimeout(t);
+  }, [view.name, welcoming]);
   const [launchEnv, setEnv] = useState<EnvInfo | null>(null);
   // What the launch's check said about Claude Code's sign-in goes stale the moment you sign in or out. The accounts
   // list is kept current, so wherever the two differ the list is right.

@@ -7,12 +7,23 @@ import { updateToast } from './app-update-words';
 
 let status: AppUpdateStatus | null = null;
 const subs = new Set<() => void>();
+// "Canopy updated" waits until you are in: the app loaded, and the new look's intro and What's new behind you (App
+// calls allowUpdateToast then). A note that arrives before that is held and shown at that moment.
+type Note = NonNullable<AppUpdateStatus['note']>;
+let toastsAllowed = false;
+let heldNote: Note | null = null;
+const showNote = (n: Note) => { const t = updateToast(n); toast(t.title, { id: t.id, description: t.description }); };
+export function allowUpdateToast() {
+  if (toastsAllowed) return;
+  toastsAllowed = true;
+  if (heldNote) { showNote(heldNote); heldNote = null; }
+}
 
 function set(next: AppUpdateStatus | { error: string } | null | undefined) {
   if (!next || !('supported' in next)) return; // main could not answer: what was known stands
   status = next;
   for (const f of subs) f();
-  if (next.note) { const t = updateToast(next.note); toast(t.title, { id: t.id, description: t.description }); }
+  if (next.note) { if (toastsAllowed) showNote(next.note); else heldNote = next.note; }
 }
 
 /** Null until main has answered, and in a main without an updater. */
