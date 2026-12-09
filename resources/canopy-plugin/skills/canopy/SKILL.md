@@ -31,11 +31,12 @@ Picked on the chip under the message box or with ⇧⇥; the choice for new chat
 
 ## Settings (⌘,)
 
-- You: your Canopy account, Memory, usage stats and what is sent.
-- Chats: what new chats start with (model, effort, Fast, permissions), finish sound and theme.
-- Accounts: who is signed in to Claude Code and Codex, Add account, which one new chats use, updates.
-- Tools: Connectors (MCP servers), Skills and Plugins.
-- Advanced: the model menu, shortcuts, Code Mode, Canopy Kit, folders, versions and the log.
+- General: permissions and Code Mode for new chats, the sound when a chat finishes.
+- Appearance: Light (the default), Dark, or System (follows the Mac). Shortcuts: the keys.
+- Models: the four models in the menu, and the model, effort and Fast new chats start with.
+- Connectors (MCP servers), Skills, Plugins: Claude Code's own.
+- Claude Code and Codex: version, sign-in, automatic updates, where each is installed, its config folder.
+- About: versions and the log.
 
 ## Sign-in
 
@@ -71,7 +72,7 @@ Short notes every new chat starts out knowing, Claude or Codex: what the user wa
 
 ## Where things are kept
 
-- Chats are Claude Code's and Codex's own files: `~/.claude/projects/` and `~/.codex/sessions/`. A chat started in Canopy can be carried on in the terminal, and chats started in the terminal show in Canopy under their project.
+- Chats live in `~/.claude/projects/` and `~/.codex/sessions/` and can resume in the terminal. Settings > Chats > Import past chats adds local chats to Recents by date.
 - Canopy's own state and log: `~/Library/Application Support/Canopy/` (`state.json`, `canopy.log`).
 - Canopy Memory's notes: `~/Library/Application Support/Canopy/memory/`, one Markdown file per note.
 - Claude Code's settings: `~/.claude/`. Codex's: `~/.codex/config.toml`.

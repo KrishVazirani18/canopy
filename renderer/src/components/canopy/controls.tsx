@@ -18,7 +18,8 @@ import { EffortFast, ModelMenu } from './model-menu';
 import type { ClaudeModel, Engine } from '@/lib/api';
 import { choices, type CodexChoices } from '@/lib/choices';
 import { effortName, keepEffort, restingEffort } from '@/lib/engine-rules';
-import { limitLines } from '@/lib/limits';
+import { useAccounts } from '@/lib/accounts';
+import { planLimitLines } from '@/lib/limits';
 import { claudeRows, codexLabel, codexRow, loadModels, saveCodex } from '@/lib/engines';
 import { allModels, chatModel, chosenLevel, effortSettings, effortSlider, engineMaker, pickValue, useAllModels, type Effort, type Model, type Picks } from '@/lib/models';
 import { MOVE_BUSY } from '@/lib/move-rules';
@@ -349,7 +350,7 @@ export const fmtTok = (n: number) => (n >= 1e6 ? `${+(n / 1e6).toFixed(n % 1e6 ?
 /** Small ring showing how full the context window is. Exact numbers on hover; click opens Stats (same as /context). */
 export function ContextRing({ pct, used, max }: { pct: number | null; used?: number | null; max?: number | null }) {
   // The plan's usage limits, one line each under the context reading. The ring's colour stays about context only.
-  const limits = limitLines(useStore().meta.limits);
+  const limits = planLimitLines(useStore().meta, useAccounts());
   if (pct == null) return null;
   const r = 6.5, c = 2 * Math.PI * r, v = Math.min(100, Math.max(0, pct));
   return (
@@ -366,6 +367,7 @@ export function ContextRing({ pct, used, max }: { pct: number | null; used?: num
       <TooltipContent className="flex-col items-center gap-0 text-center">
         <div className="font-medium tabular-nums">{used != null && max ? `${fmtTok(used)} of ${fmtTok(max)} tokens` : 'Context window'}</div>
         <div className="text-muted-foreground tabular-nums">{Math.round(v)}% used{max && used != null ? ` · ${fmtTok(Math.max(0, max - used))} left` : ''}</div>
+        {limits.length > 0 && <div className="mt-1">Account usage</div>}
         {limits.map((l) => <div key={l.id} className="text-muted-foreground tabular-nums">{l.text}</div>)}
       </TooltipContent>
     </Tooltip>

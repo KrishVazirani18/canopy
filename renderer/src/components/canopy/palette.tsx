@@ -2,7 +2,10 @@
 // then what was actually said inside every chat (with the line and your words highlighted), then actions, modes and
 // projects, each only when your words match. Opening a mention jumps to that message in its chat.
 import { useEffect, useMemo, useState } from 'react';
-import { CheckIcon, FolderIcon, FolderPlusIcon, HouseIcon, MessageSquareIcon, PaletteIcon, PanelLeftIcon, PanelRightIcon, SettingsIcon, SquarePenIcon, SquareTerminalIcon, TextQuoteIcon } from 'lucide-react';
+import {
+  CheckIcon, FolderIcon, FolderPlusIcon, HouseIcon, MessageSquareIcon, PaletteIcon, PanelLeftIcon, PanelRightIcon, SettingsIcon,
+  SquarePenIcon, SquareTerminalIcon, TextQuoteIcon,
+} from 'lucide-react';
 import { Command as CommandPrimitive } from 'cmdk';
 import { Bolt, Braces } from './controls';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
@@ -62,7 +65,7 @@ export function Palette({ projects, chatsDir, onNew, onOpen, onAddProject, onSet
 
   const isChats = (dir: string) => (chatsDir ? dir === chatsDir : dir.endsWith('/chats'));
   const named = projects.filter((p) => !isChats(p.dir));
-  const sessions = useMemo(() => projects.flatMap((p) => p.sessions.map((s) => ({ ...s, dir: p.dir }))).sort((a, b) => b.updated - a.updated), [projects]);
+  const sessions = useMemo(() => projects.flatMap((p) => p.sessions.map((s) => ({ ...s, dir: s.cwd ?? p.dir }))).sort((a, b) => b.updated - a.updated), [projects]);
   const titleOf = (id: string) => sessions.find((s) => s.id === id)?.title ?? 'Chat';
   const projectName = (dir: string) => (isChats(dir) ? '' : folderName(dir));
   const fastOn = meta.fastPref ?? (meta.fastState === 'on' || meta.fastState === 'cooldown');
@@ -116,15 +119,15 @@ export function Palette({ projects, chatsDir, onNew, onOpen, onAddProject, onSet
       <DialogContent showCloseButton={false} className="top-[14%] w-[min(640px,92vw)] max-w-none translate-y-0 gap-0 overflow-hidden rounded-2xl p-0 sm:max-w-none">
         <DialogTitle className="sr-only">Search</DialogTitle>
         <DialogDescription className="sr-only">Search chats, what was said in them, and actions</DialogDescription>
-        <CommandPrimitive shouldFilter={false} loop className="flex flex-col">
+        <CommandPrimitive shouldFilter={false} loop className="flex min-w-0 flex-col">
           <div className="flex h-14 items-center gap-3 border-b border-hairline px-4">
             <svg viewBox="0 0 24 24" className="size-[18px] shrink-0 text-muted-foreground" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
             <CommandPrimitive.Input value={q} onValueChange={setQ} autoFocus placeholder="Search chats, messages and actions"
-              className="h-full flex-1 bg-transparent text-body outline-none placeholder:text-faint" />
+              className="h-full min-w-0 flex-1 bg-transparent text-body outline-none placeholder:text-faint" />
             {looking && <span className="size-3 shrink-0 animate-spin rounded-full border-[1.5px] border-muted-foreground/50 border-t-transparent" />}
           </div>
           <CommandPrimitive.List className={cn('max-h-[min(460px,60vh)] overflow-y-auto overscroll-contain p-1.5', heading)}>
-            {nothing && !looking && <div className="px-3 py-10 text-center text-ui text-faint">Nothing matches “{query}”.</div>}
+            {nothing && !looking && <div className="px-3 py-10 text-center text-ui text-faint wrap-anywhere">Nothing matches “{query}”.</div>}
 
             {titleHits.length > 0 && (
               <CommandPrimitive.Group heading={query ? 'Chats' : 'Recent'}>
@@ -132,7 +135,7 @@ export function Palette({ projects, chatsDir, onNew, onOpen, onAddProject, onSet
                   <CommandPrimitive.Item key={s.id} value={`chat:${s.id}`} onSelect={run(() => onOpen(s.dir, s.id))} className={cn(item, 'h-10')}>
                     <MessageSquareIcon />
                     <span className="min-w-0 flex-1 truncate"><Lit text={s.title} query={query} /></span>
-                    {projectName(s.dir) && <span className="shrink-0 text-small text-faint">{projectName(s.dir)}</span>}
+                    {!s.imported && projectName(s.dir) && <span className="max-w-[35%] truncate text-small text-faint" title={projectName(s.dir)}>{projectName(s.dir)}</span>}
                     <span className="w-9 shrink-0 text-right text-micro tabular-nums text-faint">{ago(s.updated)}</span>
                   </CommandPrimitive.Item>
                 ))}
@@ -145,7 +148,7 @@ export function Palette({ projects, chatsDir, onNew, onOpen, onAddProject, onSet
                   <CommandPrimitive.Item key={`${m.sessionId}:${m.uuid ?? i}`} value={`said:${m.sessionId}:${m.uuid ?? i}`} onSelect={() => openMention(m)} className={cn(item, 'items-start py-2.5')}>
                     <TextQuoteIcon className="mt-0.5" />
                     <div className="min-w-0 flex-1">
-                      <div className="line-clamp-2 text-ui leading-snug text-foreground/85"><Lit text={m.snippet} query={query} /></div>
+                      <div className="line-clamp-2 wrap-anywhere text-ui leading-snug text-foreground/85"><Lit text={m.snippet} query={query} /></div>
                       <div className="mt-1 truncate text-small text-faint">{m.role === 'you' ? 'You' : 'Canopy'} in {titleOf(m.sessionId)}{projectName(m.cwd) ? ` · ${projectName(m.cwd)}` : ''}</div>
                     </div>
                     <span className="mt-0.5 w-9 shrink-0 text-right text-micro tabular-nums text-faint">{m.at ? ago(m.at) : ''}</span>
@@ -179,7 +182,7 @@ export function Palette({ projects, chatsDir, onNew, onOpen, onAddProject, onSet
               <CommandPrimitive.Group heading="Projects">
                 {projectHits.map((p) => (
                   <CommandPrimitive.Item key={p.dir} value={`proj:${p.dir}`} onSelect={run(() => onNew(p.dir))} className={cn(item, 'h-10')}>
-                    <FolderIcon /><span className="flex-1">New chat in {folderName(p.dir)}</span>
+                    <FolderIcon /><span className="min-w-0 flex-1 truncate" title={folderName(p.dir)}>New chat in {folderName(p.dir)}</span>
                   </CommandPrimitive.Item>
                 ))}
               </CommandPrimitive.Group>

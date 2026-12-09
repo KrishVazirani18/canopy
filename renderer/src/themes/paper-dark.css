@@ -1,0 +1,68 @@
+/* Graphite follows Canopy Dark's surface brightness in neutral ink. */
+[data-paper-palette] {
+  --paper-page: #181818; --paper-rail: #121212; --paper-card: #1e1e1e;
+  --paper-note: #242424; --paper-ink: #e2e2e2;
+}
+[data-paper-palette="Carbon"] {
+  --paper-page: #111111; --paper-rail: #171717; --paper-card: #1d1d1d;
+  --paper-note: #222222; --paper-ink: #dddddd;
+}
+[data-paper-palette="Charcoal"] {
+  --paper-page: #1a1a1a; --paper-rail: #202020; --paper-card: #161616;
+  --paper-note: #262626; --paper-ink: #e0e0e0;
+}
+[data-paper-palette="Pewter"] {
+  --paper-page: #202020; --paper-rail: #1a1a1a; --paper-card: #252525;
+  --paper-note: #2a2a2a; --paper-ink: #e4e4e4;
+}
+[data-paper-palette="Lampblack"] {
+  --paper-page: #0e0e0e; --paper-rail: #0a0a0a; --paper-card: #181818;
+  --paper-note: #1b1b1b; --paper-ink: #dedede;
+}
+[data-paper-palette="Smoke"] {
+  --paper-page: #1d1d1d; --paper-rail: #222222; --paper-card: #161616;
+  --paper-note: #252525; --paper-ink: #e1e1e1;
+}
+[data-paper-palette="Letterpress"] {
+  --paper-page: #151515; --paper-rail: #111111; --paper-card: #242424;
+  --paper-note: #1e1e1e; --paper-ink: #e4e4e4;
+}
+[data-paper-palette="Halftone"] {
+  --paper-page: #222222; --paper-rail: #131313; --paper-card: #191919;
+  --paper-note: #282828; --paper-ink: #e4e4e4;
+}
+
+html.dark[data-style="notebook"][data-paper="dark"] {
+  --background: var(--paper-page);
+  --foreground: var(--paper-ink);
+  --card: var(--paper-card);
+  --secondary: var(--paper-note);
+  --sidebar-solid: var(--paper-rail);
+  --sidebar: var(--sidebar-solid);
+  --primary: var(--foreground);
+  --primary-foreground: var(--background);
+  --card-foreground: var(--foreground);
+  --secondary-foreground: var(--foreground);
+  --popover-foreground: var(--foreground);
+  --accent-foreground: var(--foreground);
+  --sidebar-foreground: var(--foreground);
+  --popover: color-mix(in srgb, var(--card) 97%, var(--foreground));
+  --muted: color-mix(in srgb, var(--background) 94%, var(--foreground));
+  --accent: color-mix(in srgb, var(--paper-note) 96%, var(--foreground));
+  --faint: color-mix(in srgb, var(--foreground) 65%, var(--background));
+  --muted-foreground: color-mix(in srgb, var(--foreground) 74%, var(--background));
+  --sidebar-hover: color-mix(in srgb, var(--sidebar-solid) 95%, var(--foreground));
+  --sidebar-accent: color-mix(in srgb, var(--sidebar-solid) 91%, var(--foreground));
+  --sidebar-border: color-mix(in srgb, var(--sidebar-solid) 89%, var(--foreground));
+  --border: color-mix(in srgb, var(--card) 87%, var(--foreground));
+  --input: var(--border);
+  --hairline: color-mix(in srgb, var(--foreground) 9%, transparent);
+  --code-bg: var(--background);
+  --ring: var(--muted-foreground);
+  --paper-rule: color-mix(in srgb, var(--card) 60%, var(--foreground));
+}
+@media not (prefers-reduced-transparency: reduce) {
+  html.dark[data-style="notebook"][data-paper="dark"][data-vibrancy] {
+    --sidebar: color-mix(in srgb, var(--sidebar-solid) 90%, transparent);
+  }
+}

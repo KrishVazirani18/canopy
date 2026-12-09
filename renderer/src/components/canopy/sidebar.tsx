@@ -8,7 +8,10 @@
 import { setDraggedChat } from '@/lib/chat-drag';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import katex from 'katex';
-import { ArchiveIcon, ArrowDownUpIcon, ArchiveRestoreIcon, HouseIcon, CircleDotIcon, CircleIcon, FolderIcon, FolderOpenIcon, FolderPlusIcon, GitBranchIcon, MessageSquareIcon, MoreHorizontalIcon, PencilIcon, PinIcon, PinOffIcon, SearchIcon, SettingsIcon, SquarePenIcon, XIcon } from 'lucide-react';
+import {
+  ArchiveIcon, ArrowDownUpIcon, ArchiveRestoreIcon, CircleDotIcon, CircleIcon, FolderIcon, FolderOpenIcon, FolderPlusIcon, GitBranchIcon,
+  HouseIcon, MessageSquareIcon, MoreHorizontalIcon, PencilIcon, PinIcon, PinOffIcon, PlusIcon, SearchIcon, SettingsIcon, SquarePenIcon, XIcon,
+} from 'lucide-react';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { api } from '@/lib/api';
 import { Kbd } from '@/components/ui/kbd';
@@ -21,6 +24,8 @@ import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } 
 import { archive, unarchive, useArchived } from '@/lib/archive';
 import { markRead, markUnread, useMarkedUnread } from '@/lib/unread';
 import { useChatList, useChatStatus } from '@/lib/chats';
+import { GitForkIcon } from 'lucide-react';
+import { forkChat } from '@/lib/fork-chat';
 import { useHeld } from '@/lib/held';
 import { pin, setPinnedOrder, unpin, usePinned } from '@/lib/pins';
 import { arrange, clearChatOrder, setChatOrder, useChatOrders } from '@/lib/chat-order';
@@ -45,12 +50,13 @@ const RECENTS = 15;
 type Props = {
   projects: Project[]; chats: Project | null; activeId: string | null; activeDir: string | null; account: { name: string; photo?: string | null }; healthy: boolean;
   collapsed: boolean;
+  onToggleSidebar?: () => void;
   home: boolean; onHome: () => void;
   onNew: (dir?: string) => void; onSearch: () => void; onOpen: (dir: string, id: string) => void;
   onAddProject: () => void; onRemoveProject: (dir: string) => void; onReorderProjects?: (dirs: string[]) => void; onSettings: () => void;
 };
 
-const row = 'sb-row flex h-8 w-full items-center gap-3 rounded-md pr-2 pl-3 text-left text-ui text-foreground hover:bg-sidebar-hover';
+const row = 'flex h-8 w-full items-center gap-3 overflow-clip rounded-md pr-2 pl-3 text-left text-ui whitespace-nowrap text-foreground hover:bg-sidebar-hover';
 /** "now", "5m", "3h", "Tue", "Nov 3": how long ago a chat was last active, short enough for a sidebar row. */
 function ago(t: number) {
   const s = (Date.now() - t) / 1000;
@@ -182,7 +188,7 @@ function RailBtn({ label, kbd, active, onClick, children }: { label: string; kbd
 }
 
 /** Right-click on a chat: Pin, Rename, mark read or unread, and Archive (hides it from the sidebar, nothing is deleted) or Unarchive. */
-function ChatMenu({ id, archived, pinned, onRename, children }: { id: string; archived?: boolean; pinned?: boolean; onRename: () => void; children: React.ReactNode }) {
+function ChatMenu({ id, cwd, archived, pinned, onRename, children }: { id: string; cwd: string; archived?: boolean; pinned?: boolean; onRename: () => void; children: React.ReactNode }) {
   const marked = useMarkedUnread();
   const s = useChatStatus(id);
   const unread = marked.has(id) || !!s?.unread;
@@ -196,6 +202,7 @@ function ChatMenu({ id, archived, pinned, onRename, children }: { id: string; ar
           ? <ContextMenuItem onSelect={() => unpin(id)}><PinOffIcon />Unpin</ContextMenuItem>
           : <ContextMenuItem onSelect={() => pin(id)}><PinIcon />Pin</ContextMenuItem>)}
         <ContextMenuItem onSelect={() => { renameNext.current = true; }}><PencilIcon />Rename</ContextMenuItem>
+        <ContextMenuItem disabled={id.startsWith('fork-draft-')} onSelect={() => { void forkChat(id, cwd); }}><GitForkIcon />Fork</ContextMenuItem>
         {!archived && (unread
           ? <ContextMenuItem onSelect={() => markRead(id)}><CircleIcon />Mark as read</ContextMenuItem>
           : <ContextMenuItem onSelect={() => markUnread(id)}><CircleDotIcon />Mark as unread</ContextMenuItem>)}
@@ -270,7 +277,7 @@ function RenameRow({ title, onDone }: { title: string; onDone: (next: string | n
   useEffect(() => { const r = requestAnimationFrame(() => { input.current?.focus(); input.current?.select(); }); return () => cancelAnimationFrame(r); }, []);
   return (
     <input ref={input} value={draft} onChange={(e) => setDraft(e.target.value)} onBlur={commit}
-      onKeyDown={(e) => { if (e.key === 'Enter') commit(); if (e.key === 'Escape') finish(null); }}
+      onKeyDown={(e) => { if (e.key === 'Enter') commit(); if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(null); } }}
       maxLength={120} spellCheck={false} aria-label="Chat title"
       className={cn(chatRow, 'bg-background ring-1 ring-foreground/20 outline-none hover:bg-background')} />
   );
@@ -364,7 +371,7 @@ export function Sidebar(props: Props) {
   useEffect(() => { if (activeId) markRead(activeId); }, [activeId]);
 
   const all = [
-    ...(chats?.sessions ?? []).map((x) => ({ ...x, dir: chats!.dir })),
+    ...(chats?.sessions ?? []).map((x) => ({ ...x, dir: x.cwd ?? chats!.dir })),
     ...projects.flatMap((p) => p.sessions.map((x) => ({ ...x, dir: p.dir }))),
   ].sort((a, b) => b.updated - a.updated);
   // The Dock badge counts what this sidebar shows: chats waiting on you, and unread chats you haven't opened (one
@@ -384,7 +391,7 @@ export function Sidebar(props: Props) {
   const pinnedList = pinnedIds.map((id) => all.find((r) => r.id === id)).filter((r): r is (typeof all)[number] => !!r && !archivedIds.has(r.id));
   const away = (id: string) => archivedIds.has(id) || pinnedIds.includes(id);
   const recentsKey = `c:${chats?.dir ?? ''}`;
-  const recents = arrange(all.filter((r) => r.dir === chats?.dir && !away(r.id)), chatOrders[recentsKey]);
+  const recents = arrange(all.filter((r) => (r.dir === chats?.dir || r.imported) && !away(r.id)), chatOrders[recentsKey]);
   shownIn.current[recentsKey] = recents.map((r) => r.id);
   const archived = all.filter((r) => archivedIds.has(r.id));
   const live = (list: SessionSummary[]) => list.filter((x) => !away(x.id));
@@ -401,17 +408,22 @@ export function Sidebar(props: Props) {
 
   // Tooltips only matter on the rail, where the labels are hidden.
   const tip = collapsed ? undefined : false;
+  const Brand = props.onToggleSidebar ? 'button' : 'div';
+  const paneRail = collapsed && !!props.onToggleSidebar;
 
   return (
     <aside data-collapsed={collapsed || undefined} className="absolute inset-y-0 left-0 z-20 flex flex-col overflow-hidden bg-sidebar text-sidebar-foreground" style={{ width: SIDEBAR_FULL }}>
-      <div onMouseEnter={breeze} data-breeze={swaying || undefined} className="logo-breeze flex h-14 shrink-0 items-center gap-1.5 pl-[17px]">
+      <Brand onMouseEnter={breeze} data-breeze={swaying || undefined}
+        {...(props.onToggleSidebar && { id: 'pane-sidebar-toggle', type: 'button' as const, onClick: props.onToggleSidebar, 'aria-label': 'Canopy sidebar', 'aria-expanded': !collapsed })}
+        className="logo-breeze flex h-14 shrink-0 items-center gap-1.5 pl-[17px]">
         {/* wordmark: mark then word (drawn, at a size off the type scale on purpose). The mark is the rail's logo too.
             Hover: a breeze through the canopy (index.css), played through once per hover. */}
         <Logo className="size-[22px] shrink-0 translate-y-[-1px] text-brand" />
         <Wordmark className="sb-label text-[21px] leading-none" tracking={-0.03} />
-      </div>
+      </Brand>
 
-      <nav className="flex flex-col gap-0.5 px-2">
+      {/* Nav and footer follow the clipping wrapper so the buttons and their tooltips track the visible rail. */}
+      <nav className="flex w-[100cqw] flex-col gap-0.5 px-2">
         <Tooltip open={tip}>
           <TooltipTrigger asChild>
             <button onClick={onHome} aria-label="Home" aria-current={home ? 'page' : undefined} className={cn(row, home && 'bg-sidebar-accent')}>
@@ -440,7 +452,7 @@ export function Sidebar(props: Props) {
 
       {/* Scrolled, the chats would slide right up under Search: a hairline marks the edge and they fade out a little
           below it. At the top of the list neither shows, and the first heading's gap (8 + 1 + 15) is the 24px it always was. */}
-      <div className={cn('relative mt-2 flex min-h-0 flex-1 flex-col border-t transition-colors', listScrolled ? 'border-sidebar-border' : 'border-transparent')}>
+      <div className={cn('relative mt-2 flex min-h-0 flex-1 flex-col border-t transition-colors', listScrolled && !paneRail ? 'border-sidebar-border' : 'border-transparent')}>
         <div inert={collapsed} onScroll={(e) => setListScrolled(e.currentTarget.scrollTop > 0)} className={cn('sb-label min-h-0 flex-1 overflow-y-auto pb-3 [&>:first-child]:mt-[15px]', listScrolled && 'list-fade-top')}>
           {pinnedList.length > 0 && (
             <>
@@ -451,7 +463,7 @@ export function Sidebar(props: Props) {
                 ) : (
                   <div key={r.id} className="relative" {...dropOn('pinned', i)}>
                     {lineAt('pinned', i) && <DropLine top />}
-                    <ChatMenu id={r.id} pinned onRename={() => setRenaming(`n:${r.id}`)}>
+                    <ChatMenu id={r.id} cwd={r.dir} pinned onRename={() => setRenaming(`n:${r.id}`)}>
                       <ChatRow s={r} title={titleOf(r.id, r.title)} active={r.id === activeId} time={ago(r.updated)} onOpen={() => onOpen(r.dir, r.id)} {...dragFrom('pinned', r.id, r.dir)} />
                     </ChatMenu>
                     {i === pinnedList.length - 1 && lineAt('pinned', i + 1) && <DropLine />}
@@ -503,7 +515,7 @@ export function Sidebar(props: Props) {
                         return (
                           <div key={ss.id} className="relative" {...dropOn(key, i)}>
                             {lineAt(key, i) && <DropLine top />}
-                            <ChatMenu id={ss.id} onRename={() => setRenaming(`p:${ss.id}`)}>
+                            <ChatMenu id={ss.id} cwd={p.dir} onRename={() => setRenaming(`p:${ss.id}`)}>
                               <ChatRow s={ss} title={titleOf(ss.id, ss.title)} active={active} onOpen={() => onOpen(p.dir, ss.id)} {...dragFrom(key, ss.id, p.dir)} />
                             </ChatMenu>
                             {lineAt(key, i + 1) && ss === shown[shown.length - 1] && <DropLine />}
@@ -532,7 +544,7 @@ export function Sidebar(props: Props) {
                 return (
                   <div key={r.id} className="relative" {...dropOn(recentsKey, i)}>
                     {lineAt(recentsKey, i) && <DropLine top />}
-                    <ChatMenu id={r.id} onRename={() => setRenaming(`r:${r.id}`)}>
+                    <ChatMenu id={r.id} cwd={r.dir} onRename={() => setRenaming(`r:${r.id}`)}>
                       <ChatRow s={r} title={titleOf(r.id, r.title)} active={active} time={ago(r.updated)} onOpen={() => onOpen(r.dir, r.id)} {...dragFrom(recentsKey, r.id, r.dir)} />
                     </ChatMenu>
                     {i === list.length - 1 && lineAt(recentsKey, i + 1) && <DropLine />}
@@ -555,7 +567,7 @@ export function Sidebar(props: Props) {
                   {archived.map((r) => renaming === `a:${r.id}` ? (
                     <RenameRow key={r.id} title={titleOf(r.id, r.title)} onDone={(t) => rename(r.id, r.dir, r.title, t)} />
                   ) : (
-                    <ChatMenu key={r.id} id={r.id} archived onRename={() => setRenaming(`a:${r.id}`)}>
+                    <ChatMenu key={r.id} id={r.id} cwd={r.dir} archived onRename={() => setRenaming(`a:${r.id}`)}>
                       <button onClick={() => onOpen(r.dir, r.id)} aria-current={r.id === activeId ? 'page' : undefined}
                         className={cn(chatRow, 'text-muted-foreground', r.id === activeId && 'bg-sidebar-accent')}>
                         <span className="min-w-0 flex-1 truncate">{titleOf(r.id, r.title)}</span>
@@ -575,7 +587,7 @@ export function Sidebar(props: Props) {
       {/* Rail block: what of the list fits 56px. Starts where the list does (the divider sits where "Projects" was) and runs
         down to the footer, past the full sidebar's cards, so the restart button sits right above the avatar. */}
       <div inert={!collapsed} className="sb-rail absolute top-[156px] bottom-14 left-0 flex flex-col items-center" style={{ width: SIDEBAR_RAIL }}>
-        <div className="flex h-6 shrink-0 items-center"><div className="h-px w-6 bg-sidebar-border" /></div>
+        <div className="flex h-6 shrink-0 items-center">{!paneRail && <div className="h-px w-6 bg-sidebar-border" />}</div>
         <div className="flex min-h-0 flex-1 flex-col items-center gap-0.5 overflow-y-auto pb-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           <RailBtn label="Add project…" onClick={onAddProject}><FolderPlusIcon className="size-4" /></RailBtn>
           {projects.map((p) => (
@@ -587,10 +599,10 @@ export function Sidebar(props: Props) {
         <UpdateRailButton />
       </div>
 
-      <div className="flex h-14 shrink-0 items-center border-t border-sidebar-border px-2">
+      <div className="flex h-14 w-[100cqw] shrink-0 items-center border-t border-sidebar-border px-2">
         <Tooltip open={tip}>
           <TooltipTrigger asChild>
-            <button onClick={onSettings} aria-label="Settings" className="sb-row flex h-10 w-full items-center gap-3 rounded-md pr-2 pl-1.5 text-left hover:bg-sidebar-hover">
+            <button onClick={onSettings} aria-label="Settings" className="flex h-10 w-full items-center gap-3 overflow-clip rounded-md pr-2 pl-1.5 text-left hover:bg-sidebar-hover">
               <Avatar name={account.name} photo={account.photo} healthy={healthy} />
               <span className="sb-label min-w-0 flex-1 truncate text-ui">{account.name || 'You'}</span>
               <SettingsIcon className="sb-edge size-4 text-muted-foreground" />

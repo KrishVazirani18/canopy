@@ -8,14 +8,13 @@ import {
 } from "lucide-react"
 import { Toaster as Sonner, type ToasterProps } from "sonner"
 
-/** Follows Canopy's own theme (html.dark), not the OS appearance. Onboarding is always dark (html[data-onboarding]),
- *  so while it is up the toasts are dark as well: the `dark` class on the toaster gives them the dark colours. */
-const isDark = () => document.documentElement.classList.contains("dark") || "onboarding" in document.documentElement.dataset
+/** Follows Canopy's own theme (html.dark), not the OS appearance: the `dark` class on the toaster gives the dark colours. */
+const isDark = () => document.documentElement.classList.contains("dark")
 const Toaster = ({ toastOptions, style, className, ...props }: ToasterProps) => {
   const [dark, setDark] = useState(isDark)
   useEffect(() => {
     const o = new MutationObserver(() => setDark(isDark()))
-    o.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "data-onboarding"] })
+    o.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] })
     return () => o.disconnect()
   }, [])
 

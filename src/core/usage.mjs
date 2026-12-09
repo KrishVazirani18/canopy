@@ -307,7 +307,7 @@ export function claudeSource({ chat, probe, dollars, screen, chatDollars }) {
  *   helper: () => Promise<object>,                  CodexService.rateLimits(): the shared helper process
  *   dollars: (accountId: string) => object,         Canopy's own count, at OpenAI's list prices (account-spend.mjs)
  *   screen: (accountId: string) => string | null,   the id of the chat on screen, when it is a Codex chat
- *   chatDollars: (threadId: string) => ({ amount: number, unpriced: number } | null),   that chat, counted the same way
+ *   chatDollars: (threadId: string) => ({ amount: number, unpriced: number } | null | Promise<{ amount: number, unpriced: number } | null>),
  * }} host
  */
 export function codexSource({ chat, helper, dollars, screen, chatDollars }) {
@@ -340,7 +340,7 @@ export function codexSource({ chat, helper, dollars, screen, chatDollars }) {
     },
     async count(account) {
       const id = screen(account.id);
-      const c = id ? chatDollars(id) : null;
+      const c = id ? await chatDollars(id) : null;
       return { ok: true, via: 'count', report: { ...dollars(account.id), chat: id ? { id, amount: num(c?.amount) ?? 0, unpriced: num(c?.unpriced) ?? 0 } : null } };
     },
   };

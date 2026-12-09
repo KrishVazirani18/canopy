@@ -41,18 +41,20 @@ function AppMark({ icons, app }: { icons: ToolIcon[]; app: string }) {
 }
 
 /** Small, deduplicated app marks: a call, a group of calls, or a whole finished turn. */
-export function ToolLogos({ tools, className }: { tools: Step[]; className?: string }) {
+export function ToolLogos({ tools, className, leadWithCanopy = false }: { tools: Step[]; className?: string; leadWithCanopy?: boolean }) {
   const store = useContext(StoreContext);
   const inCard = useContext(InTaskCard);
   useSyncExternalStore(store.subscribe, () => store.brandVersion);
   const apps = new Map<string, { app: string; icons: ToolIcon[] }>();
+  const canopyKey = brandKey(CANOPY);
+  if (leadWithCanopy) apps.set(canopyKey, { app: CANOPY, icons: [] });
   function add(t: Step) {
     for (const call of t.calls ?? []) add(call);
-    if (isCanopy(t)) { if (!inCard && !apps.has(CANOPY)) apps.set(CANOPY, { app: CANOPY, icons: [] }); return; }
+    if (isCanopy(t)) { if (!inCard) apps.set(canopyKey, { app: CANOPY, icons: [] }); return; }
     if (!t.name.startsWith('mcp__') || INTERNAL.has(t.name) || isComputerUse(t.name)) return;
     if (t.name.startsWith(CANOPY_CHROME)) {
       if (!apps.has(CHROME)) apps.set(CHROME, { app: CHROME, icons: CHROME_ICONS });
-      if (!inCard && !apps.has(CANOPY)) apps.set(CANOPY, { app: CANOPY, icons: [] });
+      if (!inCard) apps.set(canopyKey, { app: CANOPY, icons: [] });
       return;
     }
     const { app } = mcpInfo(t.name, t.input);

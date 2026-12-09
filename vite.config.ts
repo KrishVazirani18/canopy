@@ -46,12 +46,30 @@ function playgroundMocks(): Plugin {
   };
 }
 
+// Paper redraws lucide's icons in its own hand. Every `lucide-react` import in the renderer goes through
+// themes/lucide.ts, which swaps in the Paper drawing while the window is in Paper, so no call site has to know. The
+// two files that build on lucide itself still get the real package.
+function paperIcons(): Plugin {
+  const src = path.resolve(import.meta.dirname, 'renderer/src');
+  const themed = path.join(src, 'themes/lucide.ts');
+  const real = new Set([themed, path.join(src, 'themes/paper-icons.ts')]);
+  return {
+    name: 'canopy-paper-icons',
+    enforce: 'pre',
+    resolveId(source, importer) {
+      if (source !== 'lucide-react' || !importer) return undefined;
+      const from = importer.split('?')[0];
+      return from.startsWith(src + path.sep) && !real.has(from) ? themed : undefined;
+    },
+  };
+}
+
 // The renderer (UI) lives in ./renderer. Electron loads the dev server in dev
 // and the built files from ./dist-ui in a packaged app.
 export default defineConfig({
   root: path.resolve(import.meta.dirname, 'renderer'),
   base: './',
-  plugins: [canopyFrame(), playgroundMocks(), react(), tailwindcss()],
+  plugins: [canopyFrame(), playgroundMocks(), paperIcons(), react(), tailwindcss()],
   resolve: { alias: { '@': path.resolve(import.meta.dirname, 'renderer/src') } },
   server: { port: 5174, strictPort: false },
   // The dev watcher (CANOPY_DEV_WATCH=1) never empties dist-ui: a window loading mid-rebuild would find its files gone.

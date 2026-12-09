@@ -1,10 +1,11 @@
 // Today's activity for Home (src/day-activity.mjs): working time, cost and chats per quarter hour, from transcripts.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { dayActivity, dayKey, spendByDay, SLOT } from '../../../day-activity.mjs';
+import { codexActivity } from '../../../codex-activity.mjs';
 
 const MIN = 60_000;
 const since = new Date(2026, 10, 16).getTime(); // a local midnight
@@ -92,6 +93,86 @@ test('a long chat seen for the first time is read from today only, with the same
     const d = await dayActivity({ since, now: since + 700 * MIN, configDir: dir });
     assert.equal(d.busy, 3 * MIN + 15 * MIN); // the turn running over midnight counts from 12:00
     assert.ok(Math.abs(d.cost - 3 * 4) < 1e-9, `today's three replies: ${d.cost}`);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a row wider than the reverse scan window still finds activity spanning midnight', async () => {
+  const { dir, proj } = setup();
+  try {
+    const agent = path.join(proj, 'a', 'subagents', 'workflows', 'one');
+    mkdirSync(agent, { recursive: true });
+    writeFileSync(path.join(proj, 'a.jsonl'), lines([you(-5)]));
+    writeFileSync(path.join(agent, 'agent-1.jsonl'), lines([you(-3, '😀'.repeat(1_200_000)), claude(3, 'end_turn', 'a1')]));
+    const d = await dayActivity({ since, now: since + 15 * MIN, configDir: dir });
+    assert.equal(d.busy, 3 * MIN);
+    assert.equal(d.cost, 4);
+    assert.equal(d.chats, 1);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a later block of a Claude reply updates its cost without moving it to a later slot', async () => {
+  const { dir, proj } = setup();
+  try {
+    const file = path.join(proj, 'a.jsonl');
+    writeFileSync(file, lines([you(13), claude(14, 'tool_use', 'reply')]));
+    const opts = { since, now: since + 15 * MIN, configDir: dir };
+    assert.equal((await dayActivity(opts)).cost, 4);
+    appendFileSync(file, lines([claude(16, 'end_turn', 'reply', { input_tokens: 2_000_000 })]));
+    const d = await dayActivity({ ...opts, now: since + 20 * MIN });
+    assert.equal(d.cost, 8);
+    assert.equal(d.slots[0].cost, 8);
+    assert.equal(d.slots[1].cost, 0);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('Home and Codex Stats recover saved turns and costs across compaction and a live append', async () => {
+  const { dir, proj } = setup();
+  try {
+    const codexHome = path.join(dir, 'codex');
+    const day = path.join(codexHome, 'sessions', '2026', '11', '15');
+    const archive = path.join(codexHome, 'archived_sessions');
+    mkdirSync(day, { recursive: true });
+    mkdirSync(archive);
+    const thread = '01a24a3d-ca20-7112-b564-1d2fe7e50ce0';
+    const file = path.join(day, `rollout-old-${thread}.jsonl`);
+    const codex = (m, type, payload) => ({ timestamp: at(m), type, payload });
+    const event = (m, type, turn_id) => codex(m, 'event_msg', { type, turn_id });
+    const use = { input_tokens: 50_000, cached_input_tokens: 10_000, cache_write_input_tokens: 20_000, output_tokens: 5_000 };
+    const charge = (m, response_id, turn_id) => codex(m, 'token_usage_record', { response_id, turn_id, model: 'gpt-6.2-sol', usage: use });
+    const token = (m) => codex(m, 'event_msg', { type: 'token_count', info: { last_token_usage: use, total_token_usage: use } });
+    const interrupted = event(11, 'turn_aborted', 'b');
+    const start = lines([
+      codex(-20, 'session_meta', { id: thread }),
+      event(1, 'task_started', 'a'),
+      codex(1, 'turn_context', { model: 'gpt-6.2-sol', service_tier: 'priority' }),
+      charge(2, 'r-a', 'a'), token(2),
+      event(5, 'task_complete', 'a'),
+      codex(6, 'compacted', {}),
+      event(7, 'task_started', 'b'), charge(8, 'r-b', 'b'), token(8),
+    ]);
+    writeFileSync(file, start + JSON.stringify(interrupted).slice(0, -2));
+    writeFileSync(path.join(proj, 'a.jsonl'), lines([
+      you(4), claude(8, 'end_turn', 'm1'),
+      { type: 'system', subtype: 'compact_boundary', timestamp: at(9) },
+      you(10), claude(12, 'end_turn', 'm2'),
+    ]));
+    const opts = { since, now: since + 15 * MIN, configDir: dir, codexHome };
+    let d = await dayActivity(opts);
+    assert.equal(d.busy, 9 * MIN);
+    assert.equal(d.chats, 2);
+    assert.equal(d.cost.toFixed(3), '8.564'); // $4 per Claude reply and $0.282 per Codex request
+
+    appendFileSync(file, JSON.stringify(interrupted).slice(-2) + '\n');
+    const archivedCopy = path.join(archive, `rollout-copy-${thread}.jsonl`);
+    writeFileSync(archivedCopy, start); // copied turns and requests still count once
+    const old = new Date(since - 30 * MIN);
+    utimesSync(archivedCopy, old, old);
+    d = await dayActivity(opts);
+    assert.equal(d.busy, 11 * MIN);
+    assert.equal(d.slots[0].cost.toFixed(3), '8.564');
+    const stats = await codexActivity(codexHome, { thread });
+    assert.equal(stats.runs.reduce((n, r) => n + r.to - r.from, 0), 8 * MIN);
+    assert.equal(stats.costs.reduce((n, c) => n + c.usd, 0).toFixed(3), '0.564');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

@@ -132,6 +132,7 @@ const toBg = (t) => ({
   taskId: t.task_id, runId: t.run_id ?? null, taskType: t.task_type ?? null, agentType: t.subagent_type ?? null,
   description: t.description ?? '', parentTaskId: t.parent_task_id ?? null,
 });
+const liveTask = (t) => t.status === 'running' || t.status === 'pending';
 
 function describeGrant(u) {
   const where = DESTINATIONS[u.destination] ?? 'for this session';
@@ -354,9 +355,13 @@ export class Session extends EventEmitter {
 
   get pid() { return this.run?.proc?.pid ?? null; }
   // `background` is the method below (move a running tool to the background), so the count has its own name.
-  get backgroundCount() { return this.bg.length; }
+  get backgroundCount() {
+    let count = 0;
+    for (const t of this.visibleTasks()) if (liveTask(t)) count++;
+    return count;
+  }
   // True while the session must not be closed or restarted behind the user's back.
-  get working() { return this.busy || this.bg.length > 0 || this.pending.size > 0; }
+  get working() { return this.busy || this.pending.size > 0 || this.backgroundWork(); }
   // How many prompts are set to wake this chat later. They only fire while its process is alive, so the manager does
   // not let such a chat go for sitting idle. Without a process there is nothing to keep.
   get scheduledCount() { return this.q ? this.scheduled.length : 0; }
@@ -1129,12 +1134,13 @@ export class Session extends EventEmitter {
 
   emitBusy() {
     const busy = this.shownBusy = this.reportedBusy();
-    this.event({ kind: 'busy', busy, state: busy ? this.state : 'idle', queued: this.outbox.unstarted().length, background: this.bg.length });
+    this.event({ kind: 'busy', busy, state: busy ? this.state : 'idle', queued: this.outbox.unstarted().length, background: this.backgroundCount });
   }
 
   // Background work started or ended, or a turn opened or closed: tell the host if the chat just became free or busy.
   syncBusy() {
     if (this.busy && this.shownBusy !== this.reportedBusy()) this.emitBusy();
+    if (this.restartWhenIdle && this.run && !this.working) this.fire(this.recycle(this.restartWhenIdle));
   }
 
   // Clear busy without an event yet, so the error rows that follow do not make the flag flap; announceIdle() reports it.
@@ -2279,7 +2285,7 @@ export class Session extends EventEmitter {
     else if (m.type === 'rate_limit_event') {
       this.rateLimit = rateLimitOf(m.rate_limit_info);
       this.tell(this.onRateLimit, { ...this.rateLimit }, this.accountId);
-    } else if ((m.type === 'assistant' || m.type === 'stream_event') && !m.parent_tool_use_id) {
+    } else if ((m.type === 'assistant' || m.type === 'stream_event') && !adapterMod.isSubagentFrame(m)) {
       // Top-level model output only: a background subagent can talk while the main loop is idle.
       this.turnOpen = true;
       this.syncBusy();
@@ -2477,7 +2483,7 @@ export class Session extends EventEmitter {
     }
     this.tasks.delete(id); this.tasks.set(id, t); // most recently touched last
     if (this.tasks.size > TASKS_MAX) {
-      for (const [k, v] of this.tasks) { if (this.tasks.size <= TASKS_MAX) break; if (v.status !== 'running' && v.status !== 'pending') this.tasks.delete(k); }
+      for (const [k, v] of this.tasks) { if (this.tasks.size <= TASKS_MAX) break; if (!liveTask(v)) this.tasks.delete(k); }
     }
     this.emitTasks();
     this.syncBusy();
@@ -2487,9 +2493,20 @@ export class Session extends EventEmitter {
   onlyBackground() { return this.busy && !this.turnInFlight() && !this.pending.size && !this.outbox.unstarted().length && this.backgroundWork(); }
 
   /** Workflows, agents or background commands still running in this chat. */
-  backgroundWork() { return [...this.tasks.values()].some((t) => !t.ambient && (t.status === 'running' || t.status === 'pending')); }
+  backgroundWork() {
+    for (const t of this.visibleTasks()) if (liveTask(t)) return true;
+    return false;
+  }
 
-  taskList() { return [...this.tasks.values()].filter((t) => !t.ambient).map((t) => ({ ...t })); }
+  // A snapshot can arrive before the first task event. Once we know its status, prefer that over an older snapshot.
+  *visibleTasks() {
+    for (const t of this.tasks.values()) if (!t.ambient) yield t;
+    for (const t of this.bg) {
+      if (t.taskId && !this.tasks.has(t.taskId)) yield { ...t, status: 'running', backgrounded: true };
+    }
+  }
+
+  taskList() { return Array.from(this.visibleTasks(), (t) => ({ ...t })); }
 
   emitTasks() {
     if (!this.ext.has('tasks')) return;
@@ -2501,6 +2518,15 @@ export class Session extends EventEmitter {
   detach() {
     const run = this.run;
     this.run = null; this.q = null; this.input = null;
+    this.restartWhenIdle = null;
+    if (run && (this.bg.length || this.backgroundWork())) {
+      const endedAt = Date.now();
+      for (const t of this.visibleTasks()) {
+        if (liveTask(t)) this.tasks.set(t.taskId, { ...t, status: 'stopped', endedAt });
+      }
+      this.bg = [];
+      this.emitTasks();
+    }
     for (const t of ['stop', 'ack', 'startup']) this.clearTimer(t);
     if (run?.stallTimer) clearInterval(run.stallTimer);
     try { run?.code?.stopAll(); } catch { /* no script outlives its process */ }
@@ -2604,7 +2630,7 @@ export class Session extends EventEmitter {
     if (this.closed || this.parked) return false;
     const run = this.run;
     if (!run) return false;
-    if (this.busy || this.pending.size) { this.restartWhenIdle = why; return false; }
+    if (this.working) { this.restartWhenIdle = why; return false; }
     this.restartWhenIdle = null;
     this.detach(); this.hold();
     try {

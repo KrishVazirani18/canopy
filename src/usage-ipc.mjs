@@ -77,7 +77,12 @@ export function registerUsage(handle, { accounts, chats, ready, claude, codex, t
         helper: () => (codex?.limits ? codex.limits() : Promise.resolve({ ok: false, code: 'not-installed' })),
         dollars: (id) => spend.codex(id),
         screen: (id) => onScreen('codex', id)?.sessionId ?? null,
-        chatDollars: (threadId) => spend.codexChat(threadId),
+        chatDollars: async (threadId) => {
+          const counted = spend.codexChat(threadId);
+          const s = host()?.current?.session ?? null;
+          const saved = s?.sessionId === threadId ? await totals?.(threadId, s.cwd ?? null) : null;
+          return saved ? { amount: Math.max(saved.cost ?? 0, counted?.amount ?? 0), unpriced: counted?.unpriced ?? 0 } : counted;
+        },
       }),
     },
     load, save, onDrift, now, timers,

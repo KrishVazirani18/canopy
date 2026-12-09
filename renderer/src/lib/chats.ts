@@ -4,9 +4,10 @@ import { useSyncExternalStore } from 'react';
 import { markUnread } from './unread';
 
 export type ChatState = 'working' | 'needs-you' | 'done' | 'idle';
+export type BackgroundFinish = { at: number; status: 'Failed' | 'Stopped' | 'Done' };
 /** `line`: where it stands in words (what it waits on you for, what went wrong, or its last reply), for the sidebar.
  *  `asking`: what it waits on you for is a question (its mark is a "?" instead of a dot). */
-export type ChatStatus = { sid: string; sessionId: string; cwd: string | null; state: ChatState; unread: boolean; active: boolean; helpers?: number; failed?: boolean; line?: string | null; engine?: 'claude' | 'codex'; asking?: boolean };
+export type ChatStatus = { sid: string; sessionId: string; cwd: string | null; state: ChatState; unread: boolean; active: boolean; helpers?: number; failed?: boolean; line?: string | null; engine?: 'claude' | 'codex'; asking?: boolean; backgroundFinish?: BackgroundFinish };
 
 let list: ChatStatus[] = [];
 
@@ -71,6 +72,9 @@ export function useBusyChats(): number {
 export function useChatStatus(sessionId: string | null | undefined): ChatStatus | undefined {
   useSyncExternalStore(chats.subscribe, () => version);
   return chats.get(sessionId);
+}
+export function useBackgroundFinish(sessionId: string | null): BackgroundFinish | undefined {
+  return useSyncExternalStore(chats.subscribe, () => chats.get(sessionId)?.backgroundFinish);
 }
 /** Every open chat's status, kept current (the sidebar uses it for a folded project's dot). */
 export function useChatList(): ChatStatus[] {

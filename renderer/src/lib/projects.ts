@@ -14,7 +14,7 @@ export function groupProjects(sessions: SessionSummary[], saved: string[], cwd: 
   for (const d of saved) if (d !== chatsDir) map.set(d, { dir: d, sessions: [], updated: 0 });
   if (cwd && cwd !== chatsDir && !map.has(cwd)) map.set(cwd, { dir: cwd, sessions: [], updated: 0 });
   for (const s of sessions) {
-    if (!s.cwd || !map.has(s.cwd)) continue; // only projects opened in Canopy
+    if (s.imported || !s.cwd || !map.has(s.cwd)) continue; // only projects opened in Canopy; an imported chat stays in Recents
     const p = map.get(s.cwd)!;
     p.sessions.push(s);
     p.updated = Math.max(p.updated, s.updated);

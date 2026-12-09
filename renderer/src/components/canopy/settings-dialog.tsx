@@ -16,6 +16,7 @@ import { Shortcuts } from './settings/app-pages';
 import { AccountsPage, AdvancedPage, ChatsPage, Opened, ToolsPage, YouPage, type ToolTab } from './settings/pages';
 import { SettingsNav } from './settings/kit';
 import { MemoryPage } from './settings/memory-page';
+import { ImportChats } from './settings/import-chats';
 import { Privacy } from './settings/privacy-page';
 
 type Icon = (p: { className?: string }) => React.ReactNode;
@@ -26,14 +27,14 @@ type Section = 'you' | 'memory' | 'chats' | 'accounts' | 'tools' | 'advanced';
 const PAGES: { id: Section; label: string; icon: Icon; group: number; words: string }[] = [
   { id: 'you', label: 'You', icon: CircleUserRoundIcon, group: 0, words: 'canopy account profile google sign in sign out log out delete email name photo privacy usage stats statistics analytics telemetry tracking data sharing share sent' },
   { id: 'memory', label: 'Memory', icon: BookmarkIcon, group: 0, words: 'memory remember remembers notes preferences forget saved learned share claude code codex' },
-  { id: 'chats', label: 'Chats', icon: MessageSquareIcon, group: 0, words: 'new chats default model effort fast mode permissions mode ask accept edits plan auto full access bypass sound notifications chime bell tick theme appearance dark light system colors' },
+  { id: 'chats', label: 'Chats', icon: MessageSquareIcon, group: 0, words: 'import past chats recents history date new chats default model effort fast mode permissions mode ask accept edits plan auto full access bypass sound notifications chime bell tick theme appearance dark light system paper palette graphite colors' },
   { id: 'accounts', label: 'Accounts', icon: LayersIcon, group: 0, words: 'claude code codex openai chatgpt anthropic account accounts api key login sign in plan max pro plus console usage update updates version computer use accessibility screen recording automation permissions' },
   { id: 'tools', label: 'Tools', icon: WrenchIcon, group: 0, words: 'connectors mcp servers integrations apps skills commands slash plugins marketplace marketplaces extensions install' },
   { id: 'advanced', label: 'Advanced', icon: SlidersHorizontalIcon, group: 1, words: 'model menu models order keyboard shortcuts keys hotkeys code mode canopy kit install path config folder settings file terminal versions version about log affiliated' },
 ];
 // Where Settings opens for what other parts of Canopy ask for ("Edit models…" the model menu, /mcp connectors, the
 // usage stats notice Privacy, an account that needs you Accounts).
-type Opened = 'privacy' | 'models' | 'shortcuts';
+type Opened = 'privacy' | 'models' | 'shortcuts' | 'import';
 const OPENS: Record<string, { page: Section; open?: Opened; tab?: ToolTab }> = {
   you: { page: 'you' }, chats: { page: 'chats' }, accounts: { page: 'accounts' }, tools: { page: 'tools' }, advanced: { page: 'advanced' },
   general: { page: 'chats' }, appearance: { page: 'chats' }, claude: { page: 'accounts' }, codex: { page: 'accounts' }, about: { page: 'advanced' },
@@ -61,7 +62,7 @@ export function SettingsDialog({ open, onOpenChange, env, initial }: { open: boo
   // is not a visit to each of them.
   useEffect(() => {
     if (!open) return;
-    const t = setTimeout(() => feature('settings_page', opened ?? (section === 'tools' ? tab : section)), 600);
+    const t = setTimeout(() => feature('settings_page', opened === 'import' ? 'chats' : opened ?? (section === 'tools' ? tab : section)), 600);
     return () => clearTimeout(t);
   }, [open, section, opened, tab]);
 
@@ -121,12 +122,13 @@ export function SettingsDialog({ open, onOpenChange, env, initial }: { open: boo
           </nav>
           {/* Keyed by page: switching pages starts each fresh (its list, not an item it had open). */}
           <div key={section} className="min-w-0 flex-1">
+            {opened === 'import' && <ImportChats back={() => setOpened(null)} close={close} />}
             {opened === 'privacy' && <Opened back={{ label: 'You', onClick: () => setOpened(null) }}><Privacy /></Opened>}
             {opened === 'models' && <Opened back={{ label: 'Advanced', onClick: () => setOpened(null) }}><ModelsPage env={env} part="menu" /></Opened>}
             {opened === 'shortcuts' && <Opened back={{ label: 'Advanced', onClick: () => setOpened(null) }}><Shortcuts /></Opened>}
             {!opened && section === 'you' && <YouPage go={setOpened} />}
             {!opened && section === 'memory' && <MemoryPage />}
-            {!opened && section === 'chats' && <ChatsPage env={env} />}
+            {!opened && section === 'chats' && <ChatsPage env={env} importChats={() => setOpened('import')} />}
             {!opened && section === 'accounts' && <AccountsPage env={env} close={close} />}
             {!opened && section === 'tools' && <ToolsPage tab={tab} setTab={setTab} close={close} />}
             {!opened && section === 'advanced' && <AdvancedPage env={env} close={close} go={setOpened} />}

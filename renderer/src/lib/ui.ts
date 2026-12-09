@@ -30,8 +30,8 @@ let state: UiState = {
   // The Playground exists only when Canopy runs from source.
   view: freshWindow ? 'home' : saved.view === 'home' || (saved.view === 'playground' && window.canopy?.dev) ? saved.view : 'chat',
   inspector: saved.inspector ?? false,
-  // The panel tab comes back too (Stats, Changes or Usage). The terminal doesn't: reopening it would start a second Claude Code.
-  tab: saved.tab === 'stats' || saved.tab === 'usage' ? saved.tab : 'changes', focusFile: null, palette: false, terminalLive: false, terminalCommand: null, updateReady: false, updateWaiting: false,
+  // Keep an open tab across a renderer reload. A new window starts on Stats.
+  tab: !freshWindow && saved.inspector && (saved.tab === 'changes' || saved.tab === 'usage') ? saved.tab : 'stats', focusFile: null, palette: false, terminalLive: false, terminalCommand: null, updateReady: false, updateWaiting: false,
   multi: saved.multi === true, // Multi mode survives a reload or restart
 };
 const listeners = new Set<() => void>();
@@ -39,7 +39,10 @@ const listeners = new Set<() => void>();
 export const ui = {
   get: () => state,
   set(patch: Partial<UiState>) {
-    state = { ...state, ...patch };
+    // In Multi mode the sidebar floats over the workspace. Dismiss it when navigating or opening Search.
+    const dismissSidebar = state.multi && (patch.view !== undefined || patch.palette === true);
+    const openingInspector = patch.inspector === true && !state.inspector;
+    state = { ...state, ...(dismissSidebar && { sidebar: false }), ...(openingInspector && { tab: 'stats' as const }), ...patch };
     localStorage.setItem('canopy.ui', JSON.stringify({ sidebar: state.sidebar, inspector: state.inspector, tab: state.tab === 'terminal' ? undefined : state.tab, view: state.view, multi: state.multi }));
     for (const l of listeners) l();
   },

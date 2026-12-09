@@ -11,6 +11,7 @@ import { api } from '@/lib/api';
 import { useStore } from '@/lib/store';
 import { setting } from '@/lib/telemetry';
 import { cn } from '@/lib/utils';
+import { themes, paperPalettes, setTheme, setPaperPalette, useThemePreference, usePaperPalette, type Theme } from '@/themes/theme';
 import { IconButton, Page, Row, Section, Select, Status, Switch } from './kit';
 
 // ---------- General ----------
@@ -53,45 +54,50 @@ export function General({ part, defaultMode }: { part?: 'chats' | 'advanced'; de
 }
 
 // ---------- Appearance ----------
-type Theme = 'system' | 'light' | 'dark';
-// Mirror --background / --sidebar / --foreground in index.css (notebook light and dark).
-const LIGHT = { bg: '#ffffff', side: '#f7f7f7', fg: '#1f1f1f' };
-const DARK = { bg: '#181715', side: '#201f1c', fg: '#e7e3da' };
+// Light and Dark: a sheet of paper on its stock, in each one's colors. System: the two, split.
+const PAPER = { stock: '#efeee8', back: '#f9f7f1', sheet: '#fffdf8', ink: '#292923' };
+const PAPER_DARK = { stock: 'var(--paper-rail)', back: 'var(--paper-page)', sheet: 'var(--paper-card)', ink: 'var(--paper-ink)' };
 
-/** A tiny Canopy window: the sidebar's chats, a message, a reply, the message box. */
-function MiniWindow({ c }: { c: typeof LIGHT }) {
-  const bar = (w: string, o: number) => <div className="h-[5px] rounded-full" style={{ width: w, background: c.fg, opacity: o }} />;
+function PaperSwatch({ dark }: { dark: boolean }) {
+  const c = dark ? PAPER_DARK : PAPER;
   return (
-    <div className="absolute inset-0 flex" style={{ background: c.bg }}>
-      <div className="flex w-[30%] flex-col gap-[7px] px-2 pt-3" style={{ background: c.side }}>{bar('70%', 0.35)}{bar('85%', 0.18)}{bar('60%', 0.18)}{bar('75%', 0.18)}</div>
-      <div className="flex flex-1 flex-col px-3 pt-3 pb-2.5">
-        <div className="ml-auto h-3 w-[45%] rounded-md" style={{ background: c.fg, opacity: 0.1 }} />
-        <div className="mt-2.5 space-y-[5px]">{bar('90%', 0.3)}{bar('70%', 0.3)}</div>
-        <div className="mt-auto h-5 rounded-md" style={{ border: `1px solid ${c.fg}`, opacity: 0.28 }} />
-      </div>
-    </div>
+    <svg aria-hidden="true" viewBox="0 0 160 100" className="absolute inset-0 size-full" style={{ background: c.stock, color: c.ink }}>
+      <rect x="30" y="19" width="93" height="65" transform="rotate(-7 76 52)" fill={c.back} stroke="currentColor" strokeOpacity=".38" />
+      <path d="M38 12h77l13 13v57H38Z" fill={c.sheet} stroke="currentColor" strokeOpacity=".6" />
+      <path d="M115 12v13h13" fill={c.back} stroke="currentColor" strokeOpacity=".6" />
+      <path d="M50 27h29" fill="none" stroke="currentColor" strokeWidth="3.5" />
+      <path d="M50 39.5h60m-60 6h48m-48 6h55" fill="none" stroke="currentColor" strokeOpacity=".6" strokeWidth="1.5" />
+      <path d="M50 68.5h54" stroke="currentColor" strokeOpacity=".35" />
+      <path d="M109.5 64.5h8v8h-8Z" fill="none" stroke="currentColor" strokeOpacity=".7" />
+    </svg>
   );
 }
 
 export function Appearance() {
-  const [theme, setTheme] = useState<Theme>(() => (localStorage.getItem('canopy.theme') as Theme) || 'system');
-  const pick = (t: Theme) => { setTheme(t); localStorage.setItem('canopy.theme', t); (window as unknown as { __applyTheme?: () => void }).__applyTheme?.(); setting('theme', t); };
-  const THEMES: { id: Theme; label: string }[] = [{ id: 'system', label: 'System' }, { id: 'light', label: 'Light' }, { id: 'dark', label: 'Dark' }];
+  const theme = useThemePreference();
+  const palette = usePaperPalette();
+  const pick = (t: Theme, control: HTMLElement) => { setTheme(t, control); setting('theme', t); };
   return (
     <Page title="Appearance">
       <Section title="Theme">
-        <div role="radiogroup" aria-label="Theme" className="grid grid-cols-3 gap-4 p-4">
-          {THEMES.map((t) => (
-            <button key={t.id} role="radio" aria-checked={theme === t.id} onClick={() => pick(t.id)} className="group text-center outline-none">
-              <div className={cn('relative aspect-[16/10] overflow-hidden rounded-lg border border-hairline ring-2 ring-offset-2 ring-offset-card transition-shadow',
+        <div role="radiogroup" aria-label="Theme" className="grid grid-cols-[repeat(auto-fit,minmax(88px,1fr))] gap-3 p-4">
+          {themes.map((t) => (
+            <button key={t.id} role="radio" aria-checked={theme === t.id} onClick={e => pick(t.id, e.currentTarget)} className="group text-center outline-none">
+              <div data-paper-palette={t.id === 'paper-dark' ? palette : undefined} className={cn('relative aspect-[16/10] overflow-hidden rounded-lg border border-hairline ring-2 ring-offset-2 ring-offset-card transition-shadow',
                 theme === t.id ? 'ring-foreground' : 'ring-transparent group-hover:ring-foreground/15 group-focus-visible:ring-foreground/30')}>
-                <MiniWindow c={t.id === 'dark' ? DARK : LIGHT} />
-                {t.id === 'system' && <div className="absolute inset-0" style={{ clipPath: 'polygon(55% 0, 100% 0, 100% 100%, 45% 100%)' }}><MiniWindow c={DARK} /></div>}
+                <PaperSwatch dark={t.id === 'paper-dark'} />
+                {t.id === 'system' && <div data-paper-palette={palette} className="absolute inset-0" style={{ clipPath: 'polygon(55% 0, 100% 0, 100% 100%, 45% 100%)' }}><PaperSwatch dark /></div>}
               </div>
               <div className={cn('mt-2.5 text-small', theme === t.id ? 'text-foreground' : 'text-muted-foreground')}>{t.label}</div>
             </button>
           ))}
         </div>
+        <Row label="Dark palette">
+          <div className="grid w-28 [&>button]:justify-between">
+            <Select label="Dark palette" value={palette} onChange={setPaperPalette} width="w-40"
+              options={paperPalettes.map(p => ({ value: p, label: p }))} />
+          </div>
+        </Row>
       </Section>
     </Page>
   );

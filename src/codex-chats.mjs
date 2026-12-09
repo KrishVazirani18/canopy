@@ -89,13 +89,14 @@ export class CodexChats {
    *   keyService?: object,                         a CodexService launched for the account in use, for when that is
    *                                                a pasted key: the models that key is offered come from it
    *   keyInUse?: () => boolean,                    is the account OpenAI's new chats use a key pasted into Canopy?
+   *   imported?: (id: string) => object | null,    an external chat explicitly imported into Recents
    *   installed?: () => boolean,                   is Codex on this Mac right now? (default: yes)
    *   onChange?: () => void,                       the sidebar's rows changed
    *   onModels?: (rows: object[]) => void,         the model list changed after it was last handed out
    *   log?: (msg: string) => void, now?: () => number, timings?: object (tests)
    * }} opts
    */
-  constructor({ load, save, service, keyService, keyInUse, installed, onChange, onModels, log, now, timings, listed } = {}) {
+  constructor({ load, save, service, keyService, keyInUse, installed, onChange, onModels, log, now, timings, listed, imported } = {}) {
     this.loadFn = typeof load === 'function' ? load : () => null;
     this.saveFn = typeof save === 'function' ? save : () => {};
     this.service = service ?? null;
@@ -107,6 +108,7 @@ export class CodexChats {
     this.logFn = typeof log === 'function' ? log : () => {};
     this.now = typeof now === 'function' ? now : Date.now;
     this.t = { refreshEvery: REFRESH_EVERY_MS, goneAfter: GONE_AFTER_MS, modelsFresh: MODELS_FRESH_MS, modelsRetry: MODELS_RETRY_MS, modelsWait: MODELS_WAIT_MS, ...(isPlain(timings) ? timings : {}) };
+    this.imported = imported ?? (() => null);
     this.list = null;            // id -> { cwd, title, preview, createdAt, lastPromptAt, model, account?, gone? }, read on first use
     this.refreshedAt = 0;
     this.refreshing = null;
@@ -167,7 +169,7 @@ export class CodexChats {
   #updated(e) { return Number.isFinite(e?.lastPromptAt) ? e.lastPromptAt : Number.isFinite(e?.createdAt) ? e.createdAt : 0; }
 
   /** Is this saved chat a Codex chat: one of Canopy's own, or one Codex lists? */
-  has(id) { return this.#own(id) || this.#listedHas(id); }
+  has(id) { return this.#own(id) || this.#listedHas(id) || !!this.imported(id); }
 
   #own(id) { return typeof id === 'string' && !!id && this.#entries().has(id); }
   #listedHas(id) { try { return this.listed?.has(id) === true; } catch { return false; } }
@@ -184,7 +186,10 @@ export class CodexChats {
   /** The chat's name, or null. */
   titleOf(id) {
     const own = str(this.get(id)?.title);
-    if (own || this.#own(id)) return own;
+    if (own) return own;
+    const imported = this.imported(id);
+    if (imported) return imported.title;
+    if (this.#own(id)) return null;
     try { return str(this.listed?.titleOf(id)); } catch { return null; }
   }
 
@@ -195,12 +200,20 @@ export class CodexChats {
    */
   folderOf(id) {
     const e = this.get(id);
+    const original = this.imported(id);
+    if (original) return original.cwd;
     if (e) return e.loose === true ? str(e.cwd) : null;
     try { return str(this.listed?.folderOf(id)); } catch { return null; }
   }
 
   /** The pasted key a chat began on, as an account's id, or null: it began on Codex's own login (or is not known here). */
   accountOf(id) { return str(this.get(id)?.account); }
+
+  rememberFork(id, fork) {
+    this.#entries().set(id, { cwd: fork.runCwd, title: fork.title, createdAt: fork.at, named: 'you', model: fork.settings.model,
+      ...(fork.account && { account: fork.account }), ...(fork.runCwd !== fork.cwd && { loose: true }) });
+    this.#save();
+  }
 
   get size() { return this.#entries().size; }
 
@@ -235,7 +248,7 @@ export class CodexChats {
             const from = this.#listedHas(sid) ? this.listed.get(sid) : null;
             list.set(sid, {
               cwd: (from?.loose === true ? str(from.cwd) : null) ?? str(entry?.cwd) ?? str(session?.cwd) ?? str(ev.cwd),
-              title: str(before?.title) ?? str(from?.title) ?? (clip(entry?.title ?? from?.firstLine, 80) || null), preview: str(from?.lastLine) ?? str(from?.firstLine),
+              title: str(before?.title) ?? str(from?.title) ?? str(this.imported(sid)?.title) ?? (clip(entry?.title ?? from?.firstLine, 80) || null), preview: str(from?.lastLine) ?? str(from?.firstLine),
               createdAt: Number.isFinite(ev.createdAt) && ev.createdAt > 0 ? ev.createdAt : from?.createdAt ?? at,
               lastPromptAt: Number.isFinite(from?.updatedAt) ? from.updatedAt : null, model,
               ...(from?.loose === true && { loose: true }),

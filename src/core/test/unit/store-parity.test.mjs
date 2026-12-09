@@ -8,6 +8,7 @@ import { registerHooks } from 'node:module';
 import path from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
+import { adaptHistory, createAdapter } from '../../adapter.mjs';
 import { HERE } from '../helpers.mjs';
 
 registerHooks({
@@ -33,6 +34,133 @@ const S = await import(pathToFileURL(path.resolve(HERE, '../../../renderer/src/l
 const tick = () => new Promise((r) => setTimeout(r, 0));
 const FIVE = { id: 'five_hour', name: '5-hour limit', usedPercent: 42, resetsAt: 1794805200000 };
 const WEEK = { id: 'weekly', name: 'weekly limit', usedPercent: 12, resetsAt: null };
+
+test('plan windows follow this chat’s confirmed account, even when the default for new chats differs', async () => {
+  const { planLimitLines } = await import('../../../../renderer/src/lib/limits.ts');
+  const accounts = {
+    own: { codex: 'plan' }, inUse: { codex: 'key' },
+    list: ['key', 'plan', 'external', 'console'].map((kind) => ({ id: kind, kind, engine: 'codex', state: 'ok' })),
+  };
+  const chat = { engine: 'codex', limits: [FIVE, WEEK] };
+  for (const accountId of ['plan', null]) {
+    assert.deepEqual(planLimitLines({ ...chat, accountId }, accounts).map((l) => l.id), ['five_hour', 'weekly']);
+  }
+  for (const accountId of ['key', 'external', 'console', 'missing', undefined]) {
+    assert.deepEqual(planLimitLines({ ...chat, accountId }, accounts), []);
+  }
+  assert.deepEqual(planLimitLines({ ...chat, accountId: null }, null), []);
+  assert.deepEqual(planLimitLines({ ...chat, accountId: 'plan', limits: [] }, accounts), []);
+});
+
+test('a background finish stays on the reply that was waiting for it', () => {
+  const s = new S.Store();
+  s.addUser('First job', 0, false);
+  s.handle({ kind: 'turn-end' });
+  const first = s.items.at(-1);
+  const finish = { status: 'Failed', at: 1234 };
+  s.handle({ kind: 'tasks', tasks: [], backgroundFinish: finish });
+  s.addUser('New job', 0, false);
+  s.handle({ kind: 'busy', busy: false, backgroundFinish: { status: 'Stopped', at: 4567 } });
+  s.handle({ kind: 'turn-end' });
+  assert.deepEqual(first.backgroundFinish, finish);
+  assert.equal(s.items.at(-1).backgroundFinish, undefined);
+});
+
+test('the main transcript keeps agent thinking under its tool and omits it when the parent is missing', () => {
+  const assistant = (content, origin = {}) => ({ type: 'assistant', message: { model: 'claude', content }, ...origin });
+  const thought = (thinking) => ({ type: 'thinking', thinking });
+  const tool = (id, name) => ({ type: 'tool_use', id, name, input: {} });
+  const delta = (thinking, origin = {}) => ({
+    type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking } }, ...origin,
+  });
+  const frames = [
+    assistant([tool('agent-call', 'Agent')]),
+    delta('Main chat thinking'),
+    assistant([thought('Attached agent thought')], { parent_tool_use_id: 'agent-call', agent_id: 'agent' }),
+    assistant([thought('Agent without a tool row'), tool('agent-bash', 'Bash')], { parent_tool_use_id: 'offscreen-call', agent_id: 'agent' }),
+    assistant([thought('Orphan child tool thought')], { parent_tool_use_id: 'agent-bash' }),
+    delta('Workflow delta', { agent_id: 'workflow-worker' }),
+    assistant([thought('Workflow thinking'), tool('workflow-bash', 'Bash')], { agent_id: 'workflow-worker' }),
+    assistant([thought('Saved workflow thinking')], { isSidechain: true, agentId: 'workflow-worker' }),
+  ];
+  const live = new S.Store();
+  const adapter = createAdapter();
+  for (const frame of frames) for (const event of adapter.adapt(frame)) live.handle(event);
+  assert.deepEqual(live.items.map((item) => item.name ?? item.text), ['Agent', 'Main chat thinking']);
+  assert.equal(live.items[1].streaming, true);
+  assert.deepEqual(live.items[0].children.map((item) => item.text), ['Attached agent thought']);
+
+  const saved = new S.Store();
+  const final = assistant([thought('Main chat thinking')]);
+  saved.loadHistory(adaptHistory([...frames.filter((f) => f.type === 'assistant'), final]));
+  assert.deepEqual(saved.items.map((item) => item.name ?? item.text), ['Agent', 'Main chat thinking']);
+  assert.deepEqual(saved.items[0].children.map((item) => item.text), ['Attached agent thought']);
+
+  const workflow = adaptHistory([frames.at(-1)], { subagent: 'workflow-worker' });
+  assert.deepEqual(workflow.map((event) => event.text), ['Saved workflow thinking']);
+});
+
+test('switching panes during a two-way exchange keeps one copy per chat in delivery order', () => {
+  const sent = (uuid, to, message) => ({ type: 'assistant', uuid, message: { content: [{ type: 'tool_use', id: uuid, name: 'SendMessage', input: { to, message } }] } });
+  const receipt = (id) => ({ type: 'user', uuid: id + '-result', message: { content: [{ type: 'tool_result', tool_use_id: id, content: '{"success":true}' }] } });
+  const received = (uuid, from, body) => ({ type: 'user', uuid, origin: { kind: 'peer', name: from, body },
+    is_meta: true, isQueuedCommand: true, message: { content: '<cross-session-message>' + body + '</cross-session-message>' } });
+  const ask = sent('out', 'Review', 'Check the bundle');
+  const reply = sent('back', 'Build', 'Checked');
+  const toReview = received('in', 'Build', 'Check the bundle');
+  const toBuild = received('answer', 'Review', 'Checked');
+  const privateEcho = { ...toBuild, uuid: 'agent', parent_tool_use_id: 'child-call' };
+  const buildRows = [ask, receipt('out'), privateEcho, toBuild];
+  const reviewRows = [toReview, reply, receipt('back')];
+  const contents = (s) => s.items.map((it) => it.t === 'tool'
+    ? [it.input.to, it.input.message, it.status] : [it.peer, it.text, it.steered]);
+  for (const [rows, expected] of [
+    [buildRows, [['Review', 'Check the bundle', 'done'], ['Review', 'Checked', true]]],
+    [reviewRows, [['Build', 'Check the bundle', true], ['Build', 'Checked', 'done']]],
+  ]) {
+    const live = new S.Store();
+    const adapter = createAdapter();
+    const events = rows.flatMap((row) => adapter.adapt(row.type === 'user' && row.origin ? { ...row, isReplay: true } : row));
+    events.forEach((ev) => live.handle(ev));
+    assert.deepEqual(contents(live), expected);
+    const reopened = new S.Store();
+    reopened.loadHistory(adaptHistory(rows));
+    events.forEach((ev) => reopened.handle(ev)); // events buffered while disk history loaded
+    assert.deepEqual(contents(reopened), expected);
+    reopened.reset();
+    reopened.loadHistory(adaptHistory(rows));
+    assert.deepEqual(contents(reopened), expected);
+  }
+  const pending = new S.Store();
+  pending.loadHistory(adaptHistory([ask], { inFlight: true }));
+  assert.equal(pending.items[0].status, 'running');
+  for (const ev of createAdapter().adapt(receipt('out'))) pending.handle(ev);
+  assert.equal(pending.items[0].status, 'done');
+  const repeated = new S.Store();
+  repeated.loadHistory(adaptHistory([toBuild, { ...toBuild, uuid: 'another-answer' }]));
+  assert.equal(repeated.items.length, 2, 'separate messages with identical words both belong');
+});
+
+test('child frames cannot write into the main chat stream or introduce a prompt of their own', () => {
+  const s = new S.Store();
+  s.handle({ kind: 'tool-start', id: 'agent', name: 'Agent' });
+  for (const [delta, finished] of [['thinking-delta', 'thinking'], ['text-delta', 'assistant-text']]) {
+    s.handle({ kind: delta, text: 'Main stream' });
+    for (const parent of ['agent', 'offscreen']) s.handle({ kind: delta, parent, text: 'Child stream' });
+    s.handle({ kind: finished, parent: 'agent', text: 'Child block' });
+    assert.equal(s.items.at(-1).text, 'Main stream');
+    assert.equal(s.items[0].children.at(-1).text, 'Child block');
+  }
+  const prompt = { type: 'user', agent_id: 'child', message: { content: 'Child instruction' } };
+  assert.deepEqual(createAdapter().adapt(prompt), []);
+  assert.deepEqual(adaptHistory([prompt]), []);
+  assert.deepEqual(adaptHistory([prompt], { subagent: 'child' }).map((ev) => ev.text), ['Child instruction']);
+  const directed = { type: 'user', origin: { kind: 'peer', senderTaskId: 'child', body: 'Ready for review' }, is_meta: true };
+  for (const ev of [...createAdapter().adapt(directed), ...adaptHistory([directed])]) {
+    assert.equal(ev.senderTaskId, 'child');
+    assert.equal(ev.text, 'Ready for review');
+  }
+});
 
 test('a context reading sets the ring and the plan\'s limits; one without limits leaves the last ones', async () => {
   const s = new S.Store();
@@ -70,7 +198,7 @@ test('a chat that says how full it is mid-turn moves the ring, and adds no row t
 test('the status line says what a long step is: summarizing, reviewing, and nothing once it is over', () => {
   const s = new S.Store();
   s.handle({ kind: 'status', status: 'compacting' });
-  assert.equal(s.meta.status, 'Making room to keep going');
+  assert.equal(s.meta.status, 'Canopy is summarizing earlier messages');
   s.handle({ kind: 'status', status: 'reviewing' });
   assert.equal(s.meta.status, 'Reviewing');
   s.handle({ kind: 'status', status: null });
@@ -84,7 +212,7 @@ test('the same notice reads the same whichever maker\'s chat says it', () => {
   assert.equal(said('That chat is no longer on disk.'), 'That chat is no longer on disk.');
   assert.equal(S.rewriteNotice('Claude Code could not start: no such file'), 'Claude Code couldn’t start: no such file');
   assert.equal(S.rewriteNotice('Codex could not start: no such file'), 'Codex couldn’t start: no such file');
-  assert.equal(S.rewriteNotice('Conversation compacted'), 'Made room to keep going: Claude now remembers the earlier part of this chat as a short summary', 'the frozen compaction notice, from /compact in either chat');
+  assert.equal(S.rewriteNotice('Conversation compacted'), 'Canopy summarized earlier messages', 'the frozen compaction notice, from /compact in either chat');
   for (const text of [
     'Codex stopped unexpectedly and was restarted.', 'Codex keeps stopping. Send a message to try again.', 'Codex did not respond to Stop, so it was restarted.',
     'Codex is taking a long time to start (hooks or MCP servers?).', 'Codex needs you to sign in again.', 'This conversation is billed to an API key, not your ChatGPT plan.', 'This conversation is billed to an API key, not your Claude plan.',
@@ -101,6 +229,31 @@ test('a compaction notice is a wall for editing in either chat', () => {
   s.handle({ kind: 'notice', text: 'Conversation compacted', code: 'compacted' });
   assert.equal(s.items[0].boundary, true);
   assert.ok(s.wall > 0);
+});
+
+test('the summary enriches the same compaction notice live and on replay', () => {
+  const marker = { kind: 'notice', code: 'compacted', text: 'Conversation compacted', uuid: 'first' };
+  const summary = { kind: 'context-note', compact: true, text: 'The parser now handles empty input.' };
+  const s = new S.Store();
+  s.handle({ kind: 'status', status: 'compacting' });
+  s.handle(marker);
+  const line = s.items[0];
+  assert.equal(s.meta.status, '');
+  s.handle(summary);
+  s.handle(marker);
+  s.handle(summary);
+  assert.deepEqual(s.items, [line]);
+  assert.equal(line.compaction.summary, summary.text);
+  assert.equal(line.boundary, true);
+
+  const saved = new S.Store();
+  saved.loadHistory([summary, marker, { ...marker, uuid: 'second' }, { ...summary, text: 'Tests now pass.' }]);
+  assert.deepEqual(saved.items.map(i => i.compaction.summary), [summary.text, 'Tests now pass.']);
+  saved.handle({ kind: 'notice', code: 'conversation-reset', text: 'Chat cleared' });
+  saved.handle({ kind: 'context-note', text: 'This session is being continued from earlier messages.' });
+  saved.handle({ kind: 'context-note', text: '[Request interrupted by user]' });
+  assert.equal(saved.items.length, 4);
+  assert.equal(saved.items.at(-1).key, 'i' + saved.wall);
 });
 
 test('a reply remembers the model that wrote it, live and in a saved chat', () => {

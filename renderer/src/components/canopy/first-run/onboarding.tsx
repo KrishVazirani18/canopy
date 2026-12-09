@@ -1,4 +1,4 @@
-// Onboarding, on a plain dark page.
+// Onboarding, on a plain page in Canopy's own look (Light unless the person has chosen otherwise).
 //
 // 1. Hello: just the name and one button. The mark grows from its trunk, the name comes in beside it, then
 //    "Get Started". Nothing is explained; the screens after it do the work.
@@ -100,10 +100,10 @@ function Hello({ onNext }: { onNext: () => void }) {
       <Replay onClick={() => setRun((n) => n + 1)} />
       <div className="flex flex-col items-center">
         <div className="flex items-center gap-4">
-          <Mark t={t} size={56} color="#f2f3f1" />
-          <span className="text-[48px] font-semibold tracking-[-0.035em]" style={{ opacity: name, transform: `translateX(${(1 - name) * -6}px)` }}>Canopy</span>
+          <Mark t={t} size={56} color="var(--brand)" />
+          <span className="font-brand text-[48px] font-bold tracking-[-0.03em]" style={{ opacity: name, transform: `translateX(${(1 - name) * -6}px)` }}>Canopy</span>
         </div>
-        <button className="mt-12 inline-flex h-11 items-center gap-2 rounded-lg bg-white px-5 text-[14.5px] font-medium text-black transition-opacity hover:opacity-90"
+        <button className="mt-12 inline-flex h-11 items-center gap-2 rounded-lg bg-primary px-5 text-[14.5px] font-medium text-primary-foreground transition-opacity hover:opacity-90"
           style={{ opacity: button }} onClick={(e) => { e.stopPropagation(); onNext(); }}>
           Get Started <ArrowRightIcon className="size-4" />
         </button>
@@ -126,11 +126,11 @@ function Page({ t, title, line, children, footer, footerShow }: { t: number; tit
   const body = easeOut(span(t, 200, 700));
   return (
     <div className="flex h-full w-full overflow-auto px-8 py-8 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-      <div className="m-auto flex h-[620px] w-full max-w-[720px] shrink-0 flex-col rounded-[20px] border border-white/[0.08] bg-[#121312]/80 px-10 pb-9 pt-10 shadow-[0_30px_80px_-30px_rgba(0,0,0,0.8)] backdrop-blur-md"
+      <div className="m-auto flex h-[620px] w-full max-w-[720px] shrink-0 flex-col rounded-[20px] border border-hairline bg-card/85 px-10 pb-9 pt-10 shadow-[0_30px_80px_-40px_rgba(0,0,0,0.18)] backdrop-blur-md"
         style={{ opacity: card, transform: `scale(${mix(0.985, 1, card)})` }}>
         <div style={{ opacity: head, transform: `translateY(${(1 - head) * 6}px)` }}>
           <h1 className="h-[34px] text-[26px] font-semibold leading-[34px] tracking-[-0.025em]">{title}</h1>
-          <p className="mt-1.5 h-[22px] text-[14.5px] leading-[22px] text-white/50">{line}</p>
+          <p className="mt-1.5 h-[22px] text-[14.5px] leading-[22px] text-foreground/50">{line}</p>
         </div>
         <div className="mt-8 min-h-0" style={{ opacity: body, transform: `translateY(${(1 - body) * 6}px)` }}>{children}</div>
         <div className="mt-auto flex h-11 shrink-0 items-center gap-4 transition-opacity duration-500" style={{ opacity: footerShow, pointerEvents: footerShow > 0.5 ? 'auto' : 'none' }}>{footer}</div>
@@ -141,7 +141,7 @@ function Page({ t, title, line, children, footer, footerShow }: { t: number; tit
 
 function PrimaryButton({ children, onClick }: { children: React.ReactNode; onClick: () => void }) {
   return (
-    <button className="inline-flex h-11 items-center gap-2 rounded-lg bg-white px-5 text-[14.5px] font-medium text-black transition-opacity hover:opacity-90" onClick={onClick}>
+    <button className="inline-flex h-11 items-center gap-2 rounded-lg bg-primary px-5 text-[14.5px] font-medium text-primary-foreground transition-opacity hover:opacity-90" onClick={onClick}>
       {children} <ArrowRightIcon className="size-4" />
     </button>
   );
@@ -149,7 +149,7 @@ function PrimaryButton({ children, onClick }: { children: React.ReactNode; onCli
 
 const LOGO = {
   claude: <ClaudeLogo className="size-[18px] text-[#D97757]" />,
-  codex: <OpenAILogo className="size-[18px] text-white" />,
+  codex: <OpenAILogo className="size-[18px] text-foreground" />,
 };
 
 
@@ -206,28 +206,28 @@ function AboutYou({ onNext }: { onNext: () => void }) {
           {state === 'in'
             ? (me.avatar
               ? <img src={me.avatar} alt="" className="size-16 rounded-full object-cover" />
-              : <span className="flex size-16 items-center justify-center rounded-full bg-white/[0.1] text-[24px] font-medium">{initial}</span>)
-            : <Mark t={1e6} size={44} color="#f2f3f1" />}
+              : <span className="flex size-16 items-center justify-center rounded-full bg-foreground/[0.1] text-[24px] font-medium">{initial}</span>)
+            : <Mark t={1e6} size={44} color="var(--brand)" />}
         </div>
         <h1 className="mt-6 h-[34px] text-[26px] font-semibold leading-[34px] tracking-[-0.025em]" style={{ opacity: head, transform: `translateY(${(1 - head) * 6}px)` }}>
           {state === 'in' ? (me.name ?? 'You’re In') : 'Create Your Account'}
         </h1>
-        <p className="mt-1 h-5 truncate text-[13.5px] text-white/45" style={{ opacity: head }}>{state === 'in' ? me.email : ''}</p>
+        <p className="mt-1 h-5 truncate text-[13.5px] text-foreground/45" style={{ opacity: head }}>{state === 'in' ? me.email : ''}</p>
         <div className="mt-7 h-11 w-full" style={{ opacity: body, transform: `translateY(${(1 - body) * 6}px)` }}>
           {state === 'in' ? (
-            <button onClick={onNext} className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-white text-[14.5px] font-medium text-black transition-opacity hover:opacity-90">
+            <button onClick={onNext} className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-primary text-[14.5px] font-medium text-primary-foreground transition-opacity hover:opacity-90">
               Continue <ArrowRightIcon className="size-4" />
             </button>
           ) : (
-            <button onClick={signIn} className="inline-flex h-11 w-full items-center justify-center gap-2.5 rounded-lg bg-white text-[14.5px] font-medium text-black transition-opacity hover:opacity-90">
+            <button onClick={signIn} className="inline-flex h-11 w-full items-center justify-center gap-2.5 rounded-lg border border-border bg-card text-[14.5px] font-medium text-foreground transition-opacity hover:opacity-90">
               {state === 'waiting'
-                ? <><span className="size-4 animate-spin rounded-full border-[1.5px] border-black/15 border-t-black/70" /> Waiting for Google…</>
+                ? <><span className="size-4 animate-spin rounded-full border-[1.5px] border-foreground/15 border-t-foreground/70" /> Waiting for Google…</>
                 : <><GoogleG className="size-[18px]" /> Continue with Google</>}
             </button>
           )}
         </div>
         {/* only when something went wrong; its room is kept */}
-        <p className="mt-3 h-5 text-[12.5px] text-white/60">{state !== 'in' && err ? err : ''}</p>
+        <p className="mt-3 h-5 text-[12.5px] text-foreground/60">{state !== 'in' && err ? err : ''}</p>
       </div>
     </div>
   );
@@ -305,30 +305,30 @@ function Setup({ onNext }: { onNext: () => void }) {
       <Page t={t} title={allDone ? 'All Set' : 'Setting Things Up'} line={allDone ? 'Claude Code and Codex are ready.' : 'Canopy is getting Claude Code and Codex ready.'}
         footerShow={next} footer={<>
           <PrimaryButton onClick={onNext}>Continue</PrimaryButton>
-          {anyFailed && <span className="text-[13px] text-white/40">You can finish this later in Settings.</span>}
+          {anyFailed && <span className="text-[13px] text-foreground/40">You can finish this later in Settings.</span>}
         </>}>
         {/* each row a fixed height, the bar and the buttons in room kept for them, so nothing moves as steps tick off */}
         <div className="flex flex-col">
           {STEPS.map((st, i) => {
             const x = states[i];
             return (
-              <div key={st.id} className="relative flex h-[74px] items-center gap-3.5 border-t border-white/[0.07] last:border-b">
-                <span className="flex size-9 shrink-0 items-center justify-center rounded-[10px] bg-white/[0.06]">{LOGO[st.id]}</span>
+              <div key={st.id} className="relative flex h-[74px] items-center gap-3.5 border-t border-foreground/[0.07] last:border-b">
+                <span className="flex size-9 shrink-0 items-center justify-center rounded-[10px] bg-foreground/[0.06]">{LOGO[st.id]}</span>
                 <div className="min-w-0 flex-1">
-                  <div className="text-[14.5px] font-medium text-white/90">{st.name}</div>
-                  <div className={cn('mt-0.5 truncate text-[13px]', x.kind === 'failed' ? 'text-white/75' : 'text-white/45')}>{x.kind === 'failed' ? (real ? x.line : 'Couldn’t install it. Check your connection.') : x.kind === 'installing' ? 'Installing…' : x.line}</div>
+                  <div className="text-[14.5px] font-medium text-foreground/90">{st.name}</div>
+                  <div className={cn('mt-0.5 truncate text-[13px]', x.kind === 'failed' ? 'text-foreground/75' : 'text-foreground/45')}>{x.kind === 'failed' ? (real ? x.line : 'Couldn’t install it. Check your connection.') : x.kind === 'installing' ? 'Installing…' : x.line}</div>
                 </div>
-                <div className="absolute bottom-[9px] left-[50px] right-0 h-[3px] overflow-hidden rounded-full bg-white/[0.08] transition-opacity duration-300" style={{ opacity: x.kind === 'installing' ? 1 : 0 }}>
+                <div className="absolute bottom-[9px] left-[50px] right-0 h-[3px] overflow-hidden rounded-full bg-foreground/[0.08] transition-opacity duration-300" style={{ opacity: x.kind === 'installing' ? 1 : 0 }}>
                   {/* a real install can't say how far along it is: a short bar sweeps instead */}
                   {x.kind === 'installing' && x.progress == null
-                    ? <div className="h-full w-[30%] rounded-full bg-white/70" style={{ transform: `translateX(${((t / 1400) % 1.3 - 0.3) * 333}%)` }} />
-                    : <div className="h-full rounded-full bg-white/70" style={{ width: `${8 + (x.kind === 'installing' ? x.progress ?? 0 : 1) * 92}%` }} />}
+                    ? <div className="h-full w-[30%] rounded-full bg-foreground/70" style={{ transform: `translateX(${((t / 1400) % 1.3 - 0.3) * 333}%)` }} />
+                    : <div className="h-full rounded-full bg-foreground/70" style={{ width: `${8 + (x.kind === 'installing' ? x.progress ?? 0 : 1) * 92}%` }} />}
                 </div>
                 <span className="flex h-7 w-[84px] shrink-0 items-center justify-end">
-                  {x.kind === 'looking' && <span className="size-4 animate-spin rounded-full border-[1.5px] border-white/15 border-t-white/70" />}
-                  {x.kind === 'done' && <CheckIcon className="size-[18px] text-white/80" strokeWidth={2.25} />}
+                  {x.kind === 'looking' && <span className="size-4 animate-spin rounded-full border-[1.5px] border-foreground/15 border-t-foreground/70" />}
+                  {x.kind === 'done' && <CheckIcon className="size-[18px] text-foreground/80" strokeWidth={2.25} />}
                   {x.kind === 'failed' && (
-                    <button className="whitespace-nowrap rounded-md bg-white/[0.08] px-2.5 py-1 text-[12.5px] text-white/85 hover:bg-white/[0.12]" onClick={() => (real ? real.retry(STEPS[i].id) : setRetriedAt(t))}>Try Again</button>
+                    <button className="whitespace-nowrap rounded-md bg-foreground/[0.08] px-2.5 py-1 text-[12.5px] text-foreground/85 hover:bg-foreground/[0.12]" onClick={() => (real ? real.retry(STEPS[i].id) : setRetriedAt(t))}>Try Again</button>
                   )}
                 </span>
               </div>
@@ -363,8 +363,8 @@ const ROW_H = 64;
 
 function Radio({ on }: { on: boolean }) {
   return (
-    <span className={cn('flex size-[18px] shrink-0 items-center justify-center rounded-full border transition-colors duration-200', on ? 'border-white bg-white' : 'border-white/25')}>
-      <span className={cn('size-[7px] rounded-full bg-black transition-opacity duration-200', on ? 'opacity-100' : 'opacity-0')} />
+    <span className={cn('flex size-[18px] shrink-0 items-center justify-center rounded-full border transition-colors duration-200', on ? 'border-foreground bg-foreground' : 'border-foreground/25')}>
+      <span className={cn('size-[7px] rounded-full bg-background transition-opacity duration-200', on ? 'opacity-100' : 'opacity-0')} />
     </span>
   );
 }
@@ -435,22 +435,22 @@ function Accounts({ onNext }: { onNext: () => void }) {
   const accountCell = (i: number, a: Account) => {
     const on = pickedOf(i) === a.id;
     return (
-      <button className={cn(tile, on ? 'border-white/[0.18] bg-white/[0.06]' : 'border-white/[0.06] bg-white/[0.025] hover:border-white/[0.1] hover:bg-white/[0.045]')}
+      <button className={cn(tile, on ? 'border-foreground/[0.18] bg-foreground/[0.06]' : 'border-foreground/[0.06] bg-foreground/[0.025] hover:border-foreground/[0.1] hover:bg-foreground/[0.045]')}
         style={{ height: 64 }} onClick={() => choose(i, a.id)}>
         <Radio on={on} />
         <div className="min-w-0 flex-1">
-          <div className="truncate text-[14px] text-white/90">{a.title}</div>
-          <div className="mt-0.5 truncate text-[12.5px] text-white/45">{a.line}</div>
+          <div className="truncate text-[14px] text-foreground/90">{a.title}</div>
+          <div className="mt-0.5 truncate text-[12.5px] text-foreground/45">{a.line}</div>
         </div>
       </button>
     );
   };
   const noneCell = (i: number) => (
-    <div className={cn(tile, 'border-white/[0.06] bg-white/[0.025]')} style={{ height: 64 }}>
-      <span className="size-[18px] shrink-0 rounded-full border border-dashed border-white/20" />
+    <div className={cn(tile, 'border-foreground/[0.06] bg-foreground/[0.025]')} style={{ height: 64 }}>
+      <span className="size-[18px] shrink-0 rounded-full border border-dashed border-foreground/20" />
       <div className="min-w-0 flex-1">
-        <div className="text-[14px] text-white/90">Not Signed In</div>
-        <div className="mt-0.5 truncate text-[12.5px] text-white/45">{picks[i].signing ? 'Finish in your browser…' : MAKERS[i].id === 'codex' ? 'Use your ChatGPT plan or an API key.' : 'Use your Claude plan or an API key.'}</div>
+        <div className="text-[14px] text-foreground/90">Not Signed In</div>
+        <div className="mt-0.5 truncate text-[12.5px] text-foreground/45">{picks[i].signing ? 'Finish in your browser…' : MAKERS[i].id === 'codex' ? 'Use your ChatGPT plan or an API key.' : 'Use your Claude plan or an API key.'}</div>
       </div>
     </div>
   );
@@ -463,13 +463,13 @@ function Accounts({ onNext }: { onNext: () => void }) {
     const label = busy ? 'Finish in your browser…' : problem[i] ?? hint?.title ?? (lists[i].length ? 'Sign In to Another Account' : `Sign In to ${MAKERS[i].name}`);
     const why = !busy && !problem[i] && hint ? hint.line.split('.')[0] : null; // "You have the ChatGPT app"
     return (
-      <button className="group flex h-11 w-full items-center gap-3.5 rounded-xl px-4 text-left transition-colors hover:bg-white/[0.03] disabled:hover:bg-transparent"
+      <button className="group flex h-11 w-full items-center gap-3.5 rounded-xl px-4 text-left transition-colors hover:bg-foreground/[0.03] disabled:hover:bg-transparent"
         disabled={busy} onClick={() => signIn(i)}>
-        <span className="flex size-[18px] shrink-0 items-center justify-center text-[16px] leading-none text-white/45 transition-colors group-hover:text-white/80">+</span>
-        <span className={cn('min-w-0 flex-1 truncate text-[13.5px] transition-colors', problem[i] ? 'text-white/75' : hint && !busy ? 'text-white/80 group-hover:text-white' : 'text-white/45 group-hover:text-white/80')}>
-          {label}{why && <span className="text-white/40"> · {why}</span>}
+        <span className="flex size-[18px] shrink-0 items-center justify-center text-[16px] leading-none text-foreground/45 transition-colors group-hover:text-foreground/80">+</span>
+        <span className={cn('min-w-0 flex-1 truncate text-[13.5px] transition-colors', problem[i] ? 'text-foreground/75' : hint && !busy ? 'text-foreground/80 group-hover:text-foreground' : 'text-foreground/45 group-hover:text-foreground/80')}>
+          {label}{why && <span className="text-foreground/40"> · {why}</span>}
         </span>
-        {hint && !busy && <span className="shrink-0 text-[12.5px] font-medium text-white/55 transition-colors group-hover:text-white/90">Sign In</span>}
+        {hint && !busy && <span className="shrink-0 text-[12.5px] font-medium text-foreground/55 transition-colors group-hover:text-foreground/90">Sign In</span>}
       </button>
     );
   };
@@ -479,14 +479,14 @@ function Accounts({ onNext }: { onNext: () => void }) {
     <Page t={t} title="Your Accounts" line={live && !lists.some((l) => l.length) ? 'Sign in to Claude Code, Codex or both.' : 'Canopy found these on your Mac. Pick one for each.'}
       footerShow={easeOut(span(t, 450, 950))} footer={<>
         <PrimaryButton onClick={onNext}>Continue</PrimaryButton>
-        <span className="text-[13px] text-white/40">You can change these any time in Settings.</span>
+        <span className="text-[13px] text-foreground/40">You can change these any time in Settings.</span>
       </>}>
       {/* One section per maker, stacked and full width, so each account's whole line fits. The middle scrolls if
           someone has many logins; the heading and Continue stay where they are. */}
       <div className="-mr-2 flex max-h-[380px] flex-col gap-6 overflow-y-auto overflow-x-hidden pr-2 pb-6 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [mask-image:linear-gradient(to_bottom,#000_calc(100%-28px),transparent)]">
         {MAKERS.map((m, i) => (
           <section key={m.id} className="flex flex-col gap-2">
-            <div className="flex items-center gap-2 px-1 pb-0.5 text-[13px] font-medium text-white/55" style={appear(n++)}>{LOGO[m.id]}{m.name}</div>
+            <div className="flex items-center gap-2 px-1 pb-0.5 text-[13px] font-medium text-foreground/55" style={appear(n++)}>{LOGO[m.id]}{m.name}</div>
             {(lists[i].length ? lists[i] : [null]).map((a, r) => (
               <div key={a?.id ?? 'none'} style={appear(n++)}><Grow fresh={r >= startRows}>{a ? accountCell(i, a) : noneCell(i)}</Grow></div>
             ))}
@@ -508,7 +508,7 @@ function Accounts({ onNext }: { onNext: () => void }) {
 const MENU = 4;
 const MakerMark = ({ m, size = 16 }: { m: MenuModel; size?: number }) => (
   <span className="flex shrink-0 [&_svg]:size-full" style={{ width: size, height: size }}>
-    {m.maker === 'claude' ? <ClaudeLogo className="text-[#D97757]" /> : <OpenAILogo className="text-white" />}
+    {m.maker === 'claude' ? <ClaudeLogo className="text-[#D97757]" /> : <OpenAILogo className="text-foreground" />}
   </span>
 );
 
@@ -553,14 +553,14 @@ function Models({ onNext }: { onNext: () => void }) {
     <Page t={t} title="Pick Your Models" line="Drag or click four into your menu. They sit under the message box."
       footerShow={easeOut(span(t, 450, 950))} footer={<>
         <button disabled={filled < want} onClick={done}
-          className="inline-flex h-11 items-center gap-2 rounded-lg bg-white px-5 text-[14.5px] font-medium text-black transition-opacity hover:opacity-90 disabled:opacity-40">
+          className="inline-flex h-11 items-center gap-2 rounded-lg bg-primary px-5 text-[14.5px] font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-40">
           Start Using Canopy <ArrowRightIcon className="size-4" />
         </button>
-        <span className="text-[13px] text-white/40">{filled < want ? `Pick ${want - filled} more.` : 'You can change these any time in Settings.'}</span>
+        <span className="text-[13px] text-foreground/40">{filled < want ? `Pick ${want - filled} more.` : 'You can change these any time in Settings.'}</span>
       </>}>
       {/* the menu: four slots */}
-      <div className="rounded-2xl border border-white/[0.1] bg-white/[0.03] p-2.5" style={appear(0)}>
-        <div className="mb-2 flex items-center justify-between px-1.5 text-[12px] font-medium text-white/45"><span>Your menu</span><span className="tabular-nums">{filled} of {MENU}</span></div>
+      <div className="rounded-2xl border border-foreground/[0.1] bg-foreground/[0.03] p-2.5" style={appear(0)}>
+        <div className="mb-2 flex items-center justify-between px-1.5 text-[12px] font-medium text-foreground/45"><span>Your menu</span><span className="tabular-nums">{filled} of {MENU}</span></div>
         <div className="grid grid-cols-4 gap-2">
           {cur.map((k, i) => {
             const m = byKey(k);
@@ -569,36 +569,36 @@ function Models({ onNext }: { onNext: () => void }) {
                 onDragOver={(e) => { e.preventDefault(); setOver(i); }} onDragLeave={() => setOver((o) => (o === i ? null : o))}
                 onDrop={(e) => { e.preventDefault(); setOver(null); const key = e.dataTransfer.getData('text/canopy-model'); if (key) place(key, i); }}
                 className={cn('relative h-[76px] rounded-xl transition-colors duration-150',
-                  m ? 'bg-white/[0.07]' : 'border border-dashed border-white/[0.14]', over === i && 'bg-white/[0.12] ring-1 ring-white/30')}>
-                <span className={cn('absolute left-2.5 top-2 text-[11px] font-semibold tabular-nums', m ? 'text-white/40' : 'text-white/25')}>{i + 1}</span>
+                  m ? 'bg-foreground/[0.07]' : 'border border-dashed border-foreground/[0.14]', over === i && 'bg-foreground/[0.12] ring-1 ring-foreground/30')}>
+                <span className={cn('absolute left-2.5 top-2 text-[11px] font-semibold tabular-nums', m ? 'text-foreground/40' : 'text-foreground/25')}>{i + 1}</span>
                 {m ? (
                   <button {...drag(m.key)} onClick={() => empty(i)} title="Click to take out, or drag it to move or out"
                     className="group flex h-full w-full cursor-grab flex-col items-center justify-center gap-1.5 px-2 active:cursor-grabbing">
                     <MakerMark m={m} size={18} />
-                    <span className="max-w-full truncate text-[13px] text-white/90">{m.label}</span>
-                    <span aria-hidden className="absolute right-1.5 top-1 flex size-6 items-center justify-center rounded-md text-[18px] leading-none text-white/30 transition-colors group-hover:bg-white/[0.08] group-hover:text-white/80">×</span>
+                    <span className="max-w-full truncate text-[13px] text-foreground/90">{m.label}</span>
+                    <span aria-hidden className="absolute right-1.5 top-1 flex size-6 items-center justify-center rounded-md text-[18px] leading-none text-foreground/30 transition-colors group-hover:bg-foreground/[0.08] group-hover:text-foreground/80">×</span>
                   </button>
-                ) : <span className="flex h-full items-center justify-center text-[12px] text-white/25">Empty</span>}
+                ) : <span className="flex h-full items-center justify-center text-[12px] text-foreground/25">Empty</span>}
               </div>
             );
           })}
         </div>
       </div>
       {/* everything else, two to a row */}
-      <div className="mt-5 mb-2 px-1 text-[12px] font-medium text-white/45" style={appear(1)}>All models</div>
+      <div className="mt-5 mb-2 px-1 text-[12px] font-medium text-foreground/45" style={appear(1)}>All models</div>
       {/* dragging a model out of the menu onto this list takes it out */}
       <div onDragOver={(e) => e.preventDefault()}
         onDrop={(e) => { e.preventDefault(); const key = e.dataTransfer.getData('text/canopy-model'); const at = cur.indexOf(key); if (at >= 0) empty(at); }}
         className="-mr-2 grid max-h-[200px] grid-cols-2 gap-1.5 overflow-y-auto overflow-x-hidden pr-2 pb-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [mask-image:linear-gradient(to_bottom,black_calc(100%-24px),transparent)]">
         {rest.map((m, i) => (
           <button key={m.key} {...drag(m.key)} onClick={() => add(m.key)} disabled={filled >= MENU} style={appear(i + 2)}
-            className="flex h-11 cursor-grab items-center gap-3 rounded-lg px-3 text-left transition-colors hover:bg-white/[0.05] active:cursor-grabbing disabled:cursor-grab disabled:hover:bg-white/[0.03]">
+            className="flex h-11 cursor-grab items-center gap-3 rounded-lg px-3 text-left transition-colors hover:bg-foreground/[0.05] active:cursor-grabbing disabled:cursor-grab disabled:hover:bg-foreground/[0.03]">
             <MakerMark m={m} size={15} />
-            <div className="min-w-0 flex-1 truncate text-[13.5px] text-white/85">{m.label}</div>
-            <span className="text-[16px] leading-none text-white/25">+</span>
+            <div className="min-w-0 flex-1 truncate text-[13.5px] text-foreground/85">{m.label}</div>
+            <span className="text-[16px] leading-none text-foreground/25">+</span>
           </button>
         ))}
-        {!all.length && <p className="col-span-2 px-1 py-6 text-[13.5px] text-white/45">Looking for your models…</p>}
+        {!all.length && <p className="col-span-2 px-1 py-6 text-[13.5px] text-foreground/45">Looking for your models…</p>}
       </div>
     </Page>
   );
@@ -638,7 +638,9 @@ function makeNoise(seed: number) {
   return (x: number, y: number) => (n2(x, y) * 0.55 + n2(x * 2.1, y * 2.1) * 0.3 + n2(x * 4.3, y * 4.3) * 0.15);
 }
 const RAMP = ' ·:;+*%';
-const GREENS = ['#152419', '#1a2f20', '#203a28', '#274631', '#2f533a', '#386144'];
+// Faint to strong: on Dark the light is a dim green on the page; on Light it is a soft green on the paper.
+const GREENS_DARK = ['#152419', '#1a2f20', '#203a28', '#274631', '#2f533a', '#386144'];
+const GREENS_LIGHT = ['#e4e8dc', '#d9e1d1', '#cdd9c4', '#c0cfb6', '#b2c5a7', '#a3ba97'];
 const sm = (a: number, b: number, v: number) => { const k = Math.min(1, Math.max(0, (v - a) / (b - a))); return k * k * (3 - 2 * k); };
 
 export type Field = 'canopy' | 'floor' | 'spots';
@@ -675,6 +677,7 @@ export function AsciiLight({ t, field }: { t: number; field: Field }) {
     const CW = 8, CH = 13, cols = Math.ceil(W / CW), rows = Math.ceil(H / CH);
     g.font = '11px ui-monospace, SFMono-Regular, Menlo, monospace';
     g.textBaseline = 'top';
+    const GREENS = document.documentElement.classList.contains('dark') ? GREENS_DARK : GREENS_LIGHT;
     const time = step * 110;
     const grow = easeOut(span(time, 0, 2000));
     const wind = time / (field === 'canopy' ? 7000 : 11000);
@@ -737,7 +740,7 @@ function Backdrop({ field }: { field: Field }) {
     <div className="pointer-events-none absolute inset-0">
       <AsciiLight t={t} field={field} />
       {/* a soft pool of the page colour in the middle, so the light never touches the words */}
-      <div className="absolute inset-0" style={{ background: 'radial-gradient(ellipse 34% 26% at 50% 50%, rgba(14,15,14,0.85), rgba(14,15,14,0) 100%)' }} />
+      <div className="absolute inset-0" style={{ background: 'radial-gradient(ellipse 34% 26% at 50% 50%, color-mix(in srgb, var(--background) 85%, transparent), transparent 100%)' }} />
     </div>
   );
 }
@@ -750,7 +753,7 @@ const Design = createContext(true);
 function Replay({ onClick }: { onClick: () => void }) {
   if (!useContext(Design)) return null;
   return (
-    <button className="absolute bottom-4 right-5 z-10 rounded-md px-2 py-1 text-[12px] text-white/35 hover:text-white/70"
+    <button className="absolute bottom-4 right-5 z-10 rounded-md px-2 py-1 text-[12px] text-foreground/35 hover:text-foreground/70"
       onClick={(e) => { e.stopPropagation(); onClick(); }}>Replay</button>
   );
 }
@@ -768,14 +771,9 @@ export default function Onboarding({ onFinish, design = true }: { onFinish?: () 
   // A copy built from source has no Canopy account (main says so): Hello goes straight on to setting things up.
   const [hasAccount, setHasAccount] = useState(true);
   useEffect(() => { accountBridge()?.get().then((v) => { if (!('error' in v) && v.available === false) setHasAccount(false); }).catch(() => {}); }, []);
-  // Onboarding is dark whatever the Mac's setting: while it is up, notices and toasts are dark too (ui/sonner.tsx).
-  useEffect(() => {
-    document.documentElement.dataset.onboarding = '1';
-    return () => { delete document.documentElement.dataset.onboarding; };
-  }, []);
   return (
     <Design.Provider value={design}>
-    <div className="relative h-full w-full overflow-hidden bg-[#0e0f0e] text-white">
+    <div className="relative h-full w-full overflow-hidden bg-background text-foreground">
       {/* Hello has its own background; the steps after it share the dappled light. Each fades as the screen changes. */}
       <div className="absolute inset-0 transition-opacity duration-700" style={{ opacity: screen === 'hello' ? 1 : 0 }}><Backdrop field="canopy" /></div>
       <div className="absolute inset-0 transition-opacity duration-700" style={{ opacity: screen === 'hello' ? 0 : 1 }}><Backdrop field="floor" /></div>
@@ -787,7 +785,7 @@ export default function Onboarding({ onFinish, design = true }: { onFinish?: () 
         {screen === 'models' && <Models onNext={() => (onFinish ? onFinish() : go('hello'))} />}
       </div>
       {design && screen !== 'hello' && (
-        <button className="absolute bottom-4 left-5 z-10 rounded-md px-2 py-1 text-[12px] text-white/35 hover:text-white/70" onClick={() => go('hello')}>Back to Hello</button>
+        <button className="absolute bottom-4 left-5 z-10 rounded-md px-2 py-1 text-[12px] text-foreground/35 hover:text-foreground/70" onClick={() => go('hello')}>Back to Hello</button>
       )}
     </div>
     </Design.Provider>

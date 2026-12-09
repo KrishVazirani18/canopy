@@ -275,8 +275,8 @@ export function ModelMenu({ open, all, active, engine, started, move, onPick, on
  *  inset; only the knob moves (transform), the track colour snaps. */
 function Toggle({ on }: { on: boolean }) {
   return (
-    <span aria-hidden className={cn('flex h-[18px] w-8 shrink-0 items-center rounded-full p-[2px]', on ? 'bg-foreground' : 'bg-foreground/15')}>
-      <span className={cn('size-3.5 rounded-full transition-transform duration-160 ease-drawer',
+    <span aria-hidden data-slot="switch" className={cn('flex h-[18px] w-8 shrink-0 items-center rounded-full p-[2px]', on ? 'bg-foreground' : 'bg-foreground/15')}>
+      <span data-slot="switch-thumb" className={cn('size-3.5 rounded-full transition-transform duration-160 ease-drawer',
         on ? 'translate-x-3.5 bg-background shadow-[0_1px_2px_oklch(0_0_0/0.25)]' : 'bg-card shadow-[0_0_0_0.5px_oklch(0_0_0/0.12),0_1px_2px_oklch(0_0_0/0.2)]')} />
     </span>
   );

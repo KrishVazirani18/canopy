@@ -571,10 +571,6 @@ html:has([data-update-required]) [data-sonner-toaster][data-x-position="center"]
 [data-collapsed] .sb-edge { opacity: 0; transition: opacity 60ms linear; }
 .sb-rail { opacity: 0; pointer-events: none; transition: opacity 80ms linear; }
 [data-collapsed] .sb-rail { opacity: 1; pointer-events: auto; transition: opacity 140ms cubic-bezier(0, 0, 0.58, 1) 120ms; }
-/* Collapsed, a row's hover is a 40px box around its icon, not a full-width bar cut off at the rail edge. */
-.sb-row { position: relative; isolation: isolate; }
-[data-collapsed] .sb-row:hover { background: transparent; }
-[data-collapsed] .sb-row:hover::before { content: ''; position: absolute; z-index: -1; left: 0; top: 0; bottom: 0; width: 40px; border-radius: 6px; background: var(--sidebar-hover); }
 @media (prefers-reduced-motion: reduce) { .sb-label, .sb-edge, .sb-rail { transition: none !important; } }
 
 /* The wordmark (wordmark.tsx) is a drawing that stands where a line of bold text stood, so it places itself the way
@@ -696,8 +692,14 @@ html.mm-vt::view-transition-old(*), html.mm-vt::view-transition-new(*) { animati
 html.mm-vt::view-transition-new(*):only-child { animation: mm-in 260ms cubic-bezier(0.22, 1, 0.36, 1) both; }
 html.mm-vt::view-transition-old(*):only-child { animation: mm-out 180ms ease-in both; }
 
-/* Multi mode panes: the same chat UI, sized for a quarter of the window. */
-[data-pane] [data-pad] { padding-inline: 16px; }
+/* Size the conversation to its pane, including a split that spans both columns. */
+[data-pane] { container-type: inline-size; }
+[data-pane] [data-pad] {
+  --pane-gutter: clamp(16px, 2cqw, 24px);
+  max-width: none;
+  /* The transcript's scroller already reserves equal space on both edges. Count it toward the gutter. */
+  padding-inline: max(0px, calc(var(--pane-gutter) - (100cqw - 100%) / 2));
+}
 [data-pane] .prose-reply { font-size: 15px; line-height: 24px; }
 [data-pane] h1.text-display { font-size: 22px; line-height: 28px; margin-bottom: 1.25rem; }
 
@@ -725,18 +727,6 @@ html.mm-vt::view-transition-old(*):only-child { animation: mm-out 180ms ease-in 
   background-size: 250% 100%; animation: shimmer-sweep 1.6s linear infinite;
 }
 @media (prefers-reduced-motion: reduce) { .skeleton-shimmer { animation: none; background-image: none; } }
-
-/* The first run's look for a sheet opened from it (a sign-in from Your Accounts): onboarding's near-black card, its
-   soft white edges and white main button, whatever theme the app is in. Set on <html> by App while the first run is
-   up (data-first-run). */
-html[data-first-run] [data-slot="dialog-content"] {
-  --background: #0e0f0e; --foreground: #f2f3f1; --popover: #121312; --popover-foreground: #eef0ec; --card: #121312;
-  --muted-foreground: rgb(255 255 255 / 0.5); --faint: rgb(255 255 255 / 0.35); --accent: rgb(255 255 255 / 0.06);
-  --border: rgb(255 255 255 / 0.08); --hairline: rgb(255 255 255 / 0.08); --code-bg: #0b0c0b; --input: rgb(255 255 255 / 0.1);
-  color: var(--foreground); border-radius: 20px; border-color: rgb(255 255 255 / 0.08);
-  box-shadow: 0 30px 80px -30px rgb(0 0 0 / 0.8);
-}
-html[data-first-run] [data-slot="dialog-overlay"] { background: rgb(0 0 0 / 0.55); }
 
 /* Task card folds: no height animation for reduced motion (after the rules it overrides). */
 @media (prefers-reduced-motion: reduce) { .task-fold.fold-in[data-state] { animation: none; } }

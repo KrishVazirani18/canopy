@@ -3,6 +3,6 @@
 // the one chat on screen is always the focused one.
 import { createContext, useContext } from 'react';
 
-export type PaneInfo = { multi: boolean; focused: boolean };
+export type PaneInfo = { multi: boolean; focused: boolean; paneKey?: string };
 export const PaneContext = createContext<PaneInfo>({ multi: false, focused: true });
 export const usePane = () => useContext(PaneContext);

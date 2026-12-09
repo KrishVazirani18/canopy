@@ -14,6 +14,8 @@ import { Session } from './session.mjs';
 const sameDir = (a, b) => typeof a === 'string' && typeof b === 'string' && path.resolve(a) === path.resolve(b);
 
 function isWorking(session) {
+  const working = session.working;
+  if (typeof working === 'boolean') return working;
   // On a Session, `background` is a method (move a tool to the background); the count is `backgroundCount`.
   const bg = session.backgroundCount ?? (typeof session.background === 'function' ? 0 : session.background);
   return !!session.busy || (Array.isArray(bg) ? bg.length > 0 : !!bg) || (session.pending?.size ?? 0) > 0;
@@ -70,7 +72,7 @@ export class SessionManager extends EventEmitter {
     if (!sessionId) return null;
     for (const e of this.entries.values()) {
       if (e.session.closed || e.session.lifecycle === 'failed') continue;
-      if (e.session.sessionId === sessionId && (cwd == null || sameDir(e.cwd, cwd))) return { session: e.session, sid: e.sid };
+      if ((e.session.sessionId ?? e.session.forkDraftId) === sessionId && (cwd == null || sameDir(e.cwd, cwd))) return { session: e.session, sid: e.sid };
     }
     return null;
   }
@@ -135,6 +137,8 @@ export class SessionManager extends EventEmitter {
       this.#touch(entry.sid);
       // Going idle is the moment a background session becomes evictable.
       if (ev.busy === false) queueMicrotask(() => this.#evict());
+    } else if ((ev?.kind === 'tasks' || ev?.kind === 'permission-resolved') && !isWorking(entry.session)) {
+      queueMicrotask(() => this.#evict());
     }
     try { this.emit('event', { ...ev, sid: entry.sid }); }
     // A listener's bug must not unwind into the session that emitted the event. Surface it on its own tick.

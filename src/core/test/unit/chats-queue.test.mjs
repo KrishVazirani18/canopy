@@ -23,6 +23,26 @@ async function host() {
 }
 const tick = () => mock.timers.tick(120);
 
+test('a rejected queued send stays editable and does not block the next item after it is removed', async (t) => {
+  t.after(() => mock.timers.reset());
+  const { h, b, sB, events } = await host();
+  const accepted = [];
+  h.onQueuedSent = (_sid, item) => accepted.push(item.text);
+  const send = sB.send.bind(sB);
+  sB.send = (text, images) => text === 'first' ? { ok: false, message: 'Send rejected' } : send(text, images);
+  const first = h.queueAdd(b.sid, 'first', []).queue[0];
+  h.queueAdd(b.sid, 'second', []);
+  tick();
+  assert.deepEqual(h.queueOf(b.sid).queue.map(q => q.text), ['first', 'second']);
+  assert.deepEqual(accepted, []);
+  assert.equal(events(b.sid).some(e => e.sent), false);
+  h.queueRemove(b.sid, first.id);
+  tick();
+  assert.deepEqual(accepted, ['second']);
+  assert.deepEqual(sB.sentTo.map(m => m.text), ['second']);
+  assert.equal(h.queueOf(b.sid).queue.length, 0);
+});
+
 test('a message queued in a chat goes out when that chat finishes, even though another chat is on screen', async (t) => {
   t.after(() => mock.timers.reset());
   const { h, a, sA, events } = await host();

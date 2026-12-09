@@ -43,6 +43,8 @@ function taskOf(prev, input = {}) {
   return title || status ? { title, status } : prev ?? null;
 }
 const taskLine = (t) => [t.title, t.status].filter(Boolean).join(' · ');
+// The foreground turn can finish while its agents, commands, or workflows are still running.
+const chatState = (s) => s.helpers > 0 && s.state !== 'needs-you' ? 'working' : s.state;
 
 /** A GitHub pull request link in a command's output or a reply, if any. */
 const prLink = (v) => { const m = /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/.exec(typeof v === 'string' ? v : JSON.stringify(v ?? '')); return m ? m[0] : null; };
@@ -212,6 +214,7 @@ export class ChatHost {
     if (i < 0) return { ok: true, removed: false, ...this.queueOf(sid) };
     q.items.splice(i, 1);
     q.v++;
+    if (i === 0) this.#flushSoon(sid);
     return { ok: true, removed: true, ...this.queueOf(sid) };
   }
   /** Move a waiting message to place `to` (0: it goes out next). `moved` is false if it already went out. */
@@ -221,6 +224,7 @@ export class ChatHost {
     if (i < 0) return { ok: true, moved: false, ...this.queueOf(sid) };
     const n = Number.isInteger(to) ? Math.max(0, Math.min(q.items.length - 1, to)) : i;
     if (n !== i) { const [m] = q.items.splice(i, 1); q.items.splice(n, 0, m); q.v++; }
+    if (i !== n && (i === 0 || n === 0)) this.#flushSoon(sid);
     return { ok: true, moved: true, ...this.queueOf(sid) };
   }
   #flushSoon(sid) {
@@ -234,9 +238,11 @@ export class ChatHost {
     if (!q || !q.items.length || !s || s.closed) return;
     if (s.reportedBusy?.() ?? s.busy) return; // still working: the next busy:false tries again
     if (this.editing.has(sid)) return; // an edit stops the reply and sends the new message: the queue goes after that one
-    const next = q.items.shift();
-    q.v++;
+    const next = q.items[0];
     const r = s.send(next.text, next.images);
+    if (!r?.ok) return; // The engine reports the refusal. Keep the original message and attachments in the queue.
+    q.items.shift();
+    q.v++;
     try { this.onQueuedSent(sid, next); } catch { /* counting never stops a send */ }
     // The window shows what went out (a chat off screen reads it from its transcript when you come back). `uuid` is
     // the message's id in the conversation, so its bubble can be edited.
@@ -304,7 +310,7 @@ export class ChatHost {
     const work = open.flatMap((s) => s.work ?? []);
     const of = (kind) => work.filter((w) => w.kind === kind).length;
     return {
-      chats_open: open.length, chats_working: open.filter((s) => s.state === 'working').length,
+      chats_open: open.length, chats_working: open.filter((s) => chatState(s) === 'working').length,
       chats_waiting: open.filter((s) => s.state === 'needs-you').length,
       agents: of('agent'), workflows: of('workflow'), commands: of('command'),
     };
@@ -335,6 +341,7 @@ export class ChatHost {
 
   /** Today's timeline for a chat: when it worked and when it waited on you. Closes the open span, opens a new one. */
   #span(entry, kind) {
+    if (!kind && entry.helpers > 0) kind = 'work';
     const now = Date.now();
     const day = new Date(); day.setHours(0, 0, 0, 0);
     const spans = (entry.spans ?? []).filter((x) => (x.to ?? now) >= day.getTime());
@@ -349,13 +356,13 @@ export class ChatHost {
     const active = this.#visible(ev.sid);
     const before = entry.state;
     const helpersBefore = entry.helpers || 0;
-    let waits = false; // a turn ended with a card still waiting on you: no "done", no sound, no second notification
+    let finish;
     switch (ev.kind) {
       case 'init': if (ev.sessionId) entry.sessionId = ev.sessionId; break;
       case 'meta': if (ev.sessionId) entry.sessionId = ev.sessionId; break;
       case 'busy':
         if (!ev.busy && this.editing.has(ev.sid)) break; // stopped only to be sent the edited message: still working
-        if (ev.busy) entry.failed = null;
+        if (ev.busy) { entry.failed = null; entry.backgroundFinish = null; }
         if (ev.busy && entry.state !== 'working' && entry.state !== 'needs-you') { entry.turnAt = Date.now(); entry.activity = 'Thinking'; entry.task = null; entry.steps = 0; entry.files = []; entry.pr = null; }
         entry.state = ev.busy ? (entry.state === 'needs-you' ? 'needs-you' : 'working') : entry.state === 'working' ? 'idle' : entry.state;
         if (entry.state !== 'needs-you') this.#span(entry, ev.busy ? 'work' : null);
@@ -373,11 +380,12 @@ export class ChatHost {
       case 'tool-result': { const u = prLink(ev.content); if (u) entry.pr = u; break; }
       case 'thinking-delta': if (!entry.task && entry.activity !== 'Thinking' && !ev.parent) { entry.activity = 'Thinking'; this.#homeSoon(); } break;
       case 'text-delta': if (!entry.task && entry.activity !== 'Writing a reply' && !ev.parent) { entry.activity = 'Writing a reply'; this.#homeSoon(); } break;
-      case 'assistant-text': entry.last = ev.text ?? entry.last; break;
+      case 'assistant-text': if (!ev.parent) entry.last = ev.text ?? entry.last; break;
       // A message was edited: the reply the sidebar quotes went with it. The edited message's reply takes its place.
-      case 'edit': entry.last = null; break;
+      case 'edit': entry.last = null; entry.backgroundFinish = null; break;
       case 'title': if (ev.title && entry.title !== titleCase(ev.title)) { entry.title = titleCase(ev.title); this.#publish(); } break;
       case 'permission':
+        entry.pendingFinish = null;
         entry.state = 'needs-you';
         this.#span(entry, 'wait');
         entry.ask = askOf(ev);
@@ -385,29 +393,36 @@ export class ChatHost {
       case 'permission-resolved': {
         if (entry.ask?.id === ev.id) entry.ask = null;
         const s = this.manager.get?.(ev.sid);
-        // Answered mid-turn (every approval, and most questions): the chat carries on working.
-        if (!s || s.busy !== false) { entry.state = 'working'; this.#span(entry, 'work'); break; }
-        // Answered with no turn running (a plan that was kept, a question skipped after its turn): nothing is
-        // working. Another such card may still be waiting; otherwise the chat is simply idle.
-        const left = [...(s.pending?.values?.() ?? [])].map((p) => p?.ev).filter((e) => e && e.id !== ev.id).at(-1);
-        if (left) { entry.ask ??= askOf(left); entry.state = 'needs-you'; }
-        else { entry.state = 'idle'; this.#span(entry, null); }
+        const left = [...(s?.pending?.values?.() ?? [])].map((p) => p?.ev).filter((e) => e && e.id !== ev.id).at(-1);
+        if (left) {
+          if (entry.ask?.id !== left.id) entry.ask = askOf(left);
+          entry.state = 'needs-you';
+          this.#span(entry, 'wait');
+        } else {
+          entry.ask = null;
+          entry.state = s?.busy === false ? 'idle' : 'working';
+          this.#span(entry, chatState(entry) === 'working' ? 'work' : null);
+        }
         break;
       }
       case 'turn-end':
+        entry.backgroundFinish = null;
+        entry.pendingFinish = null;
         // The turn left something for you to answer (a plan to look over, a question asked in passing and not
         // yet answered): the chat is waiting on you, not done. That card's own "needs you" is the one thing said.
         if (ev.plan === true || (entry.ask?.passive && !ev.interrupted && !ev.isError)) {
-          waits = true;
           if (!ev.plan) entry.state = 'needs-you'; // the question is already up; a plan's card arrives next and says so itself
           entry.activity = null;
           if (ev.text) entry.last = ev.text;
         }
         // The reply an edit cut off is not the chat stopping: the edited message's reply follows at once.
         else if (!(ev.interrupted && this.editing.has(ev.sid))) {
-          entry.state = ev.interrupted ? 'idle' : 'done'; if (!active && !ev.interrupted) entry.unread = true;
+          entry.state = ev.interrupted ? 'idle' : 'done';
           if (ev.isError) entry.failed = previewOf(ev.text) ?? 'It hit a problem and stopped.';
-          entry.doneAt = Date.now(); entry.stopped = !!ev.interrupted; entry.ask = null; entry.activity = null; this.#span(entry, null);
+          entry.stopped = !!ev.interrupted; entry.ask = null; entry.activity = null; this.#span(entry, null);
+          const result = { interrupted: !!ev.interrupted, failed: !!ev.isError, synthetic: !!ev.synthetic };
+          if (entry.helpers > 0) entry.pendingFinish = result;
+          else finish = result;
           if (ev.text) { entry.last = ev.text; entry.pr = prLink(ev.text) ?? entry.pr ?? null; }
         }
         // Cost and working time for every chat, on screen or not (Stats reads them; the renderer only sees the chat on screen).
@@ -415,18 +430,52 @@ export class ChatHost {
         if (Number.isFinite(ev.durationMs)) entry.workMs = (entry.workMs ?? 0) + ev.durationMs;
         break;
       case 'error':
-        if (ev.fatal !== false) entry.state = 'idle';
+        if (ev.fatal !== false) { entry.state = 'idle'; entry.pendingFinish = null; }
         // A chat another app has open did not go wrong: its row says where it is open instead (src/codex-held.mjs).
         if ((ev.recoverable === false || ev.fatal) && ev.code !== 'held-elsewhere') entry.failed = previewOf(ev.message) ?? 'It hit a problem and stopped.';
         break;
       case 'tasks': {
-        const live = (ev.tasks ?? []).filter((t) => t.status === 'running' || t.status === 'pending');
+        const tasks = ev.tasks ?? [];
+        const live = tasks.filter((t) => t.status === 'running' || t.status === 'pending');
+        if (entry.pendingFinish) {
+          // Snapshots include older tasks. Only a task we were waiting for can change this finish.
+          const previous = new Set((entry.work ?? []).map(w => w.id));
+          const outcomes = entry.pendingFinish.taskOutcomes ??= new Map();
+          for (const t of tasks) {
+            if (!previous.has(t.taskId) && !outcomes.has(t.taskId)) continue;
+            if (t.status === 'failed' || t.status === 'stopped') outcomes.set(t.taskId, t.status);
+            else outcomes.delete(t.taskId); // a retry supersedes its earlier outcome
+          }
+        }
         entry.helpers = live.length;
         entry.work = live.map((t) => ({ kind: t.taskType === 'local_workflow' || t.workflow ? 'workflow' : t.taskType === 'local_bash' ? 'command' : 'agent', name: clip(t.workflow || t.description || '', 60), id: t.taskId }));
+        // Claude sends the task list just before it announces that the main reply has resumed.
+        if (!live.length && entry.pendingFinish && this.manager.get?.(ev.sid)?.reportedBusy?.()) entry.state = 'working';
+        if (entry.state !== 'needs-you' && !!helpersBefore !== !!live.length) this.#span(entry, chatState(entry) === 'working' ? 'work' : null);
         this.#homeSoon();
         break;
       }
       default: break;
+    }
+    if (entry.pendingFinish && !entry.helpers && chatState(entry) !== 'working' && (ev.kind === 'tasks' || (ev.kind === 'busy' && !ev.busy))) {
+      finish = entry.pendingFinish;
+      entry.pendingFinish = null;
+    }
+    if (finish) {
+      const outcomes = new Set(finish.taskOutcomes?.values());
+      if (outcomes.has('failed') && !finish.failed) {
+        finish.failed = true;
+        entry.failed = 'A background task failed.';
+      }
+      if (outcomes.has('stopped') && !finish.failed) finish.interrupted = true;
+      entry.stopped = finish.interrupted;
+      entry.state = finish.interrupted ? 'idle' : 'done';
+      entry.doneAt = Date.now();
+      if (ev.kind !== 'turn-end') {
+        entry.backgroundFinish = { at: entry.doneAt, status: finish.interrupted ? 'Stopped' : finish.failed ? 'Failed' : 'Done' };
+        ev = { ...ev, backgroundFinish: entry.backgroundFinish };
+      }
+      if (!active && !finish.interrupted) entry.unread = true;
     }
     if (!entry.cwd) entry.cwd = this.manager.get?.(ev.sid)?.cwd ?? null;
     if (!entry.engine) entry.engine = ev.engine === 'codex' ? 'codex' : engineOf(this.manager.get?.(ev.sid));
@@ -437,17 +486,17 @@ export class ChatHost {
     this.onEvent(ev, entry);
     if (ev.kind === 'busy' && !ev.busy) this.#flushSoon(ev.sid);
 
-    if (entry.state !== before || ev.kind === 'turn-end' || ev.kind === 'init') {
+    if (entry.state !== before || ev.kind === 'turn-end' || ev.kind === 'init' || finish) {
       this.#publish();
-      if (!waits) this.#maybeNotify(ev, entry);
+      this.#maybeNotify(ev, entry, finish);
       // The window plays the completion sound (its choice lives there). Not for a chat you are looking at: the reply
       // is in front of you. A chat in the background, or any chat while Canopy isn't the app in front, does play it.
-      if (ev.kind === 'turn-end' && !waits && !ev.interrupted && !ev.isError && !ev.synthetic && !(active && this.isFocused())) this.send('chats:done', { sid: ev.sid });
+      if (finish && !finish.interrupted && !finish.failed && !finish.synthetic && !(active && this.isFocused())) this.send('chats:done', { sid: ev.sid });
     } else if ((entry.helpers || 0) !== helpersBefore) this.#publish(); // the menu bar counts running helpers
-    else if (ev.kind === 'permission') this.#publish(); // a second card while one already waits: the line says the newest
+    else if (ev.kind === 'permission' || ev.kind === 'permission-resolved') this.#publish(); // the waiting card can change while the chat stays blocked
   }
 
-  #maybeNotify(ev, entry) {
+  #maybeNotify(ev, entry, finish) {
     // A chat that needs you (an OK for a command, a question, a plan) is stuck until you answer: it notifies whenever
     // Canopy isn't the app in front, even with its window open behind another app. A chat that is done notifies only
     // while Canopy is out of sight (hidden or minimized); with its window open the completion sound says it.
@@ -456,18 +505,26 @@ export class ChatHost {
       try { this.onUsed('notification_clicked'); } catch { /* counting a click never keeps it from opening the chat */ }
       this.send('chats:focus', { sessionId: entry.sessionId, cwd: entry.cwd });
     };
-    if (ev.kind === 'turn-end' && !ev.interrupted) {
-      if (!this.isOnScreen()) this.notify({ title: `${clip(name, 60)} is done`, body: clip(entry.last, 140) || 'Finished.', onClick: open });
+    if (finish && !finish.interrupted && !finish.synthetic && !this.isOnScreen()) {
+      const title = `${clip(name, 60)} ${finish.failed ? 'couldn’t finish' : 'is done'}`;
+      const body = finish.failed ? entry.failed : clip(entry.last, 140) || 'Finished.';
+      this.notify({ title, body, onClick: open });
+    } else if (ev.kind === 'permission' && !this.isFocused()) {
+      let body;
+      if (isQuestion(entry.ask)) {
+        const engine = entry.engine === 'codex' ? 'Codex' : 'Claude';
+        body = entry.ask.question || `${engine} has a question for you.`;
+      } else if (ev.type === 'plan') body = 'Canopy has a plan for you to look over.';
+      else body = ev.title || `Canopy wants to use ${ev.toolName ?? 'a tool'}.`;
+      this.notify({ title: `${clip(name, 60)} needs you`, body: clip(body, 140), onClick: open });
     }
-    // A plan says so in Home's words, for both makers (never "wants to use ExitPlanMode").
-    else if (ev.kind === 'permission' && !this.isFocused()) this.notify({ title: `${clip(name, 60)} needs you`, body: clip(ev.type === 'plan' ? 'Canopy has a plan for you to look over.' : ev.title || `Canopy wants to use ${ev.toolName ?? 'a tool'}.`, 140), onClick: open });
   }
 
   /** Everything Home shows about each chat (one row per chat that has started). */
   home() {
     return [...this.status.values()].filter((s) => s.sessionId).map((s) => ({
-      sid: s.sid, sessionId: s.sessionId, cwd: s.cwd, title: s.title, state: s.state, unread: s.unread, active: s.sid === this.manager.activeSid,
-      activity: s.activity ?? null, turnAt: s.turnAt ?? null, doneAt: s.doneAt ?? null, stopped: !!s.stopped,
+      sid: s.sid, sessionId: s.sessionId, cwd: s.cwd, title: s.title, state: chatState(s), replying: s.state === 'working', unread: s.unread, active: s.sid === this.manager.activeSid,
+      activity: s.activity ?? null, turnAt: s.turnAt ?? null, doneAt: s.doneAt ?? null, stopped: !!s.stopped, failed: s.failed ?? null,
       last: s.last ? clip(String(s.last).split('\n').find((l) => l.trim()) ?? '', 160) : null,
       ask: s.ask ?? null, work: s.work ?? [], helpers: s.helpers || 0,
       steps: s.steps || 0, files: s.files ?? [], pr: s.pr ?? null, spans: s.spans ?? [], engine: s.engine ?? 'claude',
@@ -478,7 +535,11 @@ export class ChatHost {
 
   /** Answer a chat's waiting question, or stop it, from Home (any chat, not just the one on screen). */
   respond(sid, id, answer) { return this.manager.get?.(sid)?.respond(id, answer) ?? { ok: false, code: 'gone' }; }
-  async stop(sid) { await this.manager.get?.(sid)?.interrupt(); return { ok: true }; }
+  async stop(sid) {
+    const s = this.manager.get?.(sid);
+    if (!s) return { ok: false, message: 'This chat is no longer open.' };
+    return s.interrupt();
+  }
   /**
    * Something the user did in the app that a chat's model did not see (src/core/notes.mjs: `{ kind: 'undo', files }`,
    * `{ kind: 'text', text: 'The user …' }`). The chat tells its model with the next message it sends, whichever
@@ -486,7 +547,24 @@ export class ChatHost {
    */
   note(sid, note) { return this.manager.get?.(sid)?.note?.(note) ?? { ok: false, code: 'gone', message: 'This chat isn’t open anymore.' }; }
   /** Stop a chat's background work (workflows, agents, commands) by task id. */
-  async stopTasks(sid, ids) { const s = this.manager.get?.(sid); if (!s) return { ok: false }; for (const id of ids ?? []) await s.stopTask(id).catch(() => {}); return { ok: true }; }
+  async stopTasks(sid, ids) {
+    const s = this.manager.get?.(sid);
+    if (!s) return { ok: false, message: 'This chat is no longer open.' };
+    const tasks = new Set(Array.isArray(ids) ? ids : []);
+    if (!tasks.size) return { ok: false, message: 'No tasks were selected.' };
+    const failures = [];
+    for (const id of tasks) {
+      try {
+        const result = await s.stopTask(id);
+        if (!result?.ok) failures.push(result?.message || 'The engine declined the stop request.');
+      } catch (err) {
+        failures.push(err?.message || 'The engine could not be reached.');
+      }
+    }
+    if (!failures.length) return { ok: true };
+    const count = tasks.size > 1 ? `Stop failed for ${failures.length} of ${tasks.size} tasks. ` : '';
+    return { ok: false, message: count + failures[0] };
+  }
 
   /** The sidebar's list, for a window that just (re)loaded: it only hears changes otherwise. */
   statusList() { return this.#list(); }
@@ -495,8 +573,9 @@ export class ChatHost {
     // or the first line of its last reply. (Working says "Working…" on the window side.) `asking`: what it waits on
     // you for is a question, so the row's mark is a "?" instead of a dot.
     return [...this.status.values()].filter((s) => s.sessionId).map((s) => ({
-      sid: s.sid, sessionId: s.sessionId, cwd: s.cwd, state: s.state, unread: s.unread, helpers: s.helpers || 0, active: s.sid === this.manager.activeSid,
+      sid: s.sid, sessionId: s.sessionId, cwd: s.cwd, state: chatState(s), unread: s.unread, helpers: s.helpers || 0, active: s.sid === this.manager.activeSid,
       failed: !!s.failed, line: s.state === 'needs-you' ? askLine(s.ask) : s.failed ?? previewOf(s.last), engine: s.engine ?? 'claude',
+      ...(s.backgroundFinish && { backgroundFinish: s.backgroundFinish }),
       asking: s.state === 'needs-you' && isQuestion(s.ask),
     }));
   }
@@ -508,6 +587,6 @@ export class ChatHost {
     this.send('chats:status', list);
     // The Dock badge: chats that need you, went wrong, or replied while you weren't looking.
     this.badge(list.filter((s) => s.state === 'needs-you' || s.failed || s.unread).length);
-    this.onStatus([...this.status.values()].map((s) => ({ ...s, active: s.sid === this.manager.activeSid })));
+    this.onStatus([...this.status.values()].map((s) => ({ ...s, state: chatState(s), active: s.sid === this.manager.activeSid })));
   }
 }

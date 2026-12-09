@@ -390,6 +390,37 @@ function agentTurn(child, turn) {
 }
 const fromChild = (child, method, params) => child.note(method, { threadId: CHILD, ...params });
 
+test('a settings restart waits for the last Codex agent after its parent replies', async () => {
+  const { s, fake, w } = make({ extended: ['tasks'] }, { script: agentTurn });
+  s.send('use an agent');
+  await w.waitFor('tasks', { ms: 3000 });
+  const proc = fake.last;
+  proc.playText('Agent is still working');
+  await idle(w);
+  assert.deepEqual([s.busy, s.working, s.backgroundCount], [false, true, 1]);
+  assert.equal(await s.recycle('settings'), false);
+  fromChild(proc, 'turn/completed', { turn: { id: 'last', items: [], status: 'completed' } });
+  const stopped = await w.waitFor('stopped', { ms: 3000 });
+  assert.equal(stopped.reason, 'restart');
+  assert.equal(s.backgroundCount, 0);
+});
+
+test('a restart deferred by an agent also waits for a question left open after its turn', async () => {
+  const { s, fake, w } = make({ extended: ['tasks'] }, { script: agentTurn });
+  s.send('use an agent');
+  await w.waitFor('tasks', { ms: 3000 });
+  const proc = fake.last;
+  proc.playText('The agent is still working');
+  await idle(w);
+  assert.equal(await s.recycle('settings'), false);
+  const id = s.raise('question', 'AskUserQuestion', {}, null);
+  fromChild(proc, 'turn/completed', { turn: { id: 'last', items: [], status: 'completed' } });
+  await w.waitFor((ev) => ev.kind === 'tasks' && ev.tasks[0]?.status === 'completed', { ms: 3000 });
+  assert.equal(w.of('stopped').length, 0);
+  s.respond(id, { action: 'skip' });
+  assert.equal((await w.waitFor('stopped', { ms: 1000 })).reason, 'restart');
+});
+
 test('an agent\'s steps are nested under its Agent row, it is listed while it runs, and its turn is not the chat\'s', async () => {
   const { s, fake, w } = make({ extended: ['tasks'] }, { script: agentTurn });
   s.send('use an agent');

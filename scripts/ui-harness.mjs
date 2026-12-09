@@ -54,7 +54,7 @@
 //                            mixed: that plan beside an OpenAI API key billed per use
 //   &queue=3                 the chat on screen is working, with that many messages waiting behind its turn (drag
 //                            one by its arrow to change the order)
-//   &theme=dark|light        (default: the browser's)
+//   &theme=paper|paper-dark|light|dark|system   (default: Paper)
 //   &playground=widgets-next       open a Playground mock
 //   &packaged=1              the window as a packaged Canopy has it: no Playground (⌘⇧P, the palette), and ?mock= is ignored
 //   &multiCheck=1&turns=60   mode-switch diagnostics with a longer conversation
@@ -113,6 +113,7 @@ function recordedOpenai() {
 // Runs in the page, before the window's own code. Everything it needs comes in as `data`.
 function bridge(data) {
   const q = new URLSearchParams(location.search);
+  const paperWorkspace = ['themes', 'paper-dark'].includes(q.get('mock'));
   const put = (key, param) => { const v = q.get(param); if (v) { try { JSON.parse(v); localStorage.setItem(key, v); } catch { /* not JSON: leave it */ } } else localStorage.removeItem(key); };
   put('canopy.choices', 'choices');
   put('canopy.models', 'models');
@@ -306,7 +307,7 @@ function bridge(data) {
       lastFolder: cwd, userName: 'Sam', chatsDir: '/tmp/harness-chats', home: '/tmp',
       appVersion: '0.0.1', claudeDir: '/Users/sam/.claude', codexDir: '/Users/sam/.codex', codexPath: codexState === 'missing' ? null : '/opt/homebrew/bin/codex', codexVersion: groups.codex.version }),
     recheck: async () => known.init(),
-    attach: async () => q.has('playground') || queued.length ? { sid, cwd, engine, sessionId, busy: queued.length > 0, settings: {}, history: [], pending: [], queue: queued, queueV: 1 } : null,
+    attach: async () => q.has('playground') || paperWorkspace || queued.length ? { sid, cwd, engine, sessionId, busy: queued.length > 0, settings: {}, history: paperWorkspace ? history : [], pending: [], queue: queued, queueV: 1 } : null,
     listSessions: async () => (sessionId ? [{ id: sessionId, title: 'Rename the helper', updated: Date.now(), branch: 'main', cwd, named: true, ...(engine === 'codex' && { engine: 'codex' }) }, ...(q.get('held') ? [other] : []), ...moreChats] : []),
     listProjects: async () => [cwd],
     listFiles: async () => [],

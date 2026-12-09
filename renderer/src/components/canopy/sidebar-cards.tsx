@@ -23,7 +23,7 @@ export type SidebarCardSpec = {
   icon: React.ReactNode;
   title: string;
   body: string;
-  action: { label: string; run: () => void };
+  action: { label: string; run: (button: HTMLElement) => void };
   /** A quiet link beside the title (Update ready: "What's new", the release notes). */
   link?: { label: string; run: () => void };
   /** ×: put the card away. Left out: the card stays until what it is about is done (Update ready). */
@@ -48,7 +48,7 @@ export function SidebarCard({ card, quiet = false }: { card: SidebarCardSpec; qu
       <div inert={quiet} className={cn('flex min-w-0 flex-1 items-center gap-2 transition-opacity duration-200', quiet && 'opacity-0')}>
         <span aria-hidden className="flex size-4 shrink-0 items-center justify-center text-muted-foreground [&_svg]:size-3.5">{card.icon}</span>
         <span className="min-w-0 flex-1 truncate text-small text-foreground">{card.title}</span>
-        <button type="button" onClick={card.action.run}
+        <button type="button" onClick={(e) => card.action.run(e.currentTarget)}
           className="h-7 shrink-0 rounded-md px-2 text-small text-muted-foreground transition-colors hover:bg-accent hover:text-foreground">
           {card.action.label}
         </button>
@@ -72,7 +72,7 @@ export function SidebarCard({ card, quiet = false }: { card: SidebarCardSpec; qu
           )}
         </div>
         <p className="mt-2.5 mb-3 line-clamp-2 shrink-0 text-small leading-[18px] text-muted-foreground">{card.body}</p>
-        <button type="button" onClick={card.action.run}
+        <button type="button" onClick={(e) => card.action.run(e.currentTarget)}
           className="mt-auto h-8 w-full truncate rounded-lg px-2 text-small font-medium text-foreground ring-1 ring-hairline transition-colors hover:bg-accent">
           {card.action.label}
         </button>

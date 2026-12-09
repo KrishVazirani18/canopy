@@ -102,6 +102,13 @@ function savedModel(store: Store, history: readonly unknown[]): string {
  */
 export function applyChoices(store: Store, engine: Engine | undefined, history?: readonly unknown[] | null, permissionMode?: string) {
   store.setEngine(engine);
+  // A fork opens with the settings its host session was created with.
+  const fork = (history ?? []).find(e => (e as { kind?: string })?.kind === 'fork-origin') as { settings?: { permissionMode?: string; model?: string; fast?: boolean; effort?: string; codeMode?: boolean } } | undefined;
+  if (fork?.settings) {
+    const { model, permissionMode: mode, fast, effort, codeMode } = fork.settings;
+    store.setMeta({ pick: model ?? null, mode: mode ?? store.meta.mode, fastPref: fast ?? null, effort: effort ?? null, codePref: codeMode ?? null });
+    return;
+  }
   if (engine === 'codex') {
     const c = choices.codex ?? {};
     const row = openaiRow(c.model);

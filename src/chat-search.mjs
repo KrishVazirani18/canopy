@@ -64,15 +64,24 @@ function snippet(text, at, len) {
  * @param {string[]} dirs folders whose chats to search
  * @returns {Promise<{ sessionId: string, cwd: string, role: string, at: number, uuid: string | null, snippet: string, match: { from: number, length: number } }[]>}
  */
-export async function searchChats(query, dirs, { limit = 30, skip, configDir = configHome() } = {}) {
+export async function searchChats(query, dirs, { limit = 30, skip, imported = [], configDir = configHome() } = {}) {
   const q = String(query ?? '').trim();
   if (q.length < 2) return [];
   const needle = q.toLowerCase();
   const hits = [];
-  for (const dir of new Set(dirs.filter(Boolean))) {
+  const folders = new Set(dirs.filter(Boolean));
+  const extra = new Map();
+  for (const row of imported) {
+    if (row.engine === 'codex' || folders.has(row.cwd)) continue;
+    if (!extra.has(row.cwd)) extra.set(row.cwd, []);
+    extra.get(row.cwd).push(row.id + '.jsonl');
+  }
+  for (const dir of [...folders, ...extra.keys()]) {
     const folder = projectFolder(dir, configDir);
-    let files = [];
-    try { files = (await readdir(folder)).filter((f) => f.endsWith('.jsonl')); } catch { continue; }
+    let files = extra.get(dir);
+    if (!files) {
+      try { files = (await readdir(folder)).filter((f) => f.endsWith('.jsonl')); } catch { continue; }
+    }
     for (const f of files) {
       const sessionId = f.slice(0, -6);
       if (skip?.has(sessionId)) continue; // a conversation an edit replaced (see main.mjs `superseded`)

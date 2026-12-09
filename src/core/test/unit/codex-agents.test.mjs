@@ -138,6 +138,26 @@ test('a running agent that says nothing is found, and only until it speaks', () 
   assert.deepEqual(agents.quiet(2000), [], 'it has been heard from');
 });
 
+test('a follow-up has its own timer, result and subscription even if the previous turn is replayed', () => {
+  const { agents, tick } = clocked();
+  agents.noteItem(call('spawnAgent', { prompt: 'Inspect it', receiverThreadIds: [CHILD] }));
+  agents.noteLine(CHILD, 'turn/started', { turn: { id: 'first' } });
+  agents.noteLine(CHILD, 'item/started', { turnId: 'first', item: { type: 'fileChange' } });
+  agents.noteLine(CHILD, 'turn/completed', { turn: { id: 'first', status: 'failed', error: { message: 'First attempt failed' } } });
+  tick(60000);
+  agents.noteItem(call('followupTask', { prompt: 'Try again', receiverThreadIds: [CHILD] }));
+  const task = agents.tasks()[0];
+  assert.deepEqual([task.startedAt, task.summary, task.lastTool], [61000, undefined, undefined]);
+  assert.equal(agents.noteLine(CHILD, 'turn/completed', { turn: { id: 'first', status: 'failed' } }), false);
+  assert.equal(agents.running(), 1);
+  tick(2000);
+  assert.deepEqual(agents.quiet(2000), [CHILD]);
+  agents.noteLine(CHILD, 'turn/started', { turn: { id: 'second' } });
+  assert.deepEqual(agents.turnOf(CHILD), { threadId: CHILD, turnId: 'second' });
+  agents.noteLine(CHILD, 'turn/completed', { turn: { id: 'second', status: 'completed' } });
+  assert.equal(agents.running(), 0);
+});
+
 test('when the process goes, the agents that were running are stopped; reset forgets them', () => {
   const { agents } = clocked();
   agents.noteItem(call('spawnAgent', { prompt: 'A', receiverThreadIds: [CHILD] }));

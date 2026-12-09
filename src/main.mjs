@@ -18,6 +18,8 @@
 //   Dev                                      UI rebuilds and the engine-file poller: only when running from source
 //   Start and quit
 import { app, BrowserWindow, Menu, Notification, Tray, clipboard, desktopCapturer, dialog, ipcMain, nativeImage, nativeTheme, net, powerMonitor, safeStorage, screen, shell, systemPreferences } from 'electron';
+import { randomUUID } from 'node:crypto';
+import { forkClaudeChat, forkCodexChat } from './chat-forks.mjs';
 import { createRequire } from 'node:module';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { appendFile, mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
@@ -47,12 +49,13 @@ import { registerCodexSignIn } from './accounts-codex-ipc.mjs';
 import { accountsRoot, registerAccountFolders } from './account-folders.mjs';
 import { ChatHost, engineOf } from './chats.mjs';
 import { CodexSession } from './core/codex-session.mjs';
-import { CodexService, findCodex, codexVersion } from './core/codex-host.mjs';
+import { CodexService, CodexProcess, codexEnv, findCodex, codexVersion } from './core/codex-host.mjs';
 import { CodexChats, engineFor } from './codex-chats.mjs';
 import { CodexHeld, heldText } from './codex-held.mjs';
 import { chatSources } from './core/read-chat.mjs';
 import { ToolRelay } from './core/tool-relay.mjs';
 import { MemoryStore } from './core/memory-store.mjs';
+import { ChatImport, claudeImportRows, codexImportRows, withImportedRows } from './chat-import.mjs';
 import { CodexListed } from './codex-listed.mjs';
 import { CODEX_MIN_VERSION, CODEX_TOO_OLD, CODEX_UPDATES_OFF, codexTooOld, codexUpdatesOff, restartIdleCodex, updateCodex } from './core/codex-upkeep.mjs';
 import { redact, makeRedactor } from './core/redact.mjs';
@@ -62,8 +65,9 @@ import { chatTotals } from './chat-totals.mjs';
 import { chatCost } from './chat-cost.mjs';
 import { rememberTools, startedWith, startsWithMemory } from './chat-tools.mjs';
 import { dayActivity } from './day-activity.mjs';
+import { codexActivity } from './codex-activity.mjs';
 import { searchChats } from './chat-search.mjs';
-import { agentSteps, workflowAgents } from './workflows.mjs';
+import { agentSteps, rememberWorkflowRun, workflowAgents } from './workflows.mjs';
 import { MenuBar } from './tray.mjs';
 import { LAUNCH, pictureType, resolveClicked, safeExternal, wouldRun } from './open-rules.mjs';
 import { createLookCapture } from './look-capture.mjs';
@@ -212,9 +216,9 @@ function loadState() {
   }
   return stateCache;
 }
-function saveState(patch) {
+function saveState(patch, { reportFailure = false } = {}) {
   Object.assign(loadState(), patch);
-  stateWrites = stateWrites.then(async () => {
+  const write = stateWrites.then(async () => {
     const json = JSON.stringify(stateCache, null, 2);
     if (json === stateOnDisk) return;
     const file = statePath();
@@ -222,8 +226,9 @@ function saveState(patch) {
     await writeFile(`${file}.tmp`, json);
     await rename(`${file}.tmp`, file);
     stateOnDisk = json;
-  }).catch((err) => log(`state save failed: ${err?.message ?? err}`));
-  return stateWrites;
+  });
+  stateWrites = write.catch((err) => log(`state save failed: ${err?.message ?? err}`));
+  return reportFailure ? write : stateWrites;
 }
 // Queued writes (state.json, the log) reach the disk before we leave. Never waits more than 1.5 s.
 const flushWrites = () => Promise.race([Promise.all([stateWrites, logWrites]), new Promise((r) => setTimeout(r, 1500))]);
@@ -349,6 +354,9 @@ function chatHost() {
   if (chats) return chats;
   chats = new ChatHost({
     create: (o) => {
+      const fork = forkInfo(o.resume);
+      const draftId = fork?.draftId === o.resume ? o.resume : null;
+      if (draftId) o = { ...o, resume: null };
       // A Codex chat (src/core/codex-session.mjs): the same surface, the user's own `codex` underneath. `hostPrefs.fast`
       // is not applied: it mirrors the user's Claude Code config, and unset Fast in a Codex chat means their Codex config.
       if (o.engine === 'codex') {
@@ -359,9 +367,9 @@ function chatHost() {
         // use the account fails instead of running on another login.
         const codex = new CodexSession({
           // A chat from the Codex app with no project is listed under Chats and still runs in its own folder.
-          cwd: codexChats.folderOf(o.resume) ?? o.cwd, resume: o.resume, codexPath: () => envInfo?.codexPath ?? null, env: () => envInfo?.env,
+          cwd: fork?.runCwd ?? codexChats.folderOf(o.resume) ?? o.cwd, resume: o.resume, codexPath: () => envInfo?.codexPath ?? null, env: () => envInfo?.env,
           ...handoffs.sessionOpts(o), // { handoff } for a chat moved here from the other maker, else {}
-          account: chatAccount({
+          account: fork ? fork.account : chatAccount({
             saved: !!o.resume, began: o.resume ? codexChats.accountOf(o.resume) : null, inUse: accounts.pin('codex'), isKey: (id) => !!codexKey(id),
             // A chat begun on a second login stays on it (and says its account is gone once that login is removed).
             beganOn: o.resume && isFolderLogin(accounts.get('codex', codexChats.accountOf(o.resume))) ? 'login' : null,
@@ -375,7 +383,7 @@ function chatHost() {
             if (refused) codexHeld.refresh({ wide: !by });
             return by ? heldText(by.app) : refused ? heldText(null) : null;
           },
-          permissionMode: o.codexMode, allowBypass: !!hostPrefs.allowBypass, appVersion: app.getVersion(),
+          ...fork?.settings, permissionMode: fork?.settings.permissionMode ?? o.codexMode, allowBypass: !!hostPrefs.allowBypass, appVersion: app.getVersion(),
           // Canopy Kit (src/core/plugin.mjs): on unless turned off in Settings > General; read as the chat is made.
           canopyKit: kitOn(),
           // 'tasks': the chat's agents, listed for the agents drawer as a Claude chat's are.
@@ -393,6 +401,8 @@ function chatHost() {
           onRateLimits: (limits) => usage.limit('codex', codex.accountId, limits),
           onAccountUpdated: (info) => codexSignIn.accountUpdated(info),
         });
+        if (draftId) codex.title = fork.title;
+        codex.forkDraftId = draftId;
         return codex;
       }
       // A new chat takes the account in use now and keeps it: its environment is built again at each start, for
@@ -403,7 +413,7 @@ function chatHost() {
       // 'elicitation': a question an MCP server asks mid-turn (a form, a sign-in link) is a card, as in an OpenAI chat.
       const pinned = startedWith(loadState().chatTools, o.resume);
       const s = new Session({
-        ...o, claudePath: envInfo.claudePath, env: () => accounts.envFor('claude', { account: s.accountId }), account: accounts.pin('claude'), appVersion: app.getVersion(),
+        ...o, ...fork?.settings, claudePath: envInfo.claudePath, env: () => accounts.envFor('claude', { account: s.accountId }), account: fork ? fork.account : accounts.pin('claude'), appVersion: app.getVersion(),
         allowBypass: !!hostPrefs.allowBypass, extended: ['tasks', 'task-stop', 'elicitation'],
         // Canopy Kit (src/core/plugin.mjs): on unless turned off in Settings > General; read as the chat is made.
         canopyKit: kitOn(),
@@ -429,7 +439,9 @@ function chatHost() {
         // Settings. A chat that is reopened has it or not as it started, whatever the switch says now.
         memory: (pinned?.memory ?? memoryOn()) ? memory : null, memoryBridge: bridgeOn(),
       });
-      if (hostPrefs.fast) s.settings.fast = true;
+      if (draftId) s.title = fork.title;
+      s.forkDraftId = draftId;
+      if (hostPrefs.fast && typeof fork?.settings.fast !== 'boolean') s.settings.fast = true;
       return s;
     },
     send: (channel, payload) => send(channel, payload),
@@ -448,9 +460,30 @@ function chatHost() {
     onEvent: (ev, entry) => {
       engineEvents.onEvent(ev, entry); // telemetry, first: it sees every event of both engines, and can't throw
       const codex = entry.engine === 'codex';
+      const session = chats.manager.get(ev.sid);
+      const draftId = session?.forkDraftId;
+      if (ev.sessionId && ev.sessionId === session?.sessionId && draftId && forkInfo(draftId)) {
+        const all = { ...loadState().chatForks, [ev.sessionId]: forkInfo(draftId) };
+        if (codex) codexChats.rememberFork(ev.sessionId, all[ev.sessionId]);
+        delete all[draftId];
+        const imports = { ...importedChats() };
+        const draft = imports[draftId];
+        if (draft) {
+          delete imports[draftId];
+          imports[ev.sessionId] = { ...draft, id: ev.sessionId };
+        }
+        saveState({ chatForks: all, ...(draft && { importedChats: imports }) });
+        send('sessions:changed');
+      }
+      const fork = forkInfo(entry.sessionId);
+      if (fork && ev.kind === 'setting' && !ev.error && ['permissionMode', 'model', 'effort', 'fast', 'codeMode', 'ultracode'].includes(ev.key) && fork.settings[ev.key] !== ev.value) {
+        saveState({ chatForks: { ...loadState().chatForks, [entry.sessionId]: { ...fork, settings: { ...fork.settings, [ev.key]: ev.value } } } });
+      }
+      if (ev.kind === 'tool-result' && ev.workflowRunId) rememberWorkflowRun(entry.sessionId, ev.taskId, ev.workflowRunId);
       usage.chatEvent(ev, entry, chats.manager.get(ev.sid)); // which account a chat runs on, and when its numbers moved
       if (ev.kind === 'init' && ev.sessionId && ev.sid === chats.activeSid) saveState({ lastFolder: entry.cwd, lastSession: ev.sessionId });
       // A Codex chat is listed and named from Canopy's own record of it; Claude Code's files know nothing about it.
+      if (ev.kind === 'message-start') updateImportedChat(entry.sessionId, { updated: Date.now() });
       if (codex) codexChats.onEvent(ev, entry, chats.manager.get(ev.sid));
       // A chat OpenAI refused, or a reply after one: Accounts asks Codex who is signed in, or, for a chat on a pasted
       // key, asks OpenAI about that key.
@@ -470,7 +503,11 @@ function chatHost() {
       if (codex && ev.kind === 'turn-end' && entry.sessionId) turnModels.note(entry.sessionId, ev.turnId, ev.model);
       if (ev.kind === 'title') send('sessions:changed'); // Claude Code (re)named the chat: the sidebar and title bar re-read it now
       // A chat's first message was edited: its conversation started over under a new id, and the old one is not shown again.
-      if (ev.kind === 'meta' && ev.supersedes) { supersede(ev.supersedes); send('sessions:changed'); }
+      if (ev.kind === 'meta' && ev.supersedes) {
+        inheritImport(ev.supersedes, ev.sessionId, entry.engine);
+        supersede(ev.supersedes);
+        send('sessions:changed');
+      }
       if (ev.kind === 'turn-end' && relaunchPending) setTimeout(maybeRelaunch, 300); // a restart was asked for: go once every chat is done
       // Claude Code is too old to start a chat: Canopy updates it rather than telling you to.
       if ((ev.kind === 'error' || ev.kind === 'notice') && ev.code === 'version') upkeep?.repair();
@@ -580,7 +617,7 @@ function freeBackground(sessionId, account) {
 // Names a chat from its first real exchange, with Claude Code's own titler (src/chat-titles.mjs).
 const titler = new ChatTitler({
   log,
-  onTitled: (sessionId, title) => { chats?.setTitle(sessionId, title); send('sessions:changed'); },
+  onTitled: (sessionId, title) => { updateImportedChat(sessionId, { title }); chats?.setTitle(sessionId, title); send('sessions:changed'); },
 });
 // The chat's name as Claude Code has it (custom title, else its summary), for notifications and the menu bar.
 function nameChat(sessionId, cwd) {
@@ -610,6 +647,7 @@ const codexKeyService = new CodexService({
 /** An account's id when it is a key pasted into Canopy, else null (null too for Codex's own login, and for none). */
 const codexKey = (id) => (typeof id === 'string' && isPastedKey(accounts.get('codex', id)) ? id : null);
 const codexChats = new CodexChats({
+  imported: (id) => importedChats()[id]?.engine === 'codex' ? importedChats()[id] : null,
   load: () => loadState().codexChats, save: (list) => saveState({ codexChats: list }), service: codexService,
   keyService: codexKeyService, keyInUse: () => !!codexKey(accounts.pin('codex')),
   installed: () => !!envInfo?.codexPath, onChange: () => send('sessions:changed'), onModels: () => send('models:changed'), log,
@@ -651,7 +689,8 @@ const codexTitler = new CodexTitler({
 // Which model ran each turn of a Codex chat (src/codex-turn-models.mjs, state.json `codexTurnModels`).
 const turnModels = new CodexTurnModels({ load: () => loadState().codexTurnModels, save: (all) => saveState({ codexTurnModels: all }) });
 /** The engine of a chat about to open: a saved chat by Canopy's list, a new one by the model row that was picked. */
-const engineToOpen = (resume, opts) => engineFor({ resume, engine: opts?.engine, has: (id) => codexChats.has(id), codexPath: envInfo?.codexPath, signedIn: codexChats.canStart });
+const forkInfo = id => id && Object.hasOwn(loadState().chatForks ?? {}, id) ? loadState().chatForks[id] : null;
+const engineToOpen = (resume, opts) => forkInfo(resume)?.engine ?? engineFor({ resume, engine: opts?.engine, has: (id) => codexChats.has(id), codexPath: envInfo?.codexPath, signedIn: codexChats.canStart });
 
 // ---------- Moving a chat to the other maker ----------
 // Picking the other maker's model in a started chat opens a new chat that carries on from it (src/handoffs.mjs). What
@@ -679,7 +718,10 @@ const handoffs = new Handoffs({
   onChange: () => send('sessions:changed'),
   // The chat that was moved on from, if it is still open, is told so with its next message, should you go back to
   // it: work may have gone on in the new chat since (src/core/notes.mjs).
-  onMoved: (rec) => { chats?.note(chats.manager.find({ sessionId: rec.from.id })?.sid, { kind: 'moved', model: rec.to.model }); },
+  onMoved: (rec, id) => {
+    inheritImport(rec.from.id, id, rec.to.engine);
+    chats?.note(chats.manager.find({ sessionId: rec.from.id })?.sid, { kind: 'moved', model: rec.to.model });
+  },
   redact: (text) => makeRedactor(envInfo?.env)(text), log,
 });
 // A chat can be moved while nothing is running in it and nothing waits on you, except a plan Canopy itself is
@@ -1465,15 +1507,66 @@ const samePrompt = (a, b) => {
   return !!x && !!y && (x.startsWith(y) || y.startsWith(x));
 };
 
+const importedChats = () => loadState().importedChats ?? {};
+function updateImportedChat(id, fields) {
+  const entries = importedChats();
+  if (id && entries[id]) saveState({ importedChats: { ...entries, [id]: { ...entries[id], ...fields } } });
+}
+
+// Editing the first prompt or switching engines gives the same conversation a new session ID.
+function inheritImport(previousId, id, engine) {
+  const entries = importedChats();
+  if (!entries[previousId] || !id || entries[id]) return;
+  const row = { ...entries[previousId], id, updated: Date.now() };
+  if (engine === 'codex') row.engine = 'codex';
+  else delete row.engine;
+  saveState({ importedChats: { ...entries, [id]: row } });
+}
+
+function sidebarFolders() {
+  // Resuming an imported chat opens its original folder without listing its neighbors as a new project.
+  const currentImport = importedChats()[current?.sessionId ?? loadState().lastSession];
+  return [...new Set([...(loadState().projects ?? []), looseChatsDir(), !currentImport && currentCwd].filter(Boolean))];
+}
+
+const folderSessions = (dirs) => Promise.all(dirs.map((dir) => listSessions({ dir, limit: 60 })
+  .then((rows) => rows.map((s) => ({ ...s, cwd: dir }))).catch(() => [])));
+
+const historyImport = new ChatImport({
+  claude: (since) => claudeImportRows(since, listSessions),
+  codex: (since) => envInfo?.codexPath ? codexImportRows(since, codexService) : [],
+  known: async () => {
+    const dirs = sidebarFolders();
+    const claude = (await folderSessions(dirs)).flat().map((s) => s.sessionId);
+    const codex = codexChats.rows(dirs, { chatsDir: looseChatsDir() }).map((s) => s.id);
+    return new Set([...claude, ...codex, ...superseded(), ...handoffs.hidden()]);
+  },
+  load: importedChats,
+  save: async (entries) => {
+    const previous = importedChats();
+    try { await saveState({ importedChats: entries }, { reportFailure: true }); }
+    catch (err) {
+      // Keep any renames or messages on earlier imports that arrived while writing.
+      const restored = { ...importedChats() };
+      for (const id of Object.keys(entries)) if (!previous[id]) delete restored[id];
+      await saveState({ importedChats: restored });
+      throw err;
+    }
+    send('sessions:changed');
+  },
+});
+handle('sessions:import-preview', (day, archived) => historyImport.preview(day, archived));
+handle('sessions:import', (token) => historyImport.commit(token));
+
 // All sessions across every project (or one project when cwd is given).
 handle('sessions:list', async (cwd) => {
-  const dirs = cwd ? [cwd] : [...new Set([...(loadState().projects ?? []), await chatsDir(), currentCwd].filter(Boolean))];
+  const dirs = cwd ? [cwd] : sidebarFolders();
   const gone = superseded();
-  const lists = await Promise.all(dirs.map((d) => listSessions({ dir: d, limit: 60 }).then((l) => l.filter((s) => !gone.has(s.sessionId)).map((s) => ({ ...s, cwd: d }))).catch(() => [])));
+  const lists = await folderSessions(dirs);
   // "updated" = when you last wrote to the chat, so the sidebar only reorders when you send something: never because a
   // chat in the background replied or finished. Before your first message lands, its last message, then the file's
   // mtime (which Claude Code bumps with bookkeeping when a background chat's process starts or stops; last-active.mjs).
-  const claude = await Promise.all(lists.flat().map(async (s) => {
+  const claude = await Promise.all(lists.flat().filter((s) => !gone.has(s.sessionId)).map(async (s) => {
     // false: the title is still just your first message (the window waits for a name). Claude Code's first "summary" of a
     // new chat is that message itself (cut short), so it doesn't count.
     const named = !!(s.customTitle || (s.summary && !samePrompt(s.summary, s.firstPrompt)));
@@ -1490,8 +1583,11 @@ handle('sessions:list', async (cwd) => {
   // no process is asked, so they add nothing to the wait. A Codex chat with no project is listed under Chats.
   const codex = codexChats.rows(dirs, { chatsDir: await chatsDir() }).map((r) => (r.named === false ? r : { ...r, title: titleCase(r.title) }));
   // A chat moved between makers is one row: the session it runs on now (src/handoffs.mjs).
-  const inThread = handoffs.hidden();
-  return [...claude, ...codex].filter((r) => !inThread.has(r.id));
+  const drafts = Object.entries(loadState().chatForks ?? {}).filter(([id, f]) => id === f.draftId && dirs.includes(f.cwd))
+    .map(([id, f]) => ({ id, title: f.title, updated: f.at, named: true, cwd: f.cwd, branch: null, ...(f.engine === 'codex' && { engine: 'codex' }) }));
+  return withImportedRows([...drafts, ...claude, ...codex], importedChats(), {
+    cwd, chatsDir: looseChatsDir(), hidden: new Set([...gone, ...handoffs.hidden()]), codexEntry: id => codexChats.get(id),
+  });
 });
 
 // Projects: the folders the user opened, in their own order (state.json `projects`).
@@ -1511,15 +1607,79 @@ handle('projects:remove', async (dir) => {
   return projects;
 });
 
+handle('session:fork', async ({ id: parentId, cwd, before, segment } = {}) => {
+  try {
+    if (typeof parentId !== 'string' || (before != null && typeof before !== 'string')) throw new Error('Choose a saved chat to fork.');
+    const id = before && segment ? segment : parentId;
+    if (id !== parentId && !handoffs.thread(parentId)?.ids.has(id)) throw new Error('That message no longer belongs to this chat.');
+    const live = chats?.manager.find({ sessionId: id });
+    const session = live?.session;
+    cwd ??= chats?.status.get(live?.sid)?.cwd ?? session?.cwd;
+    if (!cwd || !path.isAbsolute(cwd)) throw new Error('The chat’s project could not be found.');
+    if (forkInfo(id)?.draftId === id) throw new Error('Send the first message before forking this draft.');
+    const engine = engineToOpen(id);
+    const account = session ? session.accountId ?? null : engine === 'codex' ? codexChats.accountOf(id) : accounts.pin('claude');
+    const parent = engineToOpen(parentId) === 'codex' ? codexChats.titleOf(parentId) : sessionTitle(await getSessionInfo(parentId, { dir: cwd }));
+    const sourceTitle = importedChats()[parentId]?.title || parent || 'Chat';
+    const title = `Fork of ${sourceTitle}`.slice(0, 120);
+    const runCwd = session?.cwd ?? codexChats.folderOf(id) ?? cwd;
+    let result;
+    if (engine === 'claude') result = await forkClaudeChat({ id, cwd, before, session, title });
+    else {
+      if (!envInfo?.codexPath) throw new Error('Codex could not be found.');
+      const launch = accounts.launchFor('codex', { account, base: codexEnv(envInfo.env) });
+      // A dedicated helper owns only the new thread. Closing it releases its writer lock before opening the child.
+      const proc = new CodexProcess({ codexPath: envInfo.codexPath, env: launch.env, config: launch.config, cwd: runCwd, appVersion: app.getVersion() }).start();
+      try { result = await forkCodexChat({ id, cwd: runCwd, before, session, title, loadImage: async file => {
+        if (typeof file !== 'string' || !path.isAbsolute(file)) return null;
+        const info = await stat(file).catch(() => null);
+        if (!info?.isFile() || info.size > MAX_IMAGE_BYTES) return null;
+        const bytes = await readFile(file);
+        const mediaType = pictureType(bytes);
+        return mediaType ? { mediaType, data: bytes.toString('base64') } : null;
+      } }, (method, params) => proc.request(method, params)); }
+      finally { await proc.shutdown(); }
+    }
+    const child = result.id ?? `fork-draft-${randomUUID()}`;
+    const settings = {};
+    for (const key of ['permissionMode','model','effort','fast','codeMode','ultracode']) {
+      const v = session?.settings?.[key];
+      if (v != null) settings[key] = v;
+    }
+    settings.permissionMode = session?.mode ?? settings.permissionMode ?? (await readUserPrefs(envInfo?.env)).defaultMode;
+    settings.model ??= session?.model ?? result.model ?? codexChats.get(id)?.model;
+    const meta = { from: parentId, sourceTitle, title, cwd, runCwd, engine, account, settings, at: Date.now(), ...(!result.id && { draftId: child }) };
+    const savedTools = loadState().chatTools;
+    const chatTools = result.id && rememberTools(savedTools, child, startedWith(savedTools, id));
+    const imported = importedChats()[parentId];
+    await saveState({
+      chatForks: { ...loadState().chatForks, [child]: meta },
+      ...(chatTools && { chatTools }),
+      ...(imported && { importedChats: { ...importedChats(), [child]: { ...imported, engine, id: child, title, named: true, updated: meta.at } } }),
+    });
+    if (engine === 'codex' && result.id) codexChats.rememberFork(child, meta);
+    send('sessions:changed');
+    return { id: child, cwd, draft: result.draft };
+  } catch (e) { return { error: String(e?.message || 'Could not fork this chat.') }; }
+});
+
 handle('session:rename', async (id, title, cwd) => {
+  const fork = forkInfo(id);
+  if (fork?.draftId === id) {
+    updateImportedChat(id, { title });
+    await saveState({ chatForks: { ...loadState().chatForks, [id]: { ...fork, title } } });
+    return { ok: true };
+  }
   if (codexChats.has(id)) {
     const r = await codexChats.rename(id, title, liveChat(id));
     if (!r.ok) log(`codex rename: ${r.message ?? r.code}`); // Canopy's own list has the name either way
+    updateImportedChat(id, { title });
     chats?.setTitle(id, title);
     return { ok: true };
   }
   // The chat's running Claude Code, if any, must hear it: it would write its old name back over a name saved behind its back.
   await renameChat(liveChat(id), id, title, cwd, renameSession);
+  updateImportedChat(id, { title });
   chats?.setTitle(id, title); // notifications, Home and the menu bar use the new name too
   return { ok: true };
 });
@@ -1662,13 +1822,15 @@ handle('codex:held', async () => codexHeld.all());
 // Each pane holds its own chat, addressed by its id (sid), so the main screen's chat (`current`) stays as it was.
 // Events for every chat in a pane reach the window (ChatHost.shown); the panes route them by sid.
 // A chat's waiting messages, for the snapshot the window redraws from.
-const queueSnap = (sid) => { const q = chats?.queueOf(sid) ?? { queue: [], v: 0 }; return { queue: q.queue, queueV: q.v }; };
+const queueSnap = (sid) => { const q = chats?.queueOf(sid) ?? { queue: [], v: 0 }; const s = chats?.manager.get(sid); return { queue: q.queue, queueV: q.v, ...(!s?.sessionId && s?.forkDraftId && { sessionId: s.forkDraftId }) }; };
 const paneChat = (sid) => (typeof sid === 'string' ? chats?.manager.get(sid) ?? null : null);
 // What a chat opens with, as events, for either engine: its saved transcript and the notes a restart left in it, as
 // its whole thread when it was moved between makers (src/handoffs.mjs; `sid`: the open chat, for one that was moved
 // here and has no id yet, so the switch is there before its first message). Never throws: a failure is one notice.
 async function historyOf(sessionId, cwd, sid) {
-  return handoffs.notes({ sessionId, sid }, await ownHistory(sessionId, cwd));
+  const fork = forkInfo(sessionId ?? chats?.manager.get(sid)?.forkDraftId);
+  const history = fork && (!sessionId || fork.draftId === sessionId) ? [] : await handoffs.notes({ sessionId, sid }, await ownHistory(sessionId, cwd));
+  return fork ? [{ kind: 'fork-origin', from: fork.from, title: fork.sourceTitle, cwd: fork.cwd, draftId: fork.draftId, settings: fork.settings }, ...history] : history;
 }
 // One session's own events, with the notes a restart left in it.
 async function ownHistory(sessionId, cwd) {
@@ -1677,7 +1839,11 @@ async function ownHistory(sessionId, cwd) {
     // A Codex chat: its own live process if it has one (it knows about a turn in flight), else the shared helper.
     events = turnModels.stamp(sessionId, await codexChats.history(sessionId, { session: liveChat(sessionId) }));
   } else if (sessionId) {
-    try { events = adaptHistory(await getSessionMessages(sessionId, { dir: cwd })); }
+    try {
+      const rows = await getSessionMessages(sessionId, { dir: cwd });
+      const session = chats?.manager.find({ sessionId })?.session;
+      events = adaptHistory(rows, { inFlight: session?.turnInFlight?.() ?? false });
+    }
     catch (err) { events = [{ kind: 'notice', level: 'warn', text: `Could not load history: ${err?.message ?? err}` }]; }
   }
   return sessionId ? withRestartNotes(sessionId, events) : events;
@@ -1799,16 +1965,17 @@ handle('session:queue', async (text, images) => (chats?.activeSid ? queueMessage
 handle('session:unqueue', async (id) => chats?.queueRemove(chats.activeSid, id) ?? { ok: false, removed: false, queue: [], v: 0 });
 handle('session:requeue', async (id, to) => chats?.queueMove(chats.activeSid, id, to) ?? { ok: false, moved: false, queue: [], v: 0 });
 // ⌘K: search what was said inside every chat (your projects and the loose-chats folder).
-handle('chats:search', async (query) => searchChats(query, [...(loadState().projects ?? []), await chatsDir(), currentCwd], { skip: new Set([...superseded(), ...handoffs.hidden()]) }));
+handle('chats:search', async (query) => searchChats(query, sidebarFolders(), { imported: Object.values(importedChats()), skip: new Set([...superseded(), ...handoffs.hidden()]) }));
 // A reloaded window asks for every chat's status (the sidebar spinners), since it only hears changes after that.
 handle('chats:list', async () => chats?.statusList() ?? []);
 // Home: every chat's live status, and acting on any chat from there (answer its question, stop it).
 handle('home:list', async () => chats?.home() ?? []);
 // Today in quarter hours for Home's strip: working time, cost and chats from the transcripts, plus what's running now.
+const codexHistoryHome = () => codexFolders?.baseHome || envInfo?.env?.CODEX_HOME || path.join(app.getPath('home'), '.codex');
 function today() {
   const since = new Date(); since.setHours(0, 0, 0, 0);
   const extra = (chats?.home() ?? []).flatMap((c) => (c.spans ?? []).filter((x) => x.kind === 'work' && c.sessionId).map((x) => ({ chat: c.sessionId, from: x.from, to: x.to })));
-  return dayActivity({ since: since.getTime(), extra });
+  return dayActivity({ since: since.getTime(), codexHome: codexHistoryHome(), extra });
 }
 handle('home:day', today);
 handle('home:respond', async (sid, id, answer) => { engineEvents.onPermissionAnswer({ sid, id, answer }); return chats?.respond(sid, id, answer) ?? { ok: false }; });
@@ -1832,11 +1999,16 @@ handle('session:earlier', async (sessionId, cwd, cursor) => earlierOf(sessionId 
 // A chat's lifetime cost, working time and lines changed (Claude Code keeps them in the transcript).
 async function sessionTotals(cwd, sessionId) {
   const id = sessionId || current?.sessionId;
-  // A Codex chat: what its live process has reported, and nothing from Claude Code's files (they do not know it).
-  // Codex reports no cost, so that stays zero and Stats leaves it out.
+  // Codex saves its turn durations and token usage in rollouts, including the turns before a compaction.
   if (sessionId ? codexChats.has(sessionId) : engineOf(current) === 'codex') {
-    const live = id ? chats?.totals(id) ?? null : null;
-    return live ? { linesAdded: 0, linesRemoved: 0, cost: live.cost ?? 0, agentCost: 0, workMs: live.workMs ?? 0 } : null;
+    if (!id) return null;
+    const live = chats?.totals(id);
+    const counted = usage.spend.codexChat(id);
+    const saved = await codexActivity(codexHistoryHome(), { thread: id });
+    if (!live && !counted && !saved.runs.length && !saved.costs.length) return null;
+    const savedCost = saved.costs.reduce((total, x) => total + (x.usd ?? 0), 0);
+    const savedWork = saved.runs.reduce((total, x) => total + x.to - x.from, 0);
+    return { linesAdded: 0, linesRemoved: 0, cost: Math.max(counted?.amount ?? 0, savedCost), agentCost: 0, workMs: Math.max(live?.workMs ?? 0, savedWork) };
   }
   // Claude Code's saved totals cover earlier runs; the live tally covers this run, even while the chat was off screen.
   // Cost: Claude Code's numbers miss agents that outlive a turn (workflows), so the transcript tally (chat + every
@@ -1847,7 +2019,7 @@ async function sessionTotals(cwd, sessionId) {
 }
 handle('session:totals', sessionTotals);
 // (A Codex chat has no workflows: Claude Code's files would be searched for an id they do not hold.)
-handle('workflow:agents', async (cwd, sessionId) => ((sessionId ? codexChats.has(sessionId) : engineOf(current) === 'codex') ? null : workflowAgents(cwd || currentCwd, sessionId || current?.sessionId)));
+handle('workflow:agents', async (cwd, sessionId, taskId) => (codexChats.has(sessionId) ? null : workflowAgents(cwd || currentCwd, sessionId, { taskId })));
 handle('agent:steps', async (cwd, sessionId, agentId) => agentSteps(cwd || currentCwd, sessionId || current?.sessionId, agentId));
 handle('session:task-stop', async (taskId) => (current ? current.stopTask(taskId) : { ok: false }));
 
@@ -2017,7 +2189,9 @@ function loadUi() {
   if (!liveWin()) return;
   loadFailed = false;
   if (IS_DEV) { try { uiShown = readFileSync(UI_INDEX, 'utf8'); } catch { uiShown = null; } }
-  win.loadFile(UI_INDEX, { query: { vibrancy: process.platform === 'darwin' ? '1' : '0' } })
+  // newLook: the first run is behind them, so the new look is news (renderer/index.html). CANOPY_NEW_LOOK=1 shows it again.
+  const newLook = IS_DEV && process.env.CANOPY_NEW_LOOK === '1' ? 'force' : loadState().onboarded === true ? '1' : '0';
+  win.loadFile(UI_INDEX, { query: { vibrancy: process.platform === 'darwin' ? '1' : '0', newLook } })
     .catch((err) => { if (err?.errno !== -3) loadFailed = true; }); // -3: replaced by a newer load
 }
 
@@ -2313,7 +2487,7 @@ async function maybeRelaunch(force = false) {
   noteRestartedChats();
   // Save exactly where we are (the chat and the window) so the new instance reopens it.
   saveBounds();
-  saveState({ lastFolder: currentCwd, lastSession: current?.sessionId ?? null, lastEngine: engineOf(current) });
+  saveState({ lastFolder: currentCwd, lastSession: current?.sessionId ?? current?.forkDraftId ?? null, lastEngine: engineOf(current) });
   shutdown(); // also stops the UI watcher: the new instance starts its own
   log('relaunching');
   await Promise.all([flushWrites(), closeTelemetry()]); // app.exit below skips 'will-quit', so telemetry closes here

@@ -7,6 +7,8 @@ import { Reveal } from './reveal';
 import { Kbd } from '@/components/ui/kbd';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { api, type EnvInfo } from '@/lib/api';
+import { useAccounts } from '@/lib/accounts';
+import { planLimitLines } from '@/lib/limits';
 import { useEngine, useStore, type Item, type ToolItem } from '@/lib/store';
 import { ui, useUi, type InspectorTab } from '@/lib/ui';
 import { cn } from '@/lib/utils';
@@ -64,6 +66,7 @@ function Stats() {
   const totals = useChatTotals();
   const facts = chatFacts(totals, items.filter((i) => i.t === 'user').length, { n: files.length, add, del });
   const hasCtx = meta.ctxTokens != null && !!meta.ctxMax;
+  const limits = planLimitLines(meta, useAccounts());
   return (
     <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
       <ContextMeter />
@@ -72,7 +75,14 @@ function Stats() {
           {facts.map((f) => <li key={f.key}>{f.text}</li>)}
         </ul>
       )}
-      {!hasCtx && !facts.length && <p className="text-ui text-faint">Nothing yet. This fills in as Canopy works.</p>}
+      {limits.length > 0 && (
+        <section aria-label="Plan usage" className={cn((hasCtx || facts.length > 0) && 'mt-6')}>
+          <h3 className="text-ui font-medium text-foreground">Plan usage</h3>
+          <p className="mt-1 text-small text-muted-foreground">Only account-wide totals are available.</p>
+          {limits.map((l) => <p key={l.id} className="mt-1 text-small text-muted-foreground tabular-nums">{l.text}</p>)}
+        </section>
+      )}
+      {!hasCtx && !facts.length && !limits.length && <p className="text-ui text-faint">Nothing yet. This fills in as Canopy works.</p>}
     </div>
   );
 }
@@ -189,9 +199,9 @@ const PANEL_ID = 'inspector-panel';
 
 export function Inspector({ cwd, onTerminalDone }: { cwd: string; env?: EnvInfo | null; onTerminalDone: (sessionId: string | null) => void }) {
   const { tab: saved } = useUi();
-  // The terminal is Claude Code's own: an OpenAI chat has none, so the panel shows Changes instead.
+  // The terminal belongs to Claude Code. Switching to a Codex chat from it opens Stats.
   const noTerminal = useEngine() === 'codex';
-  const tab: InspectorTab = (saved === 'terminal' && !noTerminal) || saved === 'stats' || saved === 'usage' ? saved : 'changes';
+  const tab = saved === 'terminal' && noTerminal ? 'stats' : saved;
   // One tab stop for the strip: the arrow keys (and Home / End) move between tabs and select as they go.
   const onTabKey = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;

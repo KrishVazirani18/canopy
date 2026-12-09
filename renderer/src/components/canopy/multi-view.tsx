@@ -259,7 +259,7 @@ function ChatPane({ pane, focused, onSid, onSession, onMoveRefused }: ChatPanePr
   // A new chat gets its id once Claude Code has saved it: remember it, so the pane comes back to the same chat.
   return (
     <StoreContext.Provider value={store}>
-      <PaneContext.Provider value={{ multi: true, focused }}>
+      <PaneContext.Provider value={{ multi: true, focused, paneKey: pane.key }}>
         <PaneBody cwd={pane.cwd} files={files} onSession={(id) => onSession(pane.key, id)} />
       </PaneContext.Provider>
     </StoreContext.Provider>
@@ -282,17 +282,19 @@ function PaneBody({ cwd, files, onSession }: { cwd: string | null; files: string
 }
 
 /** The pane's title bar: the chat's name and project, and where it stands, the way the sidebar shows it: a green dot
- *  when it needs you or went wrong, "Working…" while it works. Maximize and close float over the right end on hover. */
+ *  when it needs you or went wrong, "Working…" while it works. */
 function PaneTitle({ sessionId, title, project, focused }: { sessionId: string | null; title: string; project: string | null; focused: boolean }) {
   const st = useChatStatus(sessionId);
   const needs = st?.state === 'needs-you' || !!st?.failed;
   const working = !needs && (st?.state === 'working' || (st?.helpers ?? 0) > 0);
   return (
     <>
-      <span className={cn('min-w-0 truncate text-ui transition-colors duration-200', focused ? 'text-foreground' : 'text-muted-foreground')}>{title}</span>
-      {needs && <span role="img" aria-label={st?.failed ? 'Went wrong' : 'Needs you'} title={st?.failed ? 'Went wrong' : 'Needs you'} className="size-2 shrink-0 rounded-full bg-brand" />}
-      {project && <span className="shrink-0 text-small text-faint">{project}</span>}
-      {working && <span className="working-line ml-auto shrink-0 text-small font-medium">Working…</span>}
+      <div className="flex min-w-0 flex-1 items-center gap-2">
+        <span title={title} className={cn('min-w-0 truncate text-ui transition-colors duration-200', focused ? 'text-foreground' : 'text-muted-foreground')}>{title}</span>
+        {needs && <span role="img" aria-label={st?.failed ? 'Went wrong' : 'Needs you'} title={st?.failed ? 'Went wrong' : 'Needs you'} className="size-2 shrink-0 rounded-full bg-brand" />}
+        {project && <span title={project} className="min-w-0 max-w-[45%] truncate text-small text-faint">{project}</span>}
+      </div>
+      {working && <span className="working-line shrink-0 text-small font-medium">Working…</span>}
     </>
   );
 }
@@ -389,14 +391,13 @@ export function MultiView({ sessions, chatsDir, active }: MultiViewProps) {
   }, [setPanes, setFocus]);
 
   // The sidebar, ⌘K, notifications and ⌘N land in the focused pane while Multi mode is on. A chat that's already
-  // in a pane just gets focus there.
+  // in a pane just gets focus there. Home dispatches these as it reveals the grid, before the active prop updates.
   useEffect(() => {
-    if (!active) return;
     const onOpen = (e: Event) => {
-      const { dir, id } = (e as CustomEvent<{ dir: string; id: string | null }>).detail;
+      const { dir, id, paneKey, inPlace } = (e as CustomEvent<{ dir: string; id: string | null; paneKey?: string; inPlace?: boolean }>).detail;
       const there = id ? panes.find((p) => p.sessionId === id) : undefined;
       if (there) { setFocus(there.key); if (max && max !== there.key) toggleMax(there.key); return; }
-      const to = target(panes, focus);
+      const to = inPlace ? panes.find(p => p.key === (paneKey ?? focus)) : target(panes, focus);
       if (!to) return;
       if (max && max !== to.key) setMax(to.key);
       fill(to.key, dir, id);
@@ -411,7 +412,7 @@ export function MultiView({ sessions, chatsDir, active }: MultiViewProps) {
     window.addEventListener('canopy:pane-open', onOpen);
     window.addEventListener('canopy:pane-new', onNew);
     return () => { window.removeEventListener('canopy:pane-open', onOpen); window.removeEventListener('canopy:pane-new', onNew); };
-  }, [active, panes, focus, max, chatsDir, fill, setFocus, toggleMax]);
+  }, [panes, focus, max, chatsDir, fill, setFocus, toggleMax]);
 
   // The other maker's model was picked in the pane you are in (controls.tsx): a chat of that maker takes this pane, in
   // the same folder. A chat that had not started is let go of; a started one is moved, and stays one chat on screen:
@@ -509,20 +510,18 @@ export function MultiView({ sessions, chatsDir, active }: MultiViewProps) {
 
             <header draggable={panes.length > 1} onDragStart={(e) => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', p.key); setDragKey(p.key); }}
               onDragEnd={() => { setDragKey(null); setOverKey(null); }} onDoubleClick={() => toggleMax(p.key)}
-              className={cn('relative z-20 flex h-8 shrink-0 items-center gap-2 border-b border-hairline bg-background px-3', panes.length > 1 && 'cursor-grab active:cursor-grabbing', dragKey === p.key && 'opacity-50')}>
-              {p.cwd ? <PaneTitle sessionId={p.sessionId} title={title} project={project} focused={focused} /> : <span className="text-ui text-muted-foreground">Empty pane</span>}
-              <div className="absolute inset-y-0 right-1.5 flex items-center gap-0.5 bg-background pl-2 opacity-0 transition-opacity duration-150 group-hover/pane:opacity-100 focus-within:opacity-100">
-                {panes.length > 1 && (
+              className={cn('relative z-20 flex h-8 shrink-0 items-center gap-2 border-b border-hairline bg-background px-3', panes.length > 1 && 'cursor-grab pr-1.5 active:cursor-grabbing', dragKey === p.key && 'opacity-50')}>
+              {p.cwd ? <PaneTitle sessionId={p.sessionId} title={title} project={project} focused={focused} /> : <span className="min-w-0 flex-1 truncate text-ui text-muted-foreground">Empty pane</span>}
+              {panes.length > 1 && (
+                <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity duration-150 group-hover/pane:opacity-100 focus-within:opacity-100">
                   <button type="button" onClick={() => toggleMax(p.key)} aria-label={max === p.key ? 'Restore' : 'Maximize'} title={max === p.key ? 'Restore (⌘⇧↩)' : 'Maximize (⌘⇧↩)'}
                     className="flex size-6 items-center justify-center rounded-md text-faint hover:bg-accent hover:text-foreground">
                     {max === p.key ? <Minimize2Icon className="size-3.5" /> : <Maximize2Icon className="size-3.5" />}
                   </button>
-                )}
-                {panes.length > 1 && (
                   <button type="button" onClick={() => close(p.key)} aria-label="Close pane" title="Close pane (⌘⇧W) · the chat keeps running"
                     className="flex size-6 items-center justify-center rounded-md text-faint hover:bg-accent hover:text-foreground"><XIcon className="size-3.5" /></button>
-                )}
-              </div>
+                </div>
+              )}
             </header>
 
             <div className="relative flex min-h-0 flex-1 flex-col">

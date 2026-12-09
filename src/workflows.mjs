@@ -43,9 +43,10 @@ async function agentInfo(file) {
 }
 /** The phases a workflow declared up front (its script's meta.phases titles), so progress knows the whole plan before
  *  later agents exist. Claude Code saves each run's script as <name>-<run>.js. [] if there's no script or no phases. */
-const phaseCache = new Map(); // run -> titles
+const phaseCache = new Map(); // script directory and run -> titles
 async function phasesOf(dir, run) {
-  if (phaseCache.has(run)) return phaseCache.get(run);
+  const key = path.join(dir, run);
+  if (phaseCache.has(key)) return phaseCache.get(key);
   let titles = [];
   try {
     const file = (await readdir(dir)).find((f) => f.endsWith(`-${run}.js`));
@@ -56,22 +57,47 @@ async function phasesOf(dir, run) {
       titles = [...list.matchAll(/title\s*:\s*(['"`])((?:\\.|(?!\1).)*)\1/g)].map((m) => m[2]);
     }
   } catch { /* no scripts folder */ }
-  phaseCache.set(run, titles);
+  phaseCache.set(key, titles);
   return titles;
 }
 const asText = (r) => (typeof r === 'string' ? r : r == null ? '' : JSON.stringify(r, null, 2));
 
+// The workflow launch result names both ids. A saved workflow manifest carries the same pair.
+// The separate run_id on task lifecycle events is not the journal directory's name.
+const workflowRuns = new Map();
+const isRun = (id) => typeof id === 'string' && /^wf_[\w-]+$/.test(id);
+export function rememberWorkflowRun(sessionId, taskId, run) {
+  if (!sessionId || typeof taskId !== 'string' || !taskId || !isRun(run)) return;
+  workflowRuns.set(`${sessionId}/${taskId}`, run);
+  if (workflowRuns.size > 500) workflowRuns.delete(workflowRuns.keys().next().value);
+}
+
+async function journalRun(dir, sessionId, taskId) {
+  const known = workflowRuns.get(`${sessionId}/${taskId}`);
+  if (known) return known;
+  const files = await readdir(dir).catch(() => []);
+  for (const file of files) {
+    if (!file.endsWith('.json') || !isRun(file.slice(0, -5))) continue;
+    try {
+      const saved = JSON.parse(await readFile(path.join(dir, file), 'utf8'));
+      if (saved.runId !== file.slice(0, -5) || saved.taskId !== taskId) continue;
+      const run = workflowRuns.get(`${sessionId}/${taskId}`) ?? saved.runId; // a live launch may have arrived during the read
+      rememberWorkflowRun(sessionId, taskId, run);
+      return run;
+    } catch { /* a run whose manifest is still being written */ }
+  }
+  return null;
+}
+
 /** @returns {Promise<{ run: string, phases: string[], agents: { key: string, label: string, phase: string | null, done: boolean, agentId?: string, result?: string }[] } | null>} */
-export async function workflowAgents(cwd, sessionId, { configDir = configHome() } = {}) {
-  if (!cwd || !sessionId || !/^[\w-]+$/.test(String(sessionId))) return null;
-  const root = path.join(projectFolder(cwd, configDir), String(sessionId), 'subagents', 'workflows');
-  let runs;
-  try { runs = (await readdir(root)).filter((d) => d.startsWith('wf_')); } catch { return null; }
-  if (!runs.length) return null;
-  // The workflow on screen is this chat's most recently active one.
-  const stamped = await Promise.all(runs.map(async (r) => ({ r, t: (await stat(path.join(root, r, 'journal.jsonl')).catch(() => null))?.mtimeMs ?? 0 })));
-  const run = stamped.sort((a, b) => b.t - a.t)[0].r;
-  const text = await readFile(path.join(root, run, 'journal.jsonl'), 'utf8').catch(() => '');
+export async function workflowAgents(cwd, sessionId, { configDir = configHome(), taskId } = {}) {
+  if (!cwd || !taskId || !sessionId || !/^[\w-]+$/.test(String(sessionId))) return null;
+  const session = path.join(projectFolder(cwd, configDir), String(sessionId));
+  const root = path.join(session, 'subagents', 'workflows');
+  const run = await journalRun(path.join(session, 'workflows'), sessionId, taskId);
+  if (!run) return null;
+  const text = await readFile(path.join(root, run, 'journal.jsonl'), 'utf8').catch(() => null);
+  if (text === null) return null;
   const byKey = new Map();
   for (const line of text.split('\n')) {
     if (!line) continue;
@@ -85,7 +111,7 @@ export async function workflowAgents(cwd, sessionId, { configDir = configHome() 
   }
   const agents = [...byKey.values()];
   await Promise.all(agents.map(async (a) => { if (a.agentId) Object.assign(a, await agentInfo(path.join(root, run, `agent-${a.agentId}.jsonl`)) ?? {}); }));
-  return { run, agents, phases: await phasesOf(path.join(projectFolder(cwd, configDir), String(sessionId), 'workflows', 'scripts'), run) };
+  return { run, agents, phases: await phasesOf(path.join(session, 'workflows', 'scripts'), run) };
 }
 
 // ---- one background agent, for its card in the agents drawer ----

@@ -26,6 +26,7 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { SOURCES } from './schema.mjs';
+import { codexRollouts } from '../core/codex-rollouts.mjs';
 
 const CACHE_VERSION = 1;
 const MIN = 60_000, DAY = 24 * 60 * MIN;
@@ -99,7 +100,6 @@ const TEMP = /^\/(?:private|tmp|var\/folders)(?:\/|$)/;
 // The same, told from a project folder's name, so a test harness's hundreds of transcripts are never opened.
 const TEMP_SLUG = /^-(?:private-)?(?:tmp|var-folders)-/;
 const IDE = /vscode|vs-code|vs_code|jetbrains|intellij|cursor|windsurf|zed|xcode|neovim|nvim|emacs|(?:^|[^a-z])ide(?:[^a-z]|$)/;
-const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 
 /**
  * Where a Claude Code row was written, from its `entrypoint`: the terminal ('cli'), the desktop app
@@ -560,30 +560,12 @@ async function listClaude(dirs, out) {
 
 /** Codex: <home>/sessions/YYYY/MM/DD/rollout-*.jsonl (or .jsonl.zst once packed), and archived chats, kept flat. */
 async function listCodex(home, toDate, out, stats) {
-  if (!home) return;
-  const rollouts = async (dir) => {
-    const names = (await entries(dir)).filter((f) => f.isFile()).map((f) => f.name);
-    const plain = new Set(names.filter((n) => n.endsWith('.jsonl')));
-    for (const name of names) {
-      const zst = name.endsWith('.jsonl.zst');
-      if (!zst && !name.endsWith('.jsonl')) continue;
-      if (zst && plain.has(name.slice(0, -4))) continue; // caught mid-packing: the plain one is the whole chat
-      if (zst && !hasZstd) { stats.unsupported++; continue; }
-      if (out.length >= MAX_FILES) return;
-      await listed(path.join(dir, name), 'codex', UUID.exec(name)?.[0] ?? name, out, zst);
-    }
-  };
-  const numbered = async (dir, len) => (await entries(dir)).filter((e) => e.isDirectory() && e.name.length === len && /^\d+$/.test(e.name)).map((e) => e.name);
-  const root = path.join(home, 'sessions');
-  const last = addDays(toDate, 1); // a chat can't hold messages from before it began (a day's slack for the zone)
-  for (const y of await numbered(root, 4)) {
-    for (const m of await numbered(path.join(root, y), 2)) {
-      for (const d of await numbered(path.join(root, y, m), 2)) {
-        if (`${y}-${m}-${d}` <= last) await rollouts(path.join(root, y, m, d));
-      }
-    }
+  // A chat can't hold messages from before it began (a day's slack for the zone).
+  for await (const { file, id, zst } of codexRollouts(home, { last: addDays(toDate, 1) })) {
+    if (zst && !hasZstd) { stats.unsupported++; continue; }
+    if (out.length >= MAX_FILES) return;
+    await listed(file, 'codex', id, out, zst);
   }
-  await rollouts(path.join(home, 'archived_sessions'));
 }
 
 // ---------- The cache ----------

@@ -7,7 +7,7 @@
 //   Tools      connectors, skills and plugins, one tab each (each keeps its own pages for one thing)
 //   Advanced   the model menu, keyboard shortcuts, Code Mode and Canopy Kit, where each tool lives, versions and log
 import { useEffect, useState } from 'react';
-import { BarChart3Icon, KeyboardIcon, ListOrderedIcon } from 'lucide-react';
+import { BarChart3Icon, HistoryIcon, KeyboardIcon, ListOrderedIcon } from 'lucide-react';
 import type { EnvInfo } from '@/lib/api';
 import { feature, refreshTelemetry, setTelemetryEnabled, useTelemetryStatus } from '@/lib/telemetry';
 import { ConnectorsPage, PluginsPage, SkillsPage } from '../customize-pages';
@@ -43,12 +43,15 @@ export function YouPage({ go }: { go: Open }) {
   );
 }
 
-export function ChatsPage({ env }: { env: EnvInfo | null }) {
+export function ChatsPage({ env, importChats }: { env: EnvInfo | null; importChats: () => void }) {
   return (
     <Page title="Chats">
       <Embed>
         <ModelsPage env={env} part="defaults" />
         <General part="chats" defaultMode={env?.defaultPermissionMode} />
+        <Section title="Chat history">
+          <Row icon={<HistoryIcon />} label="Import past chats" detail="Add local Claude Code and Codex chats to Recents." onClick={importChats} />
+        </Section>
         <Appearance />
       </Embed>
     </Page>

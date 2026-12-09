@@ -67,3 +67,11 @@ test('a message that carried something for the model only is found by its own wo
   assert.deepEqual(await find('pomelo'), [], 'the note is not something that was said');
   assert.deepEqual(await find('yuzu'), [], 'nor is a moved chat\'s digest');
 });
+
+test('only imported chats are searchable in a folder outside the project list', async () => {
+  save('external-one', [user('e1', null, 'Search for damsons here')]);
+  save('external-two', [user('e2', null, 'Search for damsons elsewhere')]);
+  const imported = [{ id: 'external-one', cwd: work }];
+  const matches = await searchChats('damsons', [], { configDir, imported });
+  assert.deepEqual(matches.map(m => [m.sessionId, m.cwd]), [['external-one', work]]);
+});

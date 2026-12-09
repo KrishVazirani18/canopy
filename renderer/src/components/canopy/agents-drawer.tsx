@@ -7,6 +7,7 @@ import { CheckIcon, ChevronDownIcon, ChevronRightIcon, ClockIcon, SquareIcon, XI
 import { MessageResponse } from '@/components/ai-elements/message';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { api } from '@/lib/api';
+import { reportStop } from '@/lib/stop-feedback';
 import { UPDATE_PROMPT } from '@/lib/request-updates';
 import { StoreContext, useStore, type Item, type TaskInfo } from '@/lib/store';
 import { feature } from '@/lib/telemetry';
@@ -162,7 +163,7 @@ export function AgentsDrawer() {
 
   return (
     <Reveal show={shown.length > 0} duration={240}>
-      <div onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)} className="mx-4 -mt-3 overflow-hidden rounded-b-[14px] border border-t-0 border-black/[0.06] bg-card/70 pt-3 text-small dark:border-white/[0.07] dark:bg-[oklch(0.235_0_0)]">
+      <div onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)} className="mx-4 -mt-3 overflow-hidden rounded-b-[14px] border border-t-0 border-black/[0.06] bg-card/70 pt-3 text-small in-data-pane:mx-0 dark:border-white/[0.07] dark:bg-[oklch(0.235_0_0)]">
         {/* the edge: one line, always */}
         <div className="relative flex min-w-0 items-center gap-0.5 pr-1.5">
         <button type="button" onClick={() => setOpen(!open)} aria-expanded={open}
@@ -218,7 +219,7 @@ export function AgentsDrawer() {
         <Reveal show={open} duration={220}>
           <div className="max-h-[40vh] overflow-y-auto border-t border-hairline">
             {shown.map((t) => {
-              if (kindOf(t) === 'workflow') return <WorkflowCard key={t.taskId} t={t} now={now} onRead={() => setReading(t)} />;
+              if (kindOf(t) === 'workflow') return <WorkflowCard key={`${meta.sessionId}/${t.taskId}`} t={t} now={now} onRead={() => setReading(t)} />;
               const running = RUNNING.has(t.status);
               const failed = t.status === 'failed';
               const steps = t.usage?.tool_uses;
@@ -228,7 +229,9 @@ export function AgentsDrawer() {
                 <div key={t.taskId} className={cn('relative border-b border-hairline px-3.5 py-2 last:border-b-0', !isCommand(t) && 'cursor-pointer hover:bg-accent/30')}
                   role={!isCommand(t) ? 'button' : undefined} tabIndex={!isCommand(t) ? 0 : undefined} title={!isCommand(t) ? 'Open agent' : undefined}
                   onClick={!isCommand(t) ? (e) => { if (!(e.target as HTMLElement).closest('button')) setAgentOpen(t.taskId); } : undefined}
-                  onKeyDown={!isCommand(t) ? (e) => { if (e.key === 'Enter') setAgentOpen(t.taskId); } : undefined}>
+                  onKeyDown={!isCommand(t) ? (e) => {
+                    if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); setAgentOpen(t.taskId); }
+                  } : undefined}>
                   {!running && live && <Drain left={left(t)} />}
                   <div className="flex min-w-0 items-center gap-2">
                     <span className="flex w-3 shrink-0 justify-center">
@@ -239,7 +242,7 @@ export function AgentsDrawer() {
                     )}
                     <span className="min-w-0 truncate text-foreground/90">{nameOf(t)}</span>
                     <span className="ml-auto shrink-0 tabular-nums text-faint">{timer ? `${timer.left} left` : fmt(elapsed(t, now))}</span>
-                    {running && <StopButton name={`${kindOf(t)} ${nameOf(t)}`} onStop={() => store.stopTask(t.taskId)} />}
+                    {running && <StopButton name={`${kindOf(t)} ${nameOf(t)}`} onStop={() => reportStop(store.stopTask(t.taskId), 'Couldn’t stop the task')} />}
                   </div>
                   <div className="mt-0.5 ml-5 min-w-0 text-faint">
                     {timer ? (
@@ -265,7 +268,7 @@ export function AgentsDrawer() {
         </Reveal>
       </div>
       <AgentReport task={reading} onClose={() => setReading(null)} />
-      {(() => { const a = meta.tasks.find((x) => x.taskId === agentOpen); return a ? <AgentDetail t={a} now={now} onClose={() => setAgentOpen(null)} /> : null; })()}
+      {(() => { const a = meta.tasks.find((x) => x.taskId === agentOpen); return a ? <AgentDetail key={`${meta.sessionId}/${a.taskId}`} t={a} now={now} onClose={() => setAgentOpen(null)} /> : null; })()}
     </Reveal>
   );
 }
@@ -285,21 +288,25 @@ const modelsOf = (agents: WfAgent[] | null) => [...new Set((agents ?? []).map((a
 const agentName = (label: string) => label.replace(/^[^:]+:\s*/, '').replace(/[-_]/g, ' ');
 
 /** The agents inside a workflow, from Claude Code's journal for it; refreshed every 2s while the workflow runs. */
-function useWorkflowAgents(running: boolean) {
+function useWorkflowAgents(taskId: string, running: boolean) {
   // The main store asks about the chat on screen; a pane's store names its own chat and folder.
   const store = useContext(StoreContext);
+  const { cwd, meta: { sessionId } } = store;
   const [agents, setAgents] = useState<WfAgent[] | null>(null);
   const [declared, setDeclared] = useState<string[]>([]);
   const [unavailable, setUnavailable] = useState(!api.workflowAgents);
   useEffect(() => {
     let alive = true;
     // Until Canopy restarts after an update, the back end may not know this request yet: say so, keep the counts.
-    const load = () => api.workflowAgents?.(store.sid ? store.cwd : null, store.sid ? store.meta.sessionId : null).then((r) => { if (alive && r) { setAgents(r.agents); setDeclared(r.phases ?? []); setUnavailable(false); } }).catch(() => { if (alive) setUnavailable(true); });
+    if (!sessionId) return;
+    const load = () => api.workflowAgents?.(cwd, sessionId, taskId).then((r) => {
+      if (alive) { setAgents(r?.agents ?? null); setDeclared(r?.phases ?? []); setUnavailable(false); }
+    }).catch(() => { if (alive) setUnavailable(true); });
     load();
     if (!running) return () => { alive = false; };
     const id = setInterval(load, 2000);
     return () => { alive = false; clearInterval(id); };
-  }, [running]);
+  }, [cwd, sessionId, taskId, running]);
   return { agents, declared, unavailable };
 }
 
@@ -316,7 +323,8 @@ function WorkflowCard({ t, now, onRead }: { t: TaskInfo; now: number; onRead: ()
   const store = useContext(StoreContext);
   const running = RUNNING.has(t.status);
   const [detail, setDetail] = useState(false);
-  const { agents, declared } = useWorkflowAgents(running);
+  const team = useWorkflowAgents(t.taskId, running);
+  const { agents, declared } = team;
   const name = shortName(t);
   const w = readWorkflow(agents, declared, running, elapsed(t, now), now);
   const state: RingState = running ? 'running' : t.status === 'failed' || t.status === 'stopped' ? 'stopped' : 'done';
@@ -325,7 +333,7 @@ function WorkflowCard({ t, now, onRead }: { t: TaskInfo; now: number; onRead: ()
   return (
     <div className="border-b border-hairline p-1.5 last:border-b-0">
       <div role="button" tabIndex={0} onClick={(e) => { if (!(e.target as HTMLElement).closest('button')) setDetail(true); }}
-        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setDetail(true); } }}
+        onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); setDetail(true); } }}
         className="group flex cursor-pointer items-center gap-3 rounded-lg px-2.5 py-2 outline-none transition-colors hover:bg-accent/30 focus-visible:ring-1 focus-visible:ring-foreground/20" title="Open workflow">
         <WorkflowRing pct={w.pct} state={state} leftMin={null} elapsedMs={0} size="sm" />
         <div className="min-w-0 flex-1">
@@ -342,10 +350,10 @@ function WorkflowCard({ t, now, onRead }: { t: TaskInfo; now: number; onRead: ()
         <span className="shrink-0 text-small tabular-nums text-faint" title={running ? `${fmt(elapsed(t, now))} so far` : undefined}>
           {running ? [`${w.pct}%`, w.leftMin != null ? `${w.leftMin < 1 ? '<1' : w.leftMin} min left` : `${fmt(elapsed(t, now))} so far`].join(' · ') : fmt(elapsed(t, now))}
         </span>
-        {running && <StopButton name={`workflow ${name}`} onStop={() => store.stopTask(t.taskId)} />}
+        {running && <StopButton name={`workflow ${name}`} onStop={() => reportStop(store.stopTask(t.taskId), 'Couldn’t stop the workflow')} />}
         <ChevronRightIcon className="size-3.5 shrink-0 text-faint transition-colors group-hover:text-foreground" />
       </div>
-      <WorkflowDetail t={t} now={now} open={detail} onClose={() => setDetail(false)} />
+      <WorkflowDetail t={t} team={team} now={now} open={detail} onClose={() => setDetail(false)} />
     </div>
   );
 }
@@ -433,10 +441,10 @@ function WorkflowRing({ pct, state, leftMin, elapsedMs, size = 'lg' }: { pct: nu
 
 /** A workflow: simple first (Canopy's reading of where it stands), with today's full view under "Show details":
  *  what it is, then its phases and every agent, live, like Claude Code's own view. Click an agent to open it up. */
-function WorkflowDetail({ t, now, open, onClose }: { t: TaskInfo; now: number; open: boolean; onClose: () => void }) {
+function WorkflowDetail({ t, team, now, open, onClose }: { t: TaskInfo; team: ReturnType<typeof useWorkflowAgents>; now: number; open: boolean; onClose: () => void }) {
   const store = useStore();
   const running = RUNNING.has(t.status);
-  const { agents, declared, unavailable } = useWorkflowAgents(open && running);
+  const { agents, declared, unavailable } = team;
   const [shown, setShown] = useState<Set<string>>(() => new Set());
   const [full, setFull] = useState(false);
   const phases = useMemo(() => byPhase(agents), [agents]);
@@ -506,7 +514,7 @@ function WorkflowDetail({ t, now, open, onClose }: { t: TaskInfo; now: number; o
               className="flex h-8 items-center gap-1 rounded-lg px-2.5 text-ui text-muted-foreground hover:bg-accent hover:text-foreground">
               {full ? 'Hide details' : 'Show details'}<ChevronDownIcon className={cn('size-3.5 transition-transform', full && 'rotate-180')} />
             </button>
-            {running && <button type="button" onClick={() => store.stopTask(t.taskId)} className="ml-auto flex h-8 items-center rounded-lg border border-hairline px-3 text-ui hover:bg-accent">Stop</button>}
+            {running && <button type="button" onClick={() => reportStop(store.stopTask(t.taskId), 'Couldn’t stop the task')} className="ml-auto flex h-8 items-center rounded-lg border border-hairline px-3 text-ui hover:bg-accent">Stop</button>}
             {!running && report && !full && <button type="button" onClick={() => setFull(true)} className="ml-auto flex h-8 items-center rounded-lg bg-foreground px-3 text-ui font-medium text-background hover:opacity-90">Read the report</button>}
           </div>
         </div>
@@ -515,7 +523,7 @@ function WorkflowDetail({ t, now, open, onClose }: { t: TaskInfo; now: number; o
         <div className="min-h-0 flex-1 overflow-y-auto border-t border-hairline px-6 py-5">
           {report && <div className="prose-reply prose-compact mb-6 text-muted-foreground"><MessageResponse>{report}</MessageResponse></div>}
           {!agents ? (
-            <p className="py-8 text-center text-small text-faint">{unavailable ? 'Restart Canopy to see this workflow’s agents.' : 'Loading the agents…'}</p>
+            <p className="py-8 text-center text-small text-faint">{unavailable ? 'Restart Canopy to see this workflow’s agents.' : running ? 'Loading the agents…' : 'No agent details are available for this workflow.'}</p>
           ) : phases.map(([phase, list]) => {
             const n = list.filter((x) => x.done).length;
             return (
@@ -565,15 +573,17 @@ function WorkflowDetail({ t, now, open, onClose }: { t: TaskInfo; now: number; o
 /** A background agent's steps in words, refreshed every 2s while it runs (the agent's id is its task's id). */
 function useAgentSteps(agentId: string, running: boolean) {
   const store = useContext(StoreContext);
+  const { cwd, meta: { sessionId } } = store;
   const [data, setData] = useState<Awaited<ReturnType<NonNullable<typeof api.agentSteps>>>>(null);
   useEffect(() => {
     let alive = true;
-    const load = () => api.agentSteps?.(store.sid ? store.cwd : null, store.sid ? store.meta.sessionId : null, agentId).then((r) => { if (alive) setData(r ?? null); }).catch(() => {});
+    if (!sessionId) return;
+    const load = () => api.agentSteps?.(cwd, sessionId, agentId).then((r) => { if (alive) setData(r ?? null); }).catch(() => {});
     load();
     if (!running) return () => { alive = false; };
     const id = setInterval(load, 2000);
     return () => { alive = false; clearInterval(id); };
-  }, [agentId, running]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [cwd, sessionId, agentId, running]);
   return data;
 }
 const ago = (at: number | null, now: number) => { if (!at) return ''; const s = Math.max(0, Math.round((now - at) / 1000)); return s < 60 ? `${s}s ago` : s < 3600 ? `${Math.floor(s / 60)}m ago` : `${Math.floor(s / 3600)}h ago`; };
@@ -632,7 +642,7 @@ function AgentDetail({ t, now, onClose }: { t: TaskInfo; now: number; onClose: (
                 {full ? 'Show less' : 'Show all steps'}<ChevronDownIcon className={cn('size-3.5 transition-transform', full && 'rotate-180')} />
               </button>
             )}
-            {running && <button type="button" onClick={() => store.stopTask(t.taskId)} className="ml-auto flex h-8 items-center rounded-lg border border-hairline px-3 text-ui hover:bg-accent">Stop</button>}
+            {running && <button type="button" onClick={() => reportStop(store.stopTask(t.taskId), 'Couldn’t stop the task')} className="ml-auto flex h-8 items-center rounded-lg border border-hairline px-3 text-ui hover:bg-accent">Stop</button>}
             {report && !full && <button type="button" onClick={() => setFull(true)} className="ml-auto flex h-8 items-center rounded-lg bg-foreground px-3 text-ui font-medium text-background hover:opacity-90">Read the report</button>}
           </div>
         </div>

@@ -73,7 +73,7 @@ function Live({ onDone }: { onDone: (sessionId: string | null) => void }) {
       try { fit.fit(); } catch { /* ignore */ }
       // Follow light/dark while open.
       const mo = new MutationObserver(() => { term.options.theme = termTheme(el); });
-      mo.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+      mo.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-paper', 'data-paper-palette'] });
       // A slash command routed here (e.g. /config) is typed into Claude Code once its UI has settled:
       // ready = output has gone quiet for 600ms. Later commands are typed immediately.
       let ready = false;

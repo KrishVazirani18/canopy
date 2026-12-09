@@ -84,7 +84,7 @@ const time = (at: number) => new Date(at).toLocaleTimeString([], { hour: 'numeri
 
 /** A message another of your chats sent this one. */
 export function ReceivedText({ user, className }: { user: UserItem; className?: string }) {
-  const who = user.peer || 'Another chat';
+  const who = user.senderTaskId ? (user.peer ? `${user.peer} (agent)` : 'An agent') : user.peer || 'Another chat';
   return (
     <TextBubble className={className} who={user.peer ?? ''} text={user.text}
       above={<><span className="font-medium text-muted-foreground">{who}</span><span>messaged this chat</span>{!user.hist && <span className="opacity-0 transition-opacity group-hover/tm:opacity-100">· {time(user.at)}</span>}</>} />

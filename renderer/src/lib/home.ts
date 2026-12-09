@@ -2,11 +2,14 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { api, type HomeDay } from './api';
 import { feature } from './telemetry';
+import { reportStop } from './stop-feedback';
 
 export type HomeAsk = { id: number; title: string | null; toolName: string | null; kind: 'tool' | 'question' | 'plan' | 'elicitation' | null; detail: string; message: string | null; since: number };
 export type HomeChat = {
   sid: string; sessionId: string; cwd: string | null; title: string | null; state: 'working' | 'needs-you' | 'done' | 'idle';
   unread: boolean; active: boolean; activity: string | null; turnAt: number | null; doneAt: number | null; stopped: boolean;
+  failed?: string | null;
+  replying?: boolean; // whether Stop should interrupt a foreground reply or stop the background tasks
   last: string | null; ask: HomeAsk | null; work: { kind: 'workflow' | 'agent' | 'command'; name: string; id?: string }[]; helpers: number;
   spans?: { from: number; to: number | null; kind: 'work' | 'wait' }[]; // today: when it worked / waited on you
   steps?: number; files?: string[]; pr?: string | null; // this reply's step count, the files it changed, a PR it opened
@@ -32,8 +35,8 @@ export function useHome(): HomeChat[] | null {
 }
 export const homeAvailable = () => !!api.homeList;
 export const homeRespond = (sid: string, id: number, answer: { action: string }) => api.homeRespond?.(sid, id, answer);
-export const homeStop = (sid: string) => { feature('stop_clicked'); return api.homeStop?.(sid); };
-export const homeStopTasks = (sid: string, ids: string[]) => api.homeStopTasks?.(sid, ids);
+export const homeStop = (sid: string) => { feature('stop_clicked'); return reportStop(api.homeStop?.(sid), 'Couldn’t stop the reply'); };
+export const homeStopTasks = (sid: string, ids: string[]) => reportStop(api.homeStopTasks?.(sid, ids), ids.length === 1 ? 'Couldn’t stop the task' : 'Couldn’t stop all tasks');
 
 /** Today in quarter hours for Home's strip: fetched on open, then every half minute while Home is on screen.
  *  null until the first answer; false when Canopy needs a restart to know it (the window reloads with new code, but

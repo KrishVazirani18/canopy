@@ -33,18 +33,19 @@ export function hostVariables(): Record<string, string> {
   const v = (name: string) => cs.getPropertyValue(name).trim();
   const fg = v('--foreground');
   // --radius is written in rem; the frame is told in px.
-  const radius = Math.round((parseFloat(v('--radius')) || 0.5) * (parseFloat(cs.fontSize) || 16));
+  const radius = Math.round(parseFloat(v('--radius') || '0.5') * (parseFloat(cs.fontSize) || 16));
+  const corner = (size: number) => `${radius === 0 ? 0 : size}px`;
   return {
     '--color-text-primary': fg, '--color-text-secondary': v('--muted-foreground'), '--color-text-tertiary': v('--faint'), '--color-text-inverse': v('--primary-foreground'),
     '--color-background-primary': v('--background'), '--color-background-secondary': v('--card'), '--color-background-tertiary': v('--muted'), '--color-background-inverse': v('--primary'),
     '--color-border-primary': `color-mix(in oklch, ${fg} 25%, transparent)`, '--color-border-secondary': v('--border'), '--color-border-tertiary': v('--hairline'),
     '--color-ring-primary': v('--ring'),
     '--color-text-success': v('--good'), '--color-text-warning': v('--warn'), '--color-text-danger': v('--destructive'),
-    '--font-sans': '-apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif', '--font-mono': '"Geist Mono", "SF Mono", ui-monospace, Menlo, monospace',
+    '--font-sans': v('--font-ui') || '-apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif', '--font-mono': '"Geist Mono", "SF Mono", ui-monospace, Menlo, monospace',
     '--font-weight-normal': '400', '--font-weight-medium': '500', '--font-weight-semibold': '600', '--font-weight-bold': '700',
     '--font-text-xs-size': '11px', '--font-text-sm-size': '12px', '--font-text-md-size': '13px', '--font-text-lg-size': '15px',
     '--font-text-xs-line-height': '16px', '--font-text-sm-line-height': '16px', '--font-text-md-line-height': '20px', '--font-text-lg-line-height': '24px',
-    '--border-radius-xs': '2px', '--border-radius-sm': `${Math.max(2, radius - 4)}px`, '--border-radius-md': `${radius}px`, '--border-radius-lg': `${radius + 4}px`, '--border-radius-xl': `${radius + 8}px`, '--border-radius-full': '999px',
+    '--border-radius-xs': corner(2), '--border-radius-sm': corner(Math.max(2, radius - 4)), '--border-radius-md': corner(radius), '--border-radius-lg': corner(radius + 4), '--border-radius-xl': corner(radius + 8), '--border-radius-full': '999px',
     '--border-width-regular': '1px',
     // Canopy's own: the one signal color, and the wash a hovered or pressed row gets.
     '--color-accent': v('--brand'), '--color-background-hover': v('--accent'),

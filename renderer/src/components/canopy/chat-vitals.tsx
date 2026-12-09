@@ -2,19 +2,16 @@
 // Shared by the chat menu (under the title) and the Stats tab, so the two always read the same.
 import { useEffect, useState } from 'react';
 import { api } from '@/lib/api';
-import { limitLines } from '@/lib/limits';
 import { useStore } from '@/lib/store';
 import { cn } from '@/lib/utils';
 import { fmtTok } from './controls';
 
 export const fmtDur = (ms: number) => { const s = Math.round(ms / 1000); return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`; };
 
-/** "5% of context used · 952k left", a hairline bar, and the token count, then the plan's usage limits, one line
- *  each ("5-hour limit · 42% used · resets 3:10 PM"). Nothing until the first reply. */
+/** "5% of context used · 952k left", a hairline bar, and the token count. Nothing until the first reply. */
 export function ContextMeter({ className }: { className?: string }) {
   const { meta } = useStore();
   if (meta.ctxTokens == null || !meta.ctxMax) return null;
-  const limits = limitLines(meta.limits);
   const pct = Math.min(100, (meta.ctxTokens / meta.ctxMax) * 100);
   const full = pct > 80;
   return (
@@ -29,7 +26,6 @@ export function ContextMeter({ className }: { className?: string }) {
       <p className="mt-1.5 text-small text-faint tabular-nums">
         {full ? 'Getting full. Canopy will summarize older messages soon.' : `${fmtTok(meta.ctxTokens)} of ${fmtTok(meta.ctxMax)} tokens`}
       </p>
-      {limits.map((l) => <p key={l.id} className="mt-1 text-small text-faint tabular-nums">{l.text}</p>)}
     </div>
   );
 }

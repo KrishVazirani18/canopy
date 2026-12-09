@@ -1,0 +1,160 @@
+/* Natural-white stock, carbon ink, and square-cut surfaces. */
+html[data-style="notebook"][data-paper] {
+  --radius: 0rem;
+  --background: #f9f7f1;
+  --foreground: #292923;
+  --card: #fffdf8;
+  --popover: var(--card);
+  --primary: var(--foreground);
+  --primary-foreground: var(--card);
+  --secondary: #efebe1;
+  --muted: #efede6;
+  --muted-foreground: #605f57;
+  --faint: #6d695f;
+  --accent: #e9e7de;
+  --sidebar-solid: #efeee8;
+  --sidebar: var(--sidebar-solid);
+  --sidebar-accent: #e1e1d8;
+  --sidebar-hover: #e8e7df;
+  --border: #d8d4c8;
+  --sidebar-border: #d9d6cb;
+  --input: var(--border);
+  --hairline: rgb(49 45 34 / 13%);
+  --code-bg: var(--background);
+  --ring: #605f55;
+  --paper-rule: #999383;
+  --card-foreground: var(--foreground);
+  --popover-foreground: var(--foreground);
+  --secondary-foreground: var(--foreground);
+  --accent-foreground: var(--foreground);
+  --sidebar-foreground: var(--foreground);
+}
+
+html[data-paper] svg.lucide[class*="lucide-paper-"] {
+  stroke-linecap: square;
+  stroke-linejoin: miter;
+  stroke-width: 1.75;
+}
+
+/* The visible key is smaller than its 32px target. Send and Stop share the same footprint. */
+html[data-paper] [data-slot="composer-submit"] {
+  color: var(--foreground);
+  background: transparent;
+}
+html[data-paper] [data-slot="composer-submit"] > span {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 1px solid var(--paper-rule);
+  animation: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  html[data-paper] [data-slot="composer-submit"] > span > svg {
+    animation: swap 140ms var(--ease-out-quint);
+  }
+}
+html[data-paper] [data-slot="composer-submit"]:enabled:hover > span {
+  background: var(--accent);
+  border-color: currentColor;
+}
+html[data-paper] [data-slot="composer-submit"]:focus-visible {
+  outline: 1px solid var(--ring);
+  outline-offset: -2px;
+}
+html[data-paper] [data-slot="composer-submit"]:disabled > span {
+  color: var(--faint);
+  border-color: var(--border);
+}
+
+/* Still type beside moving ink. The same marks print at rest in history and with reduced motion. */
+.paper-work-mark + .shimmer-text {
+  color: var(--muted-foreground);
+  background: none;
+  animation: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .paper-work-mark[data-live] :is(.paper-sort, .paper-roller, .paper-proof, .paper-sheet) {
+    animation: paper-impression 2.6s ease-in-out infinite;
+  }
+  .paper-sort { --paper-travel: translateY(-2px); }
+  .paper-roller { --paper-travel: translateX(1.5px); }
+  .paper-proof { --paper-travel: translateY(-2px); }
+  .paper-sheet { --paper-travel: translate(-1.5px, 1.5px); }
+  .paper-work-mark[data-live] .paper-fold {
+    transform-origin: 8px 2.5px;
+    --paper-travel: skewY(-22deg);
+    animation: paper-impression 2.6s ease-in-out infinite;
+  }
+  .paper-work-mark[data-live] .paper-ink-stroke {
+    stroke-dasharray: 1;
+    animation: paper-inking 2.6s ease-in-out infinite;
+  }
+}
+@keyframes paper-impression { 0%, 65%, 100% { transform: none; } 28% { transform: var(--paper-travel); } }
+@keyframes paper-inking { 0%, 15% { stroke-dashoffset: 1; } 48%, 80% { stroke-dashoffset: 0; } 100% { stroke-dashoffset: -1; } }
+
+/* A single ink rule on the writing surface. Focus and file drops keep their own borders. */
+html[data-style="notebook"][data-paper] .composer-box:not([data-drag]):not(:focus-within) {
+  border-top-color: var(--paper-rule) !important;
+}
+/* Set typeset code into the sheet with one perimeter, rather than nested frames. */
+html[data-paper] .prose-reply [data-streamdown="code-block"][data-language]:not([data-language=""]) {
+  background-color: var(--background);
+}
+html[data-paper] .prose-reply [data-streamdown="code-block"][data-language]:not([data-language=""]) [data-streamdown="code-block-body"] {
+  border-color: transparent;
+}
+
+/* Square the surfaces and action pills. Explicit circles carry meaning in
+   switches, single-choice controls, status dots and activity rings. */
+:root[data-style="notebook"][data-paper] :where(:not(.rounded-full, .live-dot)),
+:root[data-style="notebook"][data-paper] :where(button, a, .chip, [data-slot="badge"]).rounded-full:not([role="switch"]),
+:root[data-style="notebook"][data-paper] ::-webkit-scrollbar-thumb {
+  border-radius: 0 !important;
+}
+
+/* A ruler: a short tick for each stop, an open ring for the model default,
+   and a taller ink mark for the current value. The full track takes input. */
+html[data-paper] [data-slot="effort-rail"] {
+  height: 2px;
+  border-radius: 0;
+}
+html[data-paper] [data-slot="effort-tick"] {
+  width: 1px;
+  height: 6px;
+  border-radius: 0;
+  background: var(--muted-foreground);
+}
+html[data-paper] [data-slot="effort-thumb"] {
+  width: 6px;
+  height: 14px;
+  border: 0;
+  border-radius: 0;
+  background: var(--foreground);
+  box-shadow: 0 0 0 1px var(--popover);
+}
+html[data-paper] .ultra-thumb[data-slot="effort-thumb"] { background: var(--brand); }
+html[data-paper] [data-slot="effort-label"][data-current] {
+  font-weight: 600;
+}
+html[data-paper] [data-slot="effort-label"][data-current]:not(.ultra-text) { color: var(--foreground); }
+
+/* An outlined switch is off. The track fills with ink when it's on. */
+html[data-paper] [role="switch"][aria-checked="false"] {
+  --paper-switch-track: var(--card);
+  --paper-switch-thumb: var(--muted-foreground);
+}
+html[data-paper] [data-slot="switch"] {
+  background-color: var(--paper-switch-track, var(--foreground));
+  box-shadow: inset 0 0 0 1px var(--paper-switch-thumb, var(--foreground));
+}
+html[data-paper] [data-slot="switch-thumb"] {
+  background-color: var(--paper-switch-thumb, var(--card));
+  box-shadow: none;
+}
+@media not (prefers-reduced-transparency: reduce) {
+  html[data-style="notebook"][data-paper][data-vibrancy] {
+    --sidebar: color-mix(in srgb, var(--sidebar-solid) 89%, transparent);
+  }
+}

@@ -10,7 +10,7 @@ export type Engine = 'claude' | 'codex';
  *  `engine` is only on chats that run on Codex; Claude's rows have none. */
 export type SessionSummary = { id: string; title: string; updated: number; branch: string | null; cwd: string | null; preview?: string | null; named?: boolean; engine?: 'codex';
   /** A chat from the Codex app that belongs to no project. It is listed under Chats (`cwd` is Canopy's own no-project folder); main runs it in its own folder. */
-  loose?: boolean };
+  loose?: boolean; imported?: boolean };
 /** What an open can ask for. `engine` only counts for a new chat (a saved one keeps the engine it started on).
  *  `replaceEmpty` (the main screen) and `replace` (a pane: the sid it held) let go of that chat if it was never used.
  *  `move` (a new chat only): the chat carries on from the chat `from`, which ran on the other maker. The two model
@@ -240,6 +240,8 @@ export interface CanopyApi {
   /** Turn on Canopy's notifications (src/main.mjs notifications:enable). Missing in the design harness. */
   enableNotifications?(): Promise<{ ok: true; pending?: boolean } | { error: string; settings?: boolean }>;
   pickFolder(): Promise<string | null>;
+  previewChatImport(day: string, archived: string[]): Promise<{ token: string; counts: { claude: number; codex: number; existing: number }; issues: Engine[] } | { error: string }>;
+  importChats(token: string): Promise<{ added: number } | { error: string }>;
   listSessions(cwd?: string): Promise<SessionSummary[] | { error: string }>;
   listFiles(cwd: string): Promise<string[] | { error: string }>;
   listProjects(): Promise<string[]>;
@@ -248,6 +250,7 @@ export interface CanopyApi {
   pathForFile?(file: File): string | null;
   removeProject(dir: string): Promise<string[]>;
   reorderProjects?(dirs: string[]): Promise<string[]>;
+  forkChat?(opts: { id: string; cwd: string | null; before?: string; segment?: string }): Promise<{ id: string; cwd: string; draft: { text: string; images: ImageAttachment[] } | null } | { error: string }>;
   rename(id: string, title: string, cwd?: string): Promise<unknown>;
   mcpStatus(): Promise<{ name: string; status: string }[] | { error: string }>;
   gitInfo(cwd: string): Promise<{ branch: string | null; repo?: string | null; remote?: string | null }>;
@@ -256,7 +259,7 @@ export interface CanopyApi {
   chatTotals?(cwd?: string | null, sessionId?: string | null): Promise<{ cost: number; agentCost?: number; workMs: number; linesAdded: number; linesRemoved: number } | null>;
   /** A background agent's steps in words, from its transcript (the agent's id is its task's id). */
   agentSteps?(cwd: string | null, sessionId: string | null, agentId: string): Promise<{ steps: { text: string; at: number | null }[]; total: number; startedAt: number | null; lastAt: number | null; result: string | null } | null>;
-  workflowAgents?(cwd?: string | null, sessionId?: string | null): Promise<{ run: string; phases?: string[]; agents: { key: string; label: string; phase: string | null; done: boolean; agentId?: string; result?: string; steps?: number; tool?: string | null; detail?: string; startedAt?: number | null; lastAt?: number | null }[] } | null>;
+  workflowAgents?(cwd: string | null, sessionId: string, taskId: string): Promise<{ run: string; phases?: string[]; agents: { key: string; label: string; phase: string | null; done: boolean; agentId?: string; result?: string; steps?: number; tool?: string | null; detail?: string; startedAt?: number | null; lastAt?: number | null }[] } | null>;
   openPath(path: string, cwd?: string | null, reveal?: boolean): Promise<{ ok: boolean; missing?: string; error?: string; path?: string }>;
   /** A picture on disk that a step looked at (PNG, JPEG, GIF or WebP, by its bytes); `missing` when it is gone or is not one. */
   readImage?(path: string, cwd?: string | null): Promise<{ mediaType: string; data: string } | { missing: true } | { error: string }>;
@@ -307,8 +310,8 @@ export interface CanopyApi {
   homeDay?(): Promise<HomeDay>;
   onHomeStatus?(cb: (list: unknown[]) => void): Unsub;
   homeRespond?(sid: string, id: number, answer: { action: string }): Promise<unknown>;
-  homeStop?(sid: string): Promise<unknown>;
-  homeStopTasks?(sid: string, ids: string[]): Promise<unknown>;
+  homeStop?(sid: string): Promise<{ ok: boolean; message?: string }>;
+  homeStopTasks?(sid: string, ids: string[]): Promise<{ ok: boolean; message?: string }>;
   onRestartAsk?(cb: (q: { kind?: 'quit' | 'restart'; busy: number; names?: { title: string; helpers: number; state?: 'working' | 'waiting' }[] }) => void): Unsub;
   onQuitPending?(cb: () => void): Unsub;
   quitCancel?(): void;

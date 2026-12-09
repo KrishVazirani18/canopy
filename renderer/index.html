@@ -6,18 +6,100 @@
     <title>Canopy</title>
     <link rel="icon" type="image/svg+xml" href="./logo.svg" />
     <style>html,body{margin:0;background:#ffffff}html.dark,html.dark body{background:#181715}html[data-style=default],html[data-style=default] body{background:#fbfaf7}html[data-style=default].dark,html[data-style=default].dark body{background:#1f1f1f}html[data-vibrancy][data-style=notebook],html[data-vibrancy][data-style=notebook] body{background:transparent}#boot{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;pointer-events:none}#boot svg{width:40px;height:40px;color:#2a8450}html.dark #boot svg{color:oklch(.72 .14 150)}.grow path{transform-box:fill-box;transform-origin:50% 100%;animation:tier-in .6s cubic-bezier(.22,1,.36,1) both,tier-wave 2.6s ease-in-out infinite;animation-delay:calc(var(--t0,0ms) + var(--in)),calc(var(--t0,0ms) + var(--wave))}.grow path:nth-child(3){--in:0s;--wave:.8s}.grow path:nth-child(2){--in:.13s;--wave:1s}.grow path:nth-child(1){--in:.26s;--wave:1.2s}@keyframes tier-in{from{opacity:0;transform:translateY(22%) scale(.8)}}@keyframes tier-wave{0%,100%{opacity:1}50%{opacity:.45}}@media (prefers-reduced-motion:reduce){.grow path{animation:none}}</style>
+    <style>
+      html[data-paper]:not([data-vibrancy]), html[data-paper]:not([data-vibrancy]) body { background: var(--background, #f9f7f1); }
+      html[data-paper=dark]:not([data-vibrancy]), html[data-paper=dark]:not([data-vibrancy]) body { background: var(--background, #181818); }
+      /* The new look's intro draws its own logo on the loading screen (components/canopy/new-look.tsx). */
+      html[data-new-look] #boot { visibility: hidden; }
+    </style>
     <script>
-      // Match the Mac's light/dark setting, live.
+      // Apply the saved theme before the first paint. System follows the Mac live.
       const mq = matchMedia('(prefers-color-scheme: dark)');
-      window.__applyTheme = () => {
-        const pref = localStorage.getItem('canopy.theme') || 'system';
-        document.documentElement.classList.toggle('dark', pref === 'dark' || (pref === 'system' && mq.matches));
-        window.canopy?.setTheme?.(pref); // native vibrancy follows Canopy's theme, not the OS
+      const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+      const supportsReveal = !!document.startViewTransition && CSS.supports('selector(:active-view-transition-type(canopy-theme))');
+      const root = document.documentElement;
+      // Themes: System, Light (paper) and Dark (paper-dark). The older Light and Dark looks are gone; a saved choice
+      // of one of them reads as the new one. The new look (0.1.5): someone who used Canopy before it opens once in
+      // the old look, then Canopy shows them the new one (components/canopy/new-look.tsx). main passes newLook=1 when
+      // the first run is behind them (force: show it again).
+      (() => {
+        const asked = new URLSearchParams(location.search).get('newLook');
+        const saved = localStorage.getItem('canopy.theme');
+        const old = saved === 'light' || saved === 'dark' ? saved : 'system';
+        if (asked === 'force') { root.dataset.newLook = old; return; }
+        if (localStorage.getItem('canopy.newLook')) return;
+        if (asked !== '1' || saved === 'paper' || saved === 'paper-dark') localStorage.setItem('canopy.newLook', 'seen');
+        else root.dataset.newLook = old;
+      })();
+      window.__getThemePreference = () => {
+        const saved = localStorage.getItem('canopy.theme');
+        return saved === 'light' ? 'paper' : saved === 'dark' ? 'paper-dark' : ['system', 'paper', 'paper-dark'].includes(saved) ? saved : 'paper';
+      };
+      function readAppearance() {
+        // Before the new look's intro: the old look (no paper), as it was.
+        const old = root.dataset.newLook;
+        const pref = old ? 'old' : root.dataset.themePreview || window.__getThemePreference();
+        const paper = pref === 'paper' ? 'light' : pref === 'paper-dark' ? 'dark' : pref === 'system' ? (mq.matches ? 'dark' : 'light') : null;
+        const palette = paper === 'dark' ? root.dataset.previewPaperPalette || localStorage.getItem('canopy.paperPalette') || 'Graphite' : null;
+        const mode = pref === 'system' ? 'system' : paper || (old === 'light' || old === 'dark' ? old : 'system');
+        return { paper, palette, mode, dark: mode === 'dark' || (mode === 'system' && mq.matches) };
+      }
+      let nativeMode;
+      let heldVibrancy = false;
+      function applyAppearance({ paper, palette, mode, dark }) {
+        // The see-through sidebar comes back with the new look (held while the intro shows the old one, below).
+        if (heldVibrancy && !root.dataset.newLook) { heldVibrancy = false; root.dataset.vibrancy = ''; }
+        if (paper) root.dataset.paper = paper; else delete root.dataset.paper;
+        if (palette) root.dataset.paperPalette = palette; else delete root.dataset.paperPalette;
+        root.classList.toggle('dark', dark);
+        if (mode !== nativeMode) {
+          nativeMode = mode;
+          window.canopy?.setTheme?.(mode);
+        }
+        window.dispatchEvent(new Event('canopy:theme'));
+      }
+      let awaitingCapture = false;
+      let activeReveal;
+      let revealOrigin;
+      window.__applyTheme = (control, instant) => {
+        if (control) revealOrigin = control.getBoundingClientRect();
+        if (awaitingCapture) return;
+        const next = readAppearance();
+        if (instant) { activeReveal?.skipTransition(); revealOrigin = null; applyAppearance(next); return; }
+        const changed = next.dark !== root.classList.contains('dark')
+          || next.paper !== (root.dataset.paper || null)
+          || next.palette !== (root.dataset.paperPalette || null);
+        if (!changed || !supportsReveal || reducedMotion.matches || document.hidden || document.readyState !== 'complete' || activeReveal) {
+          // A second choice during the reveal takes effect immediately.
+          if (changed) activeReveal?.skipTransition();
+          revealOrigin = null;
+          applyAppearance(next);
+          return;
+        }
+        awaitingCapture = true;
+        const transition = document.startViewTransition({ types: ['canopy-theme'], update: () => {
+          awaitingCapture = false;
+          const rect = revealOrigin;
+          root.style.setProperty('--theme-origin-x', rect ? (rect.left + rect.width / 2) + 'px' : '50%');
+          root.style.setProperty('--theme-origin-y', rect ? (rect.top + rect.height / 2) + 'px' : '50%');
+          revealOrigin = null;
+          // Only the old surface is captured. The new workspace remains live under the mask.
+          transition.types.add('canopy-theme-live');
+          applyAppearance(readAppearance());
+        } });
+        activeReveal = transition;
+        transition.ready.catch(() => {}); // Chromium rejects ready when a transition is skipped.
+        transition.finished.finally(() => { activeReveal = null; });
       };
       document.documentElement.dataset.style = 'notebook';
       // Set by the main process on macOS, where the window is an NSVisualEffectView (see src/main.mjs).
-      if (new URLSearchParams(location.search).get('vibrancy') === '1') document.documentElement.dataset.vibrancy = '';
-      window.__applyTheme(); mq.addEventListener('change', window.__applyTheme);
+      // During the new look's intro the sidebar stays solid, so the old look is captured whole and nothing of the
+      // new one shows through it before the spread reaches it.
+      if (new URLSearchParams(location.search).get('vibrancy') === '1') { if (root.dataset.newLook) heldVibrancy = true; else root.dataset.vibrancy = ''; }
+      window.__applyTheme(); mq.addEventListener('change', () => window.__applyTheme());
+      window.addEventListener('storage', e => {
+        if (!e.key || e.key === 'canopy.theme' || e.key === 'canopy.paperPalette') window.__applyTheme();
+      });
       // Dev safety net: on restart the UI can be rebuilt while it's loading, so a code file it asks for may be
       // gone ("Failed to fetch dynamically imported module"). Reload once instead of sitting on a blank window.
       (() => {

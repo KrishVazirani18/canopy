@@ -479,6 +479,44 @@ test('tasks and background work are tracked, and published when asked for', { sk
   assert.deepEqual(s.snapshot().tasks.map((t) => t.taskId), ['t1']);
 });
 
+test('background tasks from either Claude event stream stay visible and hold an idle process open', async () => {
+  const { s, fake, w } = make({ extended: ['tasks'] });
+  await s.warm();
+  const run = fake.current;
+  run.emit({ type: 'system', subtype: 'task_started', task_id: 'detail' });
+  run.emit({ type: 'system', subtype: 'background_tasks_changed', tasks: [{ task_id: 'detail' }, { task_id: 'snapshot' }] });
+  await settle();
+  assert.deepEqual(w.of('tasks').at(-1).tasks.map((t) => t.taskId).sort(), ['detail', 'snapshot']);
+  assert.equal(s.backgroundCount, 2);
+  run.emit({ type: 'system', subtype: 'background_tasks_changed', tasks: [] });
+  await settle();
+  assert.deepEqual([s.busy, s.working, s.backgroundCount], [false, true, 1]);
+  assert.equal(await s.recycle('settings'), false);
+  assert.equal(fake.current, run);
+  run.emit({ type: 'system', subtype: 'task_notification', task_id: 'detail', status: 'completed' });
+  const end = await w.waitFor('stopped', { ms: 3000 });
+  assert.equal(end.reason, 'restart');
+  assert.equal(s.backgroundCount, 0);
+});
+
+test('a Claude process crash clears live helpers and preserves completed results', async () => {
+  const { s, fake, w } = make({ extended: ['tasks'], autoRestart: false });
+  await s.warm();
+  const run = fake.current;
+  run.emit({ type: 'system', subtype: 'task_notification', task_id: 'done', status: 'completed', summary: 'All green' });
+  run.emit({ type: 'system', subtype: 'task_started', task_id: 'live' });
+  run.emit({ type: 'system', subtype: 'background_tasks_changed', tasks: [{ task_id: 'live' }] });
+  await settle();
+  run.die();
+  await w.waitFor('stopped', { ms: 3000 });
+  const last = w.of('tasks').at(-1);
+  assert.deepEqual(last.tasks.map((t) => [t.taskId, t.status]), [['done', 'completed'], ['live', 'stopped']]);
+  assert.equal(last.tasks[0].summary, 'All green');
+  assert.equal(typeof last.tasks[1].endedAt, 'number');
+  assert.deepEqual(last.background, []);
+  assert.deepEqual([s.working, s.backgroundCount], [false, 0]);
+});
+
 test('a shown suggestion is withdrawn when the user sends something else', { skip: missing }, async () => {
   const { s, fake, w } = make();
   s.send('one');
@@ -894,7 +932,7 @@ test('with only background work running the chat reports idle, so new messages g
   const { s, fake, w } = await backgroundOnly();
   assert.equal(s.busy, true, 'Claude Code itself is still running');
   const last = w.of('busy').at(-1);
-  assert.deepEqual([last.busy, last.state, last.background], [false, 'idle', 0]);
+  assert.deepEqual([last.busy, last.state, last.background], [false, 'idle', 1]);
   assert.equal(s.snapshot().tasks[0].status, 'running');
 
   const mark = w.mark();

@@ -6,7 +6,10 @@
 // so it never moves the title.
 import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import { ArrowRightLeftIcon, BarChart3Icon, CheckIcon, ChevronDownIcon, CopyIcon, FolderPlusIcon, LayoutGridIcon, PanelLeftIcon, PanelRightIcon, PencilIcon, PlusIcon, SquareTerminalIcon } from 'lucide-react';
+import {
+  ArrowRightLeftIcon, BarChart3Icon, CheckIcon, ChevronDownIcon, CopyIcon, FolderPlusIcon, LayoutGridIcon, PanelLeftIcon, PanelRightIcon,
+  PencilIcon, PlusIcon, SquareTerminalIcon,
+} from 'lucide-react';
 import { MAX_PANES, useMultiInfo } from './multi-view';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuShortcut, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { useStore } from '@/lib/store';
@@ -157,7 +160,7 @@ export function TitleBar({ title, project, onRename, onToggleMulti, naming, proj
           window-drag region, and Electron drag regions swallow clicks even with pointer-events:none.
           Collapsed, it starts at 128 and pads the right by 52 so the title stays centred over <main> (76→W). */}
       <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center justify-center px-16 text-ui transition-[left,padding] duration-260 ease-pane motion-reduce:transition-none"
-        style={sidebar ? { left: SIDEBAR_FULL } : { left: 128, paddingRight: 64 + (128 - SIDEBAR_RAIL) }}>
+        style={sidebar && !multiOn ? { left: SIDEBAR_FULL } : { left: 128, paddingRight: 64 + (128 - SIDEBAR_RAIL) }}>
         <div className="pointer-events-auto flex min-w-0 max-w-[calc(100%-188px)] items-center gap-1.5">
           {/* The project: a menu to switch it when there is one to show (a new chat outside a project offers it too). */}
           {projects && (project || projects.empty) ? <ProjectSwitch name={project ?? 'No project'} menu={projects} />
@@ -186,6 +189,12 @@ export function TitleBar({ title, project, onRename, onToggleMulti, naming, proj
         </button>
       )}
       {view === 'chat' && onToggleMulti && <IconBtn label={multi ? 'Leave Multi mode' : 'Multi mode: chats side by side'} kbd="⌘⇧M" active={multi} onClick={onToggleMulti}><LayoutGridIcon className="size-4" /></IconBtn>}
+      {view === 'home' && multiOn && onToggleMulti && (
+        <button type="button" onClick={onToggleMulti} title="Back to panes (⌘⇧M)"
+          className="relative z-10 flex h-7 items-center gap-1.5 rounded-md px-2 text-ui text-muted-foreground hover:bg-sidebar-hover hover:text-foreground [-webkit-app-region:no-drag]">
+          <LayoutGridIcon className="size-4" />Back to panes
+        </button>
+      )}
       {view === 'chat' && !multi && <IconBtn label={inspector ? 'Hide panel' : 'Show panel'} kbd="⌘I" active={inspector} onClick={() => ui.set({ inspector: !inspector })}><PanelRightIcon className="size-4" /></IconBtn>}
     </header>
   );

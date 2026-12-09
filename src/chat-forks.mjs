@@ -1,0 +1,114 @@
+// Pick one immutable cutoff before creating a child. The source session is never resumed, stopped or rewound.
+import { getSessionMessages } from '@anthropic-ai/claude-agent-sdk';
+import { adaptHistory } from './core/adapter.mjs';
+import { fork } from './core/sessions.mjs';
+import { stripLeads } from './core/notes.mjs';
+
+const noReply = 'There isn’t a finished reply to fork yet.';
+const missing = 'That message could not be found in the saved chat.';
+const pending = 'That reply is still being saved. Try Fork again in a moment.';
+
+function draftOf(text, images, expected) {
+  if (images.length !== expected) throw new Error('An attachment from this message is unavailable. The fork could not be created.');
+  return { text, images };
+}
+
+export async function forkClaudeChat({ id, cwd, before, session, title }, { read = getSessionMessages, copy = fork } = {}) {
+  const active = () => session?.outbox?.all().map(e => e.id) ?? [];
+  const wasActive = active();
+  const rows = await read(id, { dir: cwd, includeSystemMessages: true });
+  const activeIds = new Set([...wasActive, ...active()]);
+  let end = rows.length;
+  let draft = null;
+  if (before) {
+    end = rows.findIndex(row => row.uuid === before);
+    if (end < 0) throw new Error(missing);
+    const row = rows[end];
+    const prompt = adaptHistory([row]).find(ev => ev.kind === 'user-text' && !ev.parent && !ev.origin && !ev.command && !ev.bash);
+    if (!prompt) throw new Error(missing);
+    if (prompt.documents) throw new Error('This message contains a document that cannot be restored to the composer.');
+    const blocks = Array.isArray(row.message?.content) ? row.message.content : [];
+    const text = prompt.images && !blocks.some(b => b.type === 'text' && b.text?.trim()) ? '' : prompt.text;
+    draft = draftOf(text, blocks.filter(b => b.type === 'image' && b.source?.type === 'base64').map(b => ({ mediaType: b.source.media_type, data: b.source.data })), prompt.images);
+  } else {
+    const at = rows.findIndex(row => activeIds.has(row.uuid));
+    if (at >= 0) end = at;
+    else if (session?.turnInFlight?.() && !activeIds.size) throw new Error(pending);
+  }
+  // A fresh first-message draft has no earlier conversation, including when startup records precede it.
+  const prior = rows.slice(0, end);
+  if (!prior.some(row => row.type === 'assistant' || row.type === 'user')) {
+    if (!draft) throw new Error(noReply);
+    return { id: null, draft };
+  }
+  const last = draft ? prior.at(-1) : prior.findLast(row => row.type === 'assistant' && !row.parent_tool_use_id
+    && (row.message?.stop_reason === 'end_turn' || (!row.message?.stop_reason && (typeof row.message?.content === 'string' ? row.message.content.trim()
+      : row.message?.content?.some(b => b.type === 'text' && b.text?.trim()) && !row.message.content.some(b => b.type === 'tool_use')))));
+  if (!last && !draft) throw new Error(noReply);
+  if (!last?.uuid) throw new Error(pending);
+  const result = await copy(id, cwd, { upToMessageId: last.uuid, title });
+  if (!result.ok) throw new Error(result.message || 'Claude could not fork this chat.');
+  return { id: result.sessionId, draft, model: prior.findLast(row => row.type === 'assistant')?.message?.model };
+}
+
+export async function forkCodexChat({ id, before, session, cwd, title, loadImage }, ask) {
+  // Canopy's live bubble id and Codex's persisted item id can differ. Both name the same opening prompt.
+  const sent = before && session?.sendTurns?.get(before);
+  if (sent && !sent.first) throw new Error('Fork from the message that started this reply.');
+  let cursor, found = false, lastTurnId, draft = null;
+  do {
+    // The summary view includes the opening prompt and leaves large tool output on disk.
+    const page = await ask('thread/turns/list', { threadId: id, itemsView: 'summary', sortDirection: 'desc',
+      limit: before ? 30 : 2, ...(cursor && { cursor }) });
+    if (!Array.isArray(page?.data)) throw new Error(pending);
+    for (const turn of page.data) {
+      if (before && !found) {
+        const users = turn.items?.filter(i => i.type === 'userMessage') ?? [];
+        const item = sent?.turnId === turn.id ? users[0] : users.find(i => i.id === before || i.clientId === before);
+        if (!item) continue;
+        if (item !== users[0]) throw new Error('Fork from the message that started this reply.');
+        const content = item.content ?? [];
+        if (content.some(c => !['text', 'image', 'localImage'].includes(c.type))) throw new Error('This message contains an attachment that cannot be restored to the composer.');
+        const text = content.filter(c => c.type === 'text').map(c => c.text).join('\n');
+        const images = content.filter(c => c.type === 'image' || c.type === 'localImage');
+        const restored = [];
+        for (const image of images) {
+          if (image.type === 'localImage' && loadImage) {
+            const attachment = await loadImage(image.path);
+            if (!attachment) break;
+            restored.push(attachment);
+            continue;
+          }
+          const match = /^data:(image\/(?:png|jpeg|webp|gif));base64,([\s\S]+)$/i.exec(image.url ?? '');
+          if (!match) break;
+          restored.push({ mediaType: match[1], data: match[2] });
+        }
+        draft = draftOf(stripLeads(text), restored, images.length);
+        found = true;
+        continue;
+      }
+      if (turn.status !== 'completed' || turn.id === session?.active?.id) continue;
+      if (!turn.id) throw new Error(pending);
+      lastTurnId = turn.id;
+      break;
+    }
+    if (page.nextCursor && page.nextCursor === cursor) throw new Error(pending);
+    cursor = page.nextCursor;
+  } while (!lastTurnId && cursor);
+  if (before && !found) throw new Error(missing);
+  if (!lastTurnId) {
+    if (!draft) throw new Error(noReply);
+    return { id: null, draft };
+  }
+  const r = await ask('thread/fork', { threadId: id, lastTurnId, cwd, excludeTurns: true });
+  const child = r?.thread?.id;
+  if (!child || child === id) throw new Error('Codex did not return a new chat.');
+  // Older servers may ignore unfamiliar parameters. Never open a child that includes later messages.
+  const tail = await ask('thread/turns/list', { threadId: child, itemsView: 'summary', sortDirection: 'desc', limit: 1 });
+  if (tail?.data?.[0]?.id !== lastTurnId) {
+    await ask('thread/archive', { threadId: child });
+    throw new Error('This version of Codex did not fork at the selected reply. Update Codex and try again.');
+  }
+  await ask('thread/name/set', { threadId: child, name: title }).catch(() => {});
+  return { id: child, draft, model: r.model };
+}

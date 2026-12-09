@@ -1,0 +1,28 @@
+/* The new look's intro (new-look.tsx). */
+
+/* Page turn: the loading screen's logo lifts its three tiers apart, flips them over one after another like pages,
+   and closes up again. */
+.nl-turn svg { overflow: visible; }
+.nl-turn path { transform-box: fill-box; transform-origin: 50% 50%; animation: nl-turn 1500ms cubic-bezier(.65, 0, .3, 1) var(--d) both; }
+.nl-turn path[data-tier="0"] { --dy: -70%; --d: 0ms; }
+.nl-turn path[data-tier="1"] { --dy: 0%; --d: 90ms; }
+.nl-turn path[data-tier="2"] { --dy: 70%; --d: 180ms; }
+@keyframes nl-turn {
+  0% { opacity: 0; transform: translateY(0) rotateX(0deg); }
+  10% { opacity: 1; transform: translateY(0) rotateX(0deg); }
+  30% { transform: translateY(var(--dy)) rotateX(0deg); }
+  72% { transform: translateY(var(--dy)) rotateX(360deg); }
+  90% { transform: translateY(calc(var(--dy) * -0.08)) rotateX(360deg); }
+  100% { opacity: 1; transform: translateY(0) rotateX(360deg); }
+}
+
+/* Then the loading screen opens out from the logo onto the app in its new look: a soft-edged hole that grows until
+   nothing of the old screen is left. */
+@property --nl-r { syntax: '<length>'; inherits: false; initial-value: -90px; }
+.nl-open {
+  mask-image: radial-gradient(circle at var(--nl-x) var(--nl-y), transparent var(--nl-r), black calc(var(--nl-r) + 90px));
+  animation: nl-open 1300ms cubic-bezier(.45, .05, .2, 1) forwards;
+}
+@keyframes nl-open { from { --nl-r: -90px; } to { --nl-r: var(--nl-end); } }
+
+@media (prefers-reduced-motion: reduce) { .nl-turn path, .nl-open { animation: none; } }

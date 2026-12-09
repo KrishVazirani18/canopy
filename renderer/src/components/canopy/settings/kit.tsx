@@ -308,9 +308,9 @@ export function Refresh({ busy, onClick }: { busy?: boolean; onClick?: () => voi
 
 export function Switch({ on, onChange, label, disabled }: { on: boolean; onChange: (v: boolean) => void; label: string; disabled?: boolean }) {
   return (
-    <button role="switch" aria-checked={on} aria-label={label} disabled={disabled} onClick={() => onChange(!on)}
+    <button data-slot="switch" role="switch" aria-checked={on} aria-label={label} disabled={disabled} onClick={() => onChange(!on)}
       className={cn('flex h-[22px] w-[38px] shrink-0 items-center rounded-full p-0.5 transition-colors disabled:opacity-50', on ? 'bg-foreground' : 'bg-muted-foreground/30')}>
-      <span className={cn('size-[18px] rounded-full bg-background shadow transition-transform duration-200 ease-drawer', on && 'translate-x-4')} />
+      <span data-slot="switch-thumb" className={cn('size-[18px] rounded-full bg-background shadow transition-transform duration-200 ease-drawer', on && 'translate-x-4')} />
     </button>
   );
 }

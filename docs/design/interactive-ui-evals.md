@@ -14,8 +14,8 @@ how long), any notes `show_widget` would have given back, and saves the widget's
 It spends real usage (a few dollars for the full set on Opus 5.5 at High). Run it when the
 descriptions (`src/core/widgets.mjs`) or the guide (`src/core/widget-guide.mjs`) change, not in `npm test`.
 
-`node scripts/widget-examples.mjs <results dir>` then puts the widgets Claude wrote into the Playground (Widgets), so
-they can be looked at in the real frame.
+`node scripts/widget-examples.mjs <results dir>` updates the Widgets preview. Open `?mock=show-widgets` in the UI
+harness to see those examples in the real frame.
 
 ## The prompts
 

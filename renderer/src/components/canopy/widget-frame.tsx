@@ -26,8 +26,9 @@ const shots = api as unknown as { widgetShot?: (sessionId: string | null, ref: s
 const PROTOCOL = '2026-01-26';
 const MAX_HEIGHT = 1600;       // past this the frame scrolls inside itself
 const ANSWER_GAP_MS = 1000;    // a widget answers at most this often
-const START_MS = 5000;         // a frame that has not said hello by now is not going to
+const START_MS = 5000;         // how long to wait before showing the startup fallback
 const EDGE = 2;                // the frame's page pads itself by this much so focus rings are not clipped (frame/page.css)
+const EMPTY_HEIGHT = EDGE * 2 + 2;
 
 type Rpc = { jsonrpc?: string; id?: number | string; method?: string; params?: Record<string, unknown> };
 
@@ -46,7 +47,7 @@ function useLook() {
   const [n, setN] = useState(0);
   useEffect(() => {
     const mo = new MutationObserver(() => setN((x) => x + 1));
-    mo.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-style', 'style'] });
+    mo.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-style', 'data-paper', 'data-paper-palette', 'style'] });
     return () => mo.disconnect();
   }, []);
   return n;
@@ -96,9 +97,10 @@ export function WidgetFrame({ callId, title, code, streaming, cut, live, onSend,
   const [memory] = useState(() => widgetMemory.get(callId));
   const near = useNear(box, live);
   const [ready, setReady] = useState(false);
-  const [height, setHeight] = useState<number | null>(memory?.h ?? reserve ?? null);
+  const [height, setHeight] = useState<number | null>(null);
   const [problems, setProblems] = useState<string[]>([]);
   const [dead, setDead] = useState(false);
+  const [empty, setEmpty] = useState(false);
   const [source, setSource] = useState(false);
   const [link, setLink] = useState<string | null>(null);
   const look = useLook();
@@ -140,6 +142,7 @@ export function WidgetFrame({ callId, title, code, streaming, cut, live, onSend,
         case 'ui/notifications/size-changed': {
           const h = Math.max(0, Math.min(MAX_HEIGHT, Math.ceil(Number(p.height) || 0)));
           setHeight(h);
+          if (h > EMPTY_HEIGHT) setEmpty(false);
           if (h > 0) widgetMemory.set(callId, { h });
           break;
         }
@@ -230,36 +233,39 @@ export function WidgetFrame({ callId, title, code, streaming, cut, live, onSend,
     return () => clearTimeout(t);
   }, [near, ready]);
   const whole = !streaming && !cut;
-  const [empty, setEmpty] = useState(false);
+  const measuredEmpty = height !== null && height <= EMPTY_HEIGHT;
   useEffect(() => {
-    if (!ready || !whole) return;
-    const t = setTimeout(() => setEmpty((height ?? 0) <= EDGE * 2 + 2), 1200);
+    // A hidden chat's frame may be ready without having had a layout yet.
+    if (!ready || !whole || !measuredEmpty) return;
+    const t = setTimeout(() => setEmpty(true), 1200);
     return () => clearTimeout(t);
-  }, [ready, whole, height]);
+  }, [ready, whole, measuredEmpty]);
 
   // The frame went away (its turn scrolled out of the pages shown): tell it first, as the protocol asks.
   useLayoutEffect(() => () => { post({ id: 'bye', method: 'ui/resource-teardown', params: { reason: 'closed' } }); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const failed = dead || empty;
+  const failed = (dead && !ready) || (whole && empty);
+  const layoutHeight = height ?? memory?.h ?? reserve;
   // Held whole: the skeleton stays until the frame has drawn the finished widget and said how tall it is. A widget
   // Claude was stopped in the middle of shows what arrived, as any other does.
-  const skeleton = !!holdWhole && !cut && !failed && (streaming || (height ?? 0) <= EDGE * 2 + 2);
+  const skeleton = !!holdWhole && !cut && !failed && (streaming || (layoutHeight ?? 0) <= EMPTY_HEIGHT);
   // The space the widget takes before its frame has said how tall it is: what it was last time, or nothing yet
   // for one being written now (it grows as it arrives), or a guess for a saved one never drawn on this Mac.
-  const reserved = skeleton ? 0 : height ?? (live ? 0 : 160);
+  const reserved = skeleton ? 0 : layoutHeight ?? (live ? 0 : 160);
   return (
     <div ref={box} data-widget={callId} className={cn('group/wf relative min-w-0', code && 'mb-7', className)}>
       {skeleton && <WidgetSkeleton />}
-      {failed ? (
+      {failed && (
         <div className="flex h-6 items-center gap-2 text-small text-faint">
           <span className="size-1.5 shrink-0 rounded-full bg-muted-foreground/40" />
           <span className="truncate">Couldn’t draw {title || 'this'}</span>
         </div>
-      ) : (
-        <iframe ref={frame} title={title || 'Widget'} sandbox="allow-scripts" referrerPolicy="no-referrer" srcDoc={near ? doc : undefined}
-          className="block border-0 bg-transparent" tabIndex={0}
-          style={{ height: Math.max(reserved, EDGE * 2), width: `calc(100% + ${EDGE * 2}px)`, margin: -EDGE, colorScheme: isDark() ? 'dark' : 'light' }} />
       )}
+      {/* Keep the frame mounted so a late handshake or size report can replace the fallback. */}
+      <iframe ref={frame} title={title || 'Widget'} sandbox="allow-scripts" referrerPolicy="no-referrer" srcDoc={near ? doc : undefined}
+        className={cn('block border-0 bg-transparent', failed && 'pointer-events-none absolute top-0 left-0 opacity-0')}
+        inert={failed} tabIndex={failed ? -1 : 0}
+        style={{ height: Math.max(failed ? 0 : reserved, EDGE * 2), width: `calc(100% + ${EDGE * 2}px)`, margin: -EDGE, colorScheme: isDark() ? 'dark' : 'light' }} />
       {/* The way to see what Claude wrote, like a table's buttons: out of the way until you hover, in a strip of room
           kept under the widget (mb-7 above), so it never sits on the text that follows. */}
       {code && (

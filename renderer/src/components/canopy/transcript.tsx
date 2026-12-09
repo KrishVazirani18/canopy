@@ -3,7 +3,9 @@
 //   "Worked for Ns" above the final answer → changed-file card.
 import { Fragment, createContext, memo, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import { AlertTriangleIcon, ChevronRightIcon, CornerDownRightIcon, FileDiffIcon, CopyIcon, CheckIcon, MessageCircleQuestionIcon, PencilIcon, RotateCcwIcon, SquareTerminalIcon } from 'lucide-react';
+import { AlertTriangleIcon, ChevronRightIcon, CornerDownRightIcon, FileDiffIcon, InfoIcon, CopyIcon, CheckIcon, MessageCircleQuestionIcon, PencilIcon, RotateCcwIcon, SquareTerminalIcon } from 'lucide-react';
+import { GitForkIcon } from 'lucide-react';
+import { forkChat } from '@/lib/fork-chat';
 import { toast } from 'sonner';
 import { Conversation, ConversationContent, ConversationScrollButton } from '@/components/ai-elements/conversation';
 import { useStickToBottomContext } from 'use-stick-to-bottom';
@@ -11,9 +13,9 @@ import { MessageResponse } from '@/components/ai-elements/message';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
-import { api, type Engine, type ImageAttachment } from '@/lib/api';
+import { api, type ImageAttachment } from '@/lib/api';
 import { widgetMemory } from '@/lib/widget-state';
-import { COMPACTING_STATUS, StoreContext, useStore, type Store, type AssistantItem, type CodeCall, type ErrorItem, type HandoffItem, type Item, type ThinkingItem, type ToolItem, type TurnItem, type UserItem } from '@/lib/store';
+import { COMPACTED_STATUS, COMPACTING_STATUS, StoreContext, useStore, type Store, type AssistantItem, type CodeCall, type ErrorItem, type HandoffItem, type Item, type ThinkingItem, type ToolItem, type TurnItem, type UserItem } from '@/lib/store';
 import { feature } from '@/lib/telemetry';
 import { ui, useUi } from '@/lib/ui';
 import { backgroundCount, editBlocked, filesLabel } from '@/lib/edit';
@@ -25,6 +27,7 @@ import { parseRunReport, type RunReport } from '@/lib/run-report';
 import { RunnableReplies } from './run-block';
 import { usePane } from '@/lib/pane';
 import { useHeld } from '@/lib/held';
+import { useBackgroundFinish, type BackgroundFinish } from '@/lib/chats';
 import { buildsOn, hiddenBy, isPlan, waitingPlan } from '@/lib/plan';
 import { useModelName } from '@/lib/turn-model';
 import { SignInAction } from './account-prompt';
@@ -38,7 +41,7 @@ import { Logo } from './logo';
 import { Reveal } from './reveal';
 import { SwitchLine } from './handoff-line';
 import { ComputerUseIcon } from './computer-use-icon';
-import { ForestIcon, type ForestKind } from './forest-icons';
+import { useTurnActivity } from './turn-activity';
 import { InTaskCard, ToolLogos } from './tool-logos';
 import { CODE_TOOL, EDIT_TOOLS, FORGET_TOOL, GUIDE_TOOL, LOOK_TOOL, READ_CHAT_TOOL, RECALL_TOOL, REMEMBER_TOOL, SHOW_TOOL, TASK_TOOL, ToolInputView, ToolResultView, clip, codeTitle, editStats, isImageView, mcpInfo, toolActivity, toolSummary, toolTitle } from './tool-details';
 import { ComputerUseFixLine, ComputerUseFixes } from './computer-use-fix';
@@ -49,7 +52,7 @@ import { MemoryRow } from './memory-row';
 // ---------- turn model ----------
 // `all` is the turn in the order it happened; `work` and `answer` are the two halves it is shown as.
 /** `before`: where the chat switched maker just before this turn ("Canopy switched from … → …", handoff-line.tsx). */
-type Turn = { key: string; user?: UserItem; all: Item[]; work: Item[]; answer: Item[]; end?: TurnItem; edits: ToolItem[]; startedAt: number; before?: HandoffItem[] };
+type Turn = { key: string; user?: UserItem; all: Item[]; work: Item[]; answer: Item[]; end?: TurnItem; edits: ToolItem[]; startedAt: number; before?: HandoffItem[]; backgroundFinish?: BackgroundFinish };
 
 /** Claude said something: assistant text that isn't an empty block. */
 const isSaid = (it: Item): it is AssistantItem => it.t === 'assistant' && !!it.text.trim();
@@ -474,6 +477,7 @@ function ThoughtText({ item }: { item: ThinkingItem }) {
 // bottom. When the turn ends, everything before the final answer folds into "Worked for 28s" (see WorkedFold).
 type Work = ToolItem | ThinkingItem;
 type Seg = { kind: 'said'; item: AssistantItem } | { kind: 'work'; key: string; items: Work[] } | { kind: 'steer'; item: UserItem } | { kind: 'other'; item: Item };
+const isPeerMessage = (sg: Seg) => (sg.kind === 'other' && isSentText(sg.item)) || (sg.kind === 'steer' && sg.item.peer != null);
 function segments(all: Item[]): Seg[] {
   const out: Seg[] = [];
   for (const it of all) {
@@ -525,125 +529,34 @@ function useDwell<T>(value: T, ms: number): T {
   return shown;
 }
 
-// The word for "working", picked per turn like the terminal's spinner ("Crunching… 13s", then "Sautéed for 45s").
-// Canopy's own list, all trees and forest, each with the forest icon that acts it out (grouped by icon). One per
-// turn, so it never flickers mid-turn: the same turn always gets the same word (seeded by the turn), live and in history.
-const VERBS: [string, string, ForestKind][] = [
-  ['Sprouting', 'Sprouted', 'sprout'], ['Germinating', 'Germinated', 'sprout'], ['Unfurling', 'Unfurled', 'sprout'],
-  ['Budding', 'Budded', 'sprout'], ['Sowing', 'Sowed', 'sprout'], ['Leafing out', 'Leafed out', 'sprout'],
-  ['Greening', 'Greened', 'sprout'], ['Seeding', 'Seeded', 'sprout'], ['Reseeding', 'Reseeded', 'sprout'],
-  ['Repotting', 'Repotted', 'sprout'], ['Seeding the meadow', 'Seeded the meadow', 'sprout'],
-  ['Scattering seeds', 'Scattered seeds', 'sprout'], ['Thawing', 'Thawed', 'sprout'],
-  ['Budding out', 'Budded out', 'sprout'], ['Fern-gazing', 'Fern-gazed', 'sprout'],
-  ['Unrolling fiddleheads', 'Unrolled fiddleheads', 'sprout'],
-  ['Leafing through', 'Leafed through', 'leaf'], ['Rustling', 'Rustled', 'leaf'], ['Swaying', 'Swayed', 'leaf'],
-  ['Raking leaves', 'Raked leaves', 'leaf'], ['Basking in dappled light', 'Basked in dappled light', 'leaf'],
-  ['Dappling', 'Dappled', 'leaf'], ['Whispering', 'Whispered', 'leaf'], ['Murmuring', 'Murmured', 'leaf'],
-  ['Fluttering', 'Fluttered', 'leaf'], ['Leaf-peeping', 'Leaf-peeped', 'leaf'],
-  ['Turning gold', 'Turned gold', 'leaf'], ['Changing color', 'Changed color', 'leaf'],
-  ['Branching out', 'Branched out', 'tree'], ['Taking root', 'Took root', 'tree'], ['Ripening', 'Ripened', 'tree'],
-  ['Rooting around', 'Rooted around', 'tree'], ['Growing rings', 'Grew rings', 'tree'],
-  ['Tapping the maples', 'Tapped the maples', 'tree'], ['Tapping sap', 'Tapped sap', 'tree'],
-  ['Boiling sap', 'Boiled sap', 'tree'], ['Sugaring', 'Sugared', 'tree'], ['Fruiting', 'Fruited', 'tree'],
-  ['Creaking', 'Creaked', 'tree'], ['Shedding bark', 'Shed bark', 'tree'],
-  ['Wintering over', 'Wintered over', 'tree'], ['Spreading roots', 'Spread roots', 'tree'],
-  ['Deepening roots', 'Deepened roots', 'tree'], ['Reaching skyward', 'Reached skyward', 'tree'],
-  ['Thickening the trunk', 'Thickened the trunk', 'tree'], ['Adding a ring', 'Added a ring', 'tree'],
-  ['Knotting', 'Knotted', 'tree'], ['Gnarling', 'Gnarled', 'tree'],
-  ['Networking the roots', 'Networked the roots', 'tree'], ['Trading nutrients', 'Traded nutrients', 'tree'],
-  ['Canopying', 'Canopied', 'tree'], ['Shading', 'Shaded', 'tree'], ['Sheltering', 'Sheltered', 'tree'],
-  ['Counting rings', 'Counted rings', 'tree'], ['Reading the bark', 'Read the bark', 'tree'],
-  ['Tree-hugging', 'Tree-hugged', 'tree'],
-  ['Foraging', 'Foraged', 'forest'], ['Wandering the woods', 'Wandered the woods', 'forest'],
-  ['Gathering moss', 'Gathered moss', 'forest'], ['Thinning the stand', 'Thinned the stand', 'forest'],
-  ['Roaming the grove', 'Roamed the grove', 'forest'],
-  ['Exploring the understory', 'Explored the understory', 'forest'], ['Picking berries', 'Picked berries', 'forest'],
-  ['Hunting mushrooms', 'Hunted mushrooms', 'forest'], ['Spreading spores', 'Spread spores', 'forest'],
-  ['Overgrowing', 'Overgrew', 'forest'], ['Rewilding', 'Rewilded', 'forest'],
-  ['Reforesting', 'Reforested', 'forest'], ['Afforesting', 'Afforested', 'forest'],
-  ['Underplanting', 'Underplanted', 'forest'], ['Mossing over', 'Mossed over', 'forest'],
-  ['Forest bathing', 'Forest bathed', 'forest'], ['Wandering the thicket', 'Wandered the thicket', 'forest'],
-  ['Blossoming', 'Blossomed', 'flower'], ['Grafting', 'Grafted', 'flower'], ['Pollinating', 'Pollinated', 'flower'],
-  ['Flowering', 'Flowered', 'flower'], ['Espaliering', 'Espaliered', 'flower'], ['Twining', 'Twined', 'flower'],
-  ['Climbing the trellis', 'Climbed the trellis', 'flower'], ['Vining', 'Vined', 'flower'],
-  ['Creeping', 'Crept', 'flower'],
-  ['Composting', 'Composted', 'shovel'], ['Pruning', 'Pruned', 'shovel'], ['Mulching', 'Mulched', 'shovel'],
-  ['Planting', 'Planted', 'shovel'], ['Tending', 'Tended', 'shovel'], ['Transplanting', 'Transplanted', 'shovel'],
-  ['Watering', 'Watered', 'shovel'], ['Weeding', 'Weeded', 'shovel'], ['Hedging', 'Hedged', 'shovel'],
-  ['Coppicing', 'Coppiced', 'shovel'], ['Pollarding', 'Pollarded', 'shovel'],
-  ['Feeding the soil', 'Fed the soil', 'shovel'], ['Tilling', 'Tilled', 'shovel'], ['Aerating', 'Aerated', 'shovel'],
-  ['Turning the compost', 'Turned the compost', 'shovel'],
-  ['Whittling', 'Whittled', 'axe'], ['Building a treehouse', 'Built a treehouse', 'axe'],
-  ['Chopping kindling', 'Chopped kindling', 'axe'], ['Stacking firewood', 'Stacked firewood', 'axe'],
-  ['Splitting logs', 'Split logs', 'axe'], ['Sawing', 'Sawed', 'axe'], ['Carving', 'Carved', 'axe'],
-  ['Sanding', 'Sanded', 'axe'], ['Seasoning the timber', 'Seasoned the timber', 'axe'],
-  ['Nursing a log', 'Nursed a log', 'axe'], ['Hollowing', 'Hollowed', 'axe'],
-  ['Gathering acorns', 'Gathered acorns', 'acorn'], ['Collecting pinecones', 'Collected pinecones', 'acorn'],
-  ['Gathering chestnuts', 'Gathered chestnuts', 'acorn'], ['Squirreling away', 'Squirreled away', 'acorn'],
-  ['Stashing acorns', 'Stashed acorns', 'acorn'],
-  ['Climbing', 'Climbed', 'squirrel'], ['Scaling the trunk', 'Scaled the trunk', 'squirrel'],
-  ['Shimmying up', 'Shimmied up', 'squirrel'], ['Burrowing', 'Burrowed', 'squirrel'],
-  ['Nesting', 'Nested', 'bird'], ['Perching', 'Perched', 'bird'], ['Birdwatching', 'Birdwatched', 'bird'],
-  ['Bushwhacking', 'Bushwhacked', 'trail'], ['Trailblazing', 'Trailblazed', 'trail'],
-  ['Clearing a path', 'Cleared a path', 'trail'], ['Blazing a trail', 'Blazed a trail', 'trail'],
-  ['Hiking', 'Hiked', 'trail'], ['Rambling', 'Rambled', 'trail'],
-  ['Tracking deer trails', 'Tracked deer trails', 'trail'], ['Following the creek', 'Followed the creek', 'trail'],
-  ['Crossing the brook', 'Crossed the brook', 'trail'],
-  ['Kindling a campfire', 'Kindled a campfire', 'campfire'],
-  ['Toasting marshmallows', 'Toasted marshmallows', 'campfire'],
-  ['Camping out', 'Camped out', 'camp'], ['Pitching a tent', 'Pitched a tent', 'camp'],
-  ['Stargazing through the leaves', 'Stargazed through the leaves', 'camp'],
-  ['Photosynthesizing', 'Photosynthesized', 'sun'], ['Soaking up sun', 'Soaked up sun', 'sun'],
-  ['Stretching toward the sun', 'Stretched toward the sun', 'sun'],
-  ['Drinking the rain', 'Drank the rain', 'rain'], ['Weathering the storm', 'Weathered the storm', 'rain'],
-  ['Catching the breeze', 'Caught the breeze', 'wind'], ['Bending in the wind', 'Bent in the wind', 'wind'],
-];
-function verbFor(turn: Turn) {
-  const seed = `${turn.user?.key ?? turn.key}:${turn.startedAt}`;
-  let h = 0;
-  for (let i = 0; i < seed.length; i++) h = (h * 31 + seed.charCodeAt(i)) | 0;
-  return VERBS[Math.abs(h) % VERBS.length];
-}
-
-/** The live line while Canopy condenses a long chat. It can take a minute and the turn would look stuck, so it says
- *  in plain words what is happening and that the chat carries on. */
-export function CompactingLine({ elapsed, engine }: { elapsed: number; engine: Engine }) {
+export function CompactingLine({ elapsed }: { elapsed: number }) {
   return (
-    <div className="flex min-w-0 flex-col gap-0.5 enter-fade [animation-duration:160ms]">
-      <div className="flex h-6 min-w-0 items-center gap-2 text-ui tabular-nums">
-        <span className="flex min-w-0 items-center gap-1.5">
-          <Logo className="breathe size-3.5 shrink-0 text-brand" />
-          <span className="shimmer-text truncate">{COMPACTING_STATUS}</span>
-        </span>
-        <span className="shrink-0 text-faint">{fmt(elapsed)}</span>
-      </div>
-      <p className="pl-5 text-small text-faint">
-        This chat got long, so Canopy is condensing the older messages into a short summary {engine === 'codex' ? 'Codex' : 'Claude'} can remember. It picks up right where it left off.
-      </p>
+    <div className="flex min-h-6 min-w-0 items-center gap-2 text-small text-muted-foreground">
+      <span>{withWordmark(COMPACTING_STATUS)}</span>
+      <span className="shrink-0 tabular-nums text-faint">{fmt(elapsed)}</span>
     </div>
   );
 }
 
 /** The live line at the bottom of a working turn: what Claude is doing right now, and for how long. */
 function StatusLine({ turn, status }: { turn: Turn; status: string }) {
-  const { engine } = useContext(StoreContext).meta;
   const current = lastOf(turn.all, (it): it is ToolItem | ThinkingItem | AssistantItem => it.t === 'tool' || it.t === 'thinking' || (it.t === 'assistant' && !!it.streaming));
   const computer = current?.t === 'tool' && isComputerUse(current.name) && (current.status === 'running' || current.status === 'approval');
   useTicker(!computer, turn.startedAt);
   // The turn's word and its icon, throughout. What a step is doing is said once, on its own line above ("Running: npm
   // test"); saying it here too read as the same line twice.
-  const [idle, , kind] = verbFor(turn);
-  const latest = status || idle;
-  const what = useDwell(latest, 700);
+  const { present, renderMark } = useTurnActivity(turn.user?.key ?? turn.key, turn.startedAt);
+  const held = useDwell(status, 700);
+  const detail = status === COMPACTING_STATUS || held === COMPACTING_STATUS ? status : held;
+  const what = detail || present;
   const elapsed = Math.max(0, Math.floor((Date.now() - turn.startedAt) / 1000));
   // The active Computer Use row already carries its action and clock; a second status repeats it.
   if (computer) return null;
-  // Condensing a long chat can take a minute and the turn looks stuck, so it says what is happening and that it is fine.
-  if (what === COMPACTING_STATUS) return <CompactingLine elapsed={elapsed} engine={engine} />;
+  if (what === COMPACTING_STATUS) return <CompactingLine elapsed={elapsed} />;
   return (
     <div className="flex h-6 min-w-0 items-center gap-2 text-ui tabular-nums">
       <span key={what} className="flex min-w-0 items-center gap-1.5 enter-fade [animation-duration:160ms]">
-        {what === idle && <ForestIcon kind={kind} className="text-muted-foreground" />}
+        {!detail && renderMark({ className: 'text-muted-foreground' })}
         <span className="shimmer-text truncate">{what}</span>
       </span>
       <span className="shrink-0 text-faint">{fmt(elapsed)}</span>
@@ -660,8 +573,12 @@ function turnTiming(turn: Turn) {
   let ms = turn.end?.ev.durationMs as number | undefined;
   const lastAt = turn.all.length ? Math.max(...turn.all.map((i) => i.at || 0)) : 0;
   if (!ms && hist && turn.user?.at && lastAt > turn.user.at) ms = lastAt - turn.user.at;
-  const doneAt = turn.end && !hist ? turn.end.at : lastAt;
+  const doneAt = turn.backgroundFinish?.at ?? (turn.end && !hist ? turn.end.at : lastAt);
   return { secs: ms ? Math.max(1, Math.round(ms / 1000)) : 0, doneAt };
+}
+
+function turnOutcome(turn: Turn) {
+  return turn.backgroundFinish?.status ?? (turn.end?.ev.interrupted ? 'Stopped' : turn.end?.ev.isError ? 'Failed' : 'Done');
 }
 
 /** The quiet line that closes a finished turn, like the terminal's "Baked for 6s · done 10:59 PM", with each part capitalized
@@ -672,11 +589,11 @@ function turnTiming(turn: Turn) {
 function DoneLine({ turn, timed = true }: { turn: Turn; timed?: boolean }) {
   const { secs, doneAt } = turnTiming(turn);
   const ran = useModelName(turn.end?.ev.model ?? lastOf(turn.all, isSaid)?.model);
-  const [, past, kind] = verbFor(turn);
+  const { past, renderMark } = useTurnActivity(turn.user?.key ?? turn.key, turn.startedAt);
+  const outcome = turnOutcome(turn);
   const parts = [
     timed && secs ? `${past} for ${fmt(secs)}` : null,
-    turn.end?.ev.interrupted ? 'Stopped' : null,
-    doneAt ? `Done ${time(doneAt)}` : null,
+    doneAt ? `${outcome} ${time(doneAt)}` : outcome === 'Done' ? null : outcome,
     ran || null,
   ].filter(Boolean);
   if (!parts.length) return null;
@@ -684,7 +601,7 @@ function DoneLine({ turn, timed = true }: { turn: Turn; timed?: boolean }) {
   const icon = timed && !!secs;
   return (
     <div className={cn('text-small text-faint tabular-nums', icon && 'flex items-center gap-1.5')}>
-      {icon && <ForestIcon kind={kind} still className="size-3" />}
+      {icon && renderMark({ still: true, className: 'size-3' })}
       <span>{parts.join(' · ')}</span>
     </div>
   );
@@ -788,12 +705,29 @@ function withWordmark(text: string): React.ReactNode {
     </span>, p]));
 }
 
+export function CompactedLine({ summary }: { summary?: string }) {
+  const label = <span>{withWordmark(COMPACTED_STATUS)}</span>;
+  const line = 'flex min-h-6 min-w-0 items-center gap-1 text-left text-small text-muted-foreground';
+  if (!summary) return <div className={line}>{label}</div>;
+  return (
+    <Collapsible>
+      <CollapsibleTrigger className={cn(line, 'group/n max-w-full rounded-sm hover:text-foreground focus-visible:outline-ring')}>
+        {label}<Chevron group="n" />
+      </CollapsibleTrigger>
+      <CollapsibleContent className="prose-reply prose-compact ml-2 mt-1 border-l border-hairline py-1 pl-4">
+        <MessageResponse>{clip(summary, 30000)}</MessageResponse>
+      </CollapsibleContent>
+    </Collapsible>
+  );
+}
+
 const AnswerItem = memo(function AnswerItem({ item, live, retry }: { item: Item; rev: number; live?: boolean; retry?: boolean }) {
   const store = useContext(StoreContext); // this chat's store (a Multi mode pane has its own)
   switch (item.t) {
     case 'assistant': return <StreamingReply item={item} live={live} />;
     case 'permission': return isPlan(item) ? <PlanCard item={item} /> : null;
     case 'notice':
+      if (item.compaction) return <CompactedLine summary={item.compaction.summary} />;
       // A notice reads like the work lines: one short, quiet line. A dot marks its tone, and if there's something
       // to do about it, one small button does it.
       return (
@@ -815,18 +749,6 @@ const AnswerItem = memo(function AnswerItem({ item, live, retry }: { item: Item;
           <div className="mb-2 flex h-4 items-center gap-1.5 text-small text-muted-foreground"><CornerDownRightIcon className="size-3.5" />Command output</div>
           <pre className="whitespace-pre-wrap break-words font-mono text-code">{item.text.trim() || 'No output'}</pre>
         </div>
-      );
-    case 'note':
-      return (
-        <Collapsible className="rounded-lg border bg-card">
-          <CollapsibleTrigger className="group/n flex h-9 w-full items-center gap-1.5 px-4 text-left text-small text-muted-foreground hover:text-foreground">
-            Earlier messages were summarized to free up space
-            <Chevron group="n" />
-          </CollapsibleTrigger>
-          <CollapsibleContent className="border-t border-hairline px-4 py-3 prose-reply prose-compact">
-            <MessageResponse>{clip(item.text, 30000)}</MessageResponse>
-          </CollapsibleContent>
-        </Collapsible>
       );
     case 'error':
       return (
@@ -1042,6 +964,9 @@ function BubbleEditor({ user, initial, className, bubble, onClose }: { user: Use
 /** A long paste is clamped to twelve lines so it doesn't push the reply screens away. Copy still copies all of it. */
 function BubbleView({ user, className, bubble, reserveActionSpace, onEdit }: { user: UserItem; className?: string; bubble: React.RefObject<HTMLDivElement | null>; reserveActionSpace: boolean; onEdit?: () => void }) {
   const store = useContext(StoreContext);
+  const pane = usePane();
+  const canFork = store.meta.sessionId && user.uuid && !user.fixed && !user.unsent && user.peer == null
+    && !(store.meta.engine === 'codex' && user.steered);
   // Files sent with it (a paragraph of @mentions, lib/file-mentions) show as cards above it, not as paths.
   const { text: words, files } = splitFiles(user.text);
   const body = useRef<HTMLDivElement>(null);
@@ -1126,6 +1051,15 @@ function BubbleView({ user, className, bubble, reserveActionSpace, onEdit }: { u
             </button>
           )}
           <CopyButton text={user.text} label="Copy message" reveal="group-hover/u:opacity-100" />
+          {canFork && <button type="button" title="Fork from here" aria-label="Fork from here"
+            onClick={() => {
+              // The next maker switch identifies the native session that owns this earlier message.
+              const nextSwitch = store.items.slice(store.items.indexOf(user) + 1).find((it): it is HandoffItem => it.t === 'handoff' && it.ev.dir === 'switch');
+              void forkChat(store.meta.sessionId!, store.cwd, user.uuid, pane.paneKey, nextSwitch?.ev.from?.id);
+            }}
+            className="flex size-6 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground">
+            <GitForkIcon className="size-3.5" />
+          </button>}
         </div>
       </div>
     </div>
@@ -1163,6 +1097,7 @@ function taskOf(turn: Turn, earlier = '') {
     title = word(c.input.title, 60) || title;
     status = word(c.input.status, 120) || status;
     if (c.input.done === true) doneAt = c.at || doneAt;
+    else if (c.input.status || c.input.title) doneAt = 0;
   }
   if (!title && !status) return null;
   return { title, status, startedAt: calls[0].at || turn.startedAt, doneAt };
@@ -1173,7 +1108,7 @@ function taskOf(turn: Turn, earlier = '') {
  *  is over. The status changes in place as Claude moves on, and a short line slides along the bottom while it works.
  *  The answer stays below the card. */
 type Task = NonNullable<ReturnType<typeof taskOf>>;
-function TaskCard({ task, turn, live, children }: { task: Task; turn: Turn; live: boolean; children?: React.ReactNode }) {
+function TaskCard({ task, turn, live, backgroundStatus, children }: { task: Task; turn: Turn; live: boolean; backgroundStatus?: string; children?: React.ReactNode }) {
   const working = live && !task.doneAt;
   useTicker(working, task.startedAt);
   const status = useDwell(task.status, 700);
@@ -1181,7 +1116,7 @@ function TaskCard({ task, turn, live, children }: { task: Task; turn: Turn; live
   // While it works the card starts open, showing the work; its title row folds it to that one line.
   const [liveOpen, setLiveOpen] = useFold(`task-live-${turn.key}`, true);
   const secs = Math.max(0, Math.floor((Date.now() - task.startedAt) / 1000));
-  const outcome = working ? status : turn.end?.ev.interrupted && !task.doneAt ? 'Stopped' : 'Done';
+  const outcome = backgroundStatus || (working ? status : task.doneAt && !turn.backgroundFinish ? 'Done' : turnOutcome(turn));
   const { secs: took } = turnTiming(turn);
   const head = (
     <>
@@ -1196,28 +1131,28 @@ function TaskCard({ task, turn, live, children }: { task: Task; turn: Turn; live
       <div data-task className="relative min-w-0 overflow-hidden rounded-xl border border-hairline text-ui">
         {working && children ? (
           <Collapsible open={liveOpen} onOpenChange={setLiveOpen}>
-            <CollapsibleTrigger className="group/w flex h-10 w-full min-w-0 items-center gap-2 px-3 text-left outline-none focus-visible:ring-1 focus-visible:ring-foreground/20">
+            <CollapsibleTrigger className="group/w flex h-8 w-full min-w-0 items-center gap-2 px-3 text-left outline-none focus-visible:ring-1 focus-visible:ring-foreground/20">
               {head}
               <Chevron group="w" />
               {secs > 0 && <span className="ml-auto shrink-0 pl-2 text-small tabular-nums text-faint">{fmt(secs)}</span>}
             </CollapsibleTrigger>
-            <CollapsibleContent className="task-fold border-t border-hairline"><div className="flex min-w-0 flex-col gap-3.5 px-3 pt-3 pb-3.5">{children}</div></CollapsibleContent>
+            <CollapsibleContent className="task-fold border-t border-hairline"><div className="flex min-w-0 flex-col gap-3.5 px-3 py-2">{children}</div></CollapsibleContent>
           </Collapsible>
         ) : working || !children ? (
-          <div className="flex h-10 min-w-0 items-center gap-2 px-3">
+          <div className="flex h-8 min-w-0 items-center gap-2 px-3">
             {head}
             {working && secs > 0 && <span className="ml-auto shrink-0 pl-2 text-small tabular-nums text-faint">{fmt(secs)}</span>}
           </div>
         ) : (
           // Over: the card is one line, and opening it shows the work as it happened.
           <Collapsible open={open} onOpenChange={setOpen}>
-            <CollapsibleTrigger className="group/w flex h-10 w-full min-w-0 items-center gap-2 px-3 text-left outline-none focus-visible:ring-1 focus-visible:ring-foreground/20">
+            <CollapsibleTrigger className="group/w flex h-8 w-full min-w-0 items-center gap-2 px-3 text-left outline-none focus-visible:ring-1 focus-visible:ring-foreground/20">
               {head}
               {took > 0 && <span className="shrink-0 text-faint">·</span>}
               {took > 0 && <span className="shrink-0 text-small tabular-nums text-faint">{fmt(took)}</span>}
               <Chevron group="w" />
             </CollapsibleTrigger>
-            <CollapsibleContent className="task-fold border-t border-hairline"><div className="flex min-w-0 flex-col gap-3.5 px-3 pt-3 pb-3.5">{children}</div></CollapsibleContent>
+            <CollapsibleContent className="task-fold border-t border-hairline"><div className="flex min-w-0 flex-col gap-3.5 px-3 py-2">{children}</div></CollapsibleContent>
           </Collapsible>
         )}
         {/* While it works, a short line slides along the card's bottom edge (the same bar as Home's running agents),
@@ -1240,7 +1175,7 @@ function WorkedFold({ turn, renderSeg }: { turn: Turn; renderSeg: (sg: Seg) => R
   return (
     <Collapsible open={open} onOpenChange={setOpen}>
       <CollapsibleTrigger className="group/w flex h-8 w-full min-w-0 items-center gap-1 border-b border-hairline text-left text-small text-faint outline-none hover:text-muted-foreground focus-visible:ring-1 focus-visible:ring-foreground/20">
-        <ToolLogos tools={turn.work.filter((it): it is ToolItem => it.t === 'tool')} className="mr-1" />
+        <ToolLogos leadWithCanopy tools={turn.work.filter((it): it is ToolItem => it.t === 'tool')} className="mr-1" />
         <span className="truncate tabular-nums">{secs ? `Worked for ${fmt(secs)}` : 'Worked'}</span>
         <Chevron group="w" />
       </CollapsibleTrigger>
@@ -1252,10 +1187,18 @@ function WorkedFold({ turn, renderSeg }: { turn: Turn; renderSeg: (sg: Seg) => R
   );
 }
 
-function TurnView({ turn, live, status, retry, asking, editable, taskTitle = '' }: { turn: Turn; live: boolean; status: string; retry: boolean; asking?: boolean; editable?: boolean; taskTitle?: string }) {
+/** Canopy's update card follows the request wherever it lands, including inside a running task. */
+function ChatUserBubble(props: React.ComponentProps<typeof UserBubble>) {
+  return isUpdateRequest(props.user.text)
+    ? <UpdateRequestBubble user={props.user} className={props.className} />
+    : <UserBubble {...props} />;
+}
+
+function TurnView({ turn, live, status, background, retry, asking, editable, taskTitle = '' }: { turn: Turn; live: boolean; status: string; background: number; retry: boolean; asking?: boolean; editable?: boolean; taskTitle?: string }) {
+  const backgroundStatus = background ? `${background} background ${background === 1 ? 'task' : 'tasks'} running` : undefined;
   // A turn that ended on a pick or a question for you was asking, not working: it gets no card (the work starts
   // after you answer, in the next turn, which keeps this title).
-  const asked = !live && !(turn.end?.ev.interrupted) && turn.all.some((it) => isShow(it) || (it.t === 'tool' && it.name === 'AskUserQuestion'));
+  const asked = !live && !(turn.end?.ev.interrupted) && turn.all.some((it) => (isShow(it) && !isSentText(it)) || (it.t === 'tool' && it.name === 'AskUserQuestion'));
   const reported = taskOf(turn, taskTitle);
   const task = reported && !(asked && !reported.doneAt) ? reported : null;
   const hist = !!(turn.user ?? turn.all[0])?.hist;
@@ -1277,15 +1220,18 @@ function TurnView({ turn, live, status, retry, asking, editable, taskTitle = '' 
   const writing = live && segs.at(-1)?.kind === 'said' && (segs.at(-1) as { item: AssistantItem }).item.streaming;
   // Under a task card while it runs: everything up to the last step. What Claude writes after it (the answer, as far
   // as anyone can tell yet) sits below the card, where it stays when the work folds, so nothing jumps at the end.
-  const lastWork = segs.reduce((at, sg, i) => (sg.kind === 'work' ? i : at), -1);
-  const housed = segs.slice(0, lastWork + 1);
+  const lastWork = task && (live || paused) ? segs.reduce((at, sg, i) => (sg.kind === 'work' ? i : at), -1) : -1;
+  const beforeLastStep = segs.slice(0, lastWork + 1);
+  // A later step mustn't pull a visible chat exchange inside the fold. Keep the same order after completion.
+  const housed = beforeLastStep.filter((sg) => !isPeerMessage(sg));
+  const outside = lastWork < 0 ? segs : [...beforeLastStep.filter(isPeerMessage), ...segs.slice(lastWork + 1)];
   const renderSeg = (sg: Seg) => sg.kind === 'said'
     ? <AnswerItem key={sg.item.key} item={sg.item} rev={sg.item.rev} live={live} />
     // Your message's usual distance from Claude's (20px) inside the reply's tighter rhythm (14px).
     : sg.kind === 'steer'
       ? sg.item.peer != null
         ? <ReceivedText key={sg.item.key} user={sg.item} className="my-1.5" />
-        : <UserBubble key={sg.item.key} user={sg.item} className={cn('my-1.5', !sg.item.hist && Date.now() - sg.item.at < 2000 && 'send-in')} />
+        : <ChatUserBubble key={sg.item.key} user={sg.item} className={cn('my-1.5', !sg.item.hist && Date.now() - sg.item.at < 2000 && 'send-in')} />
     : sg.kind === 'work'
       ? <WorkRun key={sg.key} id={sg.key} items={sg.items} revs={sg.items.map((t) => t.rev).join('.')} />
       : <AnswerItem key={sg.item.key} item={sg.item} rev={sg.item.rev} live={live} retry={sg.item === lastError} />;
@@ -1295,12 +1241,10 @@ function TurnView({ turn, live, status, retry, asking, editable, taskTitle = '' 
       {/* A message from another of your chats: a text on Claude's side, from that chat, not a bubble of yours. */}
       {turn.user && (turn.user.peer != null
         ? <ReceivedText user={turn.user} />
-        : isUpdateRequest(turn.user.text)
-        ? <UpdateRequestBubble user={turn.user} className={cn(sending && 'send-in')} />
         : parseRunReport(turn.user.text)
         ? <RunReportBubble user={turn.user} report={parseRunReport(turn.user.text)!} className={cn(sending && 'send-in')} />
         // Reserve enough room for the floating buttons before hover or a task card appears.
-        : <UserBubble user={turn.user} className={cn(sending && 'send-in')} editable={editable} reserveActionSpace />)}
+        : <ChatUserBubble user={turn.user} className={cn(sending && 'send-in')} editable={editable} reserveActionSpace />)}
       {/* Claude asked you something mid-reply: what it wrote so far dims (it's a lead-in, not the answer) and a quiet line
           says it's waiting on you. The answer comes after you pick, in this same reply. */}
       <WholeWidgets.Provider value={!!turn.user && isUpdateRequest(turn.user.text)}>
@@ -1312,9 +1256,9 @@ function TurnView({ turn, live, status, retry, asking, editable, taskTitle = '' 
             {live && !asking && !writing && !paused && <StatusLine turn={turn} status={status} />}
           </TaskCard>
         ) : task ? (
-          <TaskCard task={task} turn={turn} live={false}>{folded ? segments(turn.work.filter((it) => !isShow(it) && it.t !== 'user')).map(renderSeg) : null}</TaskCard>
+          <TaskCard task={task} turn={turn} live={false} backgroundStatus={backgroundStatus}>{folded ? segments(turn.work.filter((it) => !isShow(it) && it.t !== 'user')).map(renderSeg) : null}</TaskCard>
         ) : folded && <WorkedFold turn={turn} renderSeg={renderSeg} />}
-        {(task && (live || paused) ? segs.slice(housed.length) : segs).map(renderSeg)}
+        {outside.map(renderSeg)}
         {live && asking ? (
           <div data-paused className="flex h-6 min-w-0 items-center gap-2 text-ui text-muted-foreground enter-fade">
             <MessageCircleQuestionIcon className="size-4 shrink-0" />Waiting for your answer below
@@ -1323,7 +1267,9 @@ function TurnView({ turn, live, status, retry, asking, editable, taskTitle = '' 
         {!live && !paused && <ChangeChips edits={turn.edits} className={cn(fresh && 'enter-up [--rise:4px]')} />}
         {!live && !paused && (
           <div className="-mt-1 flex h-6 items-center gap-1.5">
-            <DoneLine turn={turn} timed={!folded} />
+            {backgroundStatus
+              ? !task && <span className="text-small text-muted-foreground">{backgroundStatus}</span>
+              : <DoneLine turn={turn} timed={!folded} />}
             {answerText && <CopyButton text={answerText} label="Copy reply" reveal="group-hover/a:opacity-100" />}
           </div>
         )}
@@ -1515,6 +1461,7 @@ function ShowEarlier({ hidden, onShow }: { hidden: number; onShow: (paged: boole
 export function Transcript() {
   const store = useStore();
   const { items, meta } = store;
+  const lastFinish = useBackgroundFinish(meta.sessionId);
   // The terminal view has the conversation while it is open (the main chat only: panes have no terminal).
   const { terminalLive } = useUi();
   const { multi } = usePane();
@@ -1551,12 +1498,17 @@ export function Transcript() {
               // The latest task title of the turns before this one, for a turn that reports only a status.
               let taskTitle = '';
               for (let j = i - 1; j >= 0 && !taskTitle; j--) taskTitle = taskOf(visible[j])?.title ?? '';
-              const live = meta.busy && last && !t.end;
+              // A helper can wake the foreground turn again without a new user message.
+              const live = meta.busy && last && !t.end?.ev.plan;
+              // The host also keeps the latest result for a pane reopened after its helpers finished.
+              t.backgroundFinish = t.end?.backgroundFinish;
+              if (!t.backgroundFinish && last && !meta.busy && lastFinish && t.startedAt <= lastFinish.at) t.backgroundFinish = lastFinish;
+              const background = last && !meta.busy ? backgroundCount(meta.tasks, false) : 0;
               // "Try again" resends the last prompt, so offer it only on the turn that prompt started, once Claude has stopped.
               // Not while another app has the chat open (lib/held): it would only be refused again.
               const retry = last && !meta.busy && !elsewhere && !!meta.lastPrompt && t.user?.text === meta.lastPrompt.text;
               const editable = !!t.user && !editBlocked(t.user, { wall: store.wall, terminal: terminalLive && !multi, loading: meta.loading || store.cutPending, engine: meta.engine });
-              const view = <TurnView key={t.key} turn={t} live={live} status={live ? meta.status : ''} retry={retry} asking={live && asking} editable={editable} taskTitle={taskTitle} />;
+              const view = <TurnView key={t.key} turn={t} live={live} status={live ? meta.status : ''} background={background} retry={retry} asking={live && asking} editable={editable} taskTitle={taskTitle} />;
               return t.before ? <Fragment key={t.key}>{t.before.map((h) => <SwitchLine key={h.key} ev={h.ev} />)}{view}</Fragment> : view;
             })}
             {tail.map((h) => <SwitchLine key={h.key} ev={h.ev} />)}

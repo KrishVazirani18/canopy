@@ -1,11 +1,11 @@
-// Today at a glance, for the strip at the bottom of Home: in quarter hours, how long Claude was working (any chat,
+// Today at a glance, for the strip at the bottom of Home: in quarter hours, how long the engines worked (any chat,
 // its agents included; two at once count once, so a quarter hour never holds more than 15 minutes), what it cost, and
 // how many chats. Read from the transcripts Claude Code writes, so it covers the whole day, not just since Canopy
-// started; Home's live spans (`extra`) fill in what's running right now, between rows.
+// started. Codex rollouts supply its saved turns and token usage; Home's live spans fill in work still in flight.
 //
 // Working time from a transcript: from each row to the next, unless the first ended a turn (Claude replied and
 // stopped, or you interrupted it). A stretch longer than GAP between two rows isn't counted: that's a wait (an
-// approval left open), not work. Cost: each reply priced as in chat-cost.mjs, at the time it landed.
+// approval left open), not work. Cost: each reply priced as in chat-cost.mjs, when it first arrived.
 //
 // Files are read incrementally and remembered, so a refresh reads only new lines.
 //
@@ -15,6 +15,7 @@
 import { open, readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { replyCost } from './chat-cost.mjs';
+import { codexActivity } from './codex-activity.mjs';
 import { configHome } from './core/env.mjs';
 
 const MIN = 60_000, DAY = 24 * 60 * MIN;
@@ -48,9 +49,10 @@ async function startAt(fh, size, from) {
     const pos = Math.max(0, end - win);
     const buf = Buffer.alloc(end - pos);
     await fh.read(buf, 0, buf.length, pos);
-    const text = buf.toString('utf8');
-    const first = pos === 0 ? 0 : text.indexOf('\n') + 1; // the line cut off at the chunk's start is read with the next one
-    if (pos > 0 && first === 0) { win *= 2; continue; } // one line longer than the window (a pasted image): look wider
+    const first = pos === 0 ? 0 : buf.indexOf(10) + 1;
+    // A newline at the very end still leaves no complete row. Widen the read instead of retrying the same bytes.
+    if (pos > 0 && (first === 0 || first === buf.length)) { win *= 2; continue; }
+    const text = buf.toString('latin1'); // one character per byte, even when a window starts inside a UTF-8 character
     // The chunk's earliest dated row decides: from before `from`, start there; otherwise keep walking back.
     let at = first;
     while (at < text.length) {
@@ -58,13 +60,13 @@ async function startAt(fh, size, from) {
       const line = text.slice(at, nl < 0 ? text.length : nl);
       if (ROW.test(line) && line.includes('"timestamp"')) {
         let t = NaN; try { t = Date.parse(JSON.parse(line).timestamp); } catch {}
-        if (Number.isFinite(t)) { if (t < from) return pos + Buffer.byteLength(text.slice(0, at)); break; }
+        if (Number.isFinite(t)) { if (t < from) return pos + at; break; }
       }
       if (nl < 0) break;
       at = nl + 1;
     }
     if (pos === 0) return 0;
-    end = pos + Buffer.byteLength(text.slice(0, first));
+    end = pos + first;
     win = CHUNK / 2;
   }
   return 0;
@@ -96,8 +98,11 @@ async function readFile(file, size, keepFrom, coldFrom = keepFrom, cache = files
           const m = r.message;
           const ends = r.type === 'assistant' ? ENDS.has(m?.stop_reason) : r.type === 'user' && rowText(m).startsWith('[Request interrupted');
           f.prev = { at, ends };
-          // One reply is logged as several rows (one per block) with the same id; the last one has the final usage.
-          if (r.type === 'assistant' && m?.usage) f.costs.set(m.id ?? r.uuid, { usd: replyCost(m.model, m.usage), at });
+          // The final block has the latest usage. Keep the first block's time so later copies cannot move spend.
+          if (r.type === 'assistant' && m?.usage) {
+            const id = m.id ?? r.uuid;
+            f.costs.set(id, { usd: replyCost(m.model, m.usage), at: f.costs.get(id)?.at ?? at });
+          }
         }
       }
     } finally { await fh.close(); }
@@ -160,7 +165,7 @@ function union(runs) {
  * busy is in ms; slots run to the next midnight (later ones are empty). extra: [{ chat, from, to }] stretches known
  * to be work that the transcripts may not show yet.
  * attribute: (chat, at) => an account's id, for the reply that landed in that chat at that time. When given, the
- * answer also has `byAccount: { id: dollars }`, which adds up to `cost`: with one account the two are the same number.
+ * answer also has `byAccount: { id: dollars }` for Claude's portion. Home supplies `codexHome` for Codex's totals too.
  */
 export function dayActivity(opts) {
   // One at a time: the reads share one memory of how far each file was read, and Home and the Usage tab both ask.
@@ -171,7 +176,7 @@ export function dayActivity(opts) {
 }
 let reading = Promise.resolve();
 
-async function readDay({ since, now = Date.now(), configDir = configHome(), extra = [], attribute }) {
+async function readDay({ since, now = Date.now(), configDir = configHome(), codexHome, extra = [], attribute }) {
   const end = new Date(since); end.setDate(end.getDate() + 1); // next midnight (a DST day has 92 or 100 quarter hours)
   const count = Math.round((end.getTime() - since) / SLOT);
   const slots = Array.from({ length: count }, () => ({ busy: 0, cost: 0, chats: new Set() }));
@@ -180,6 +185,12 @@ async function readDay({ since, now = Date.now(), configDir = configHome(), extr
   const put = (chat, a, b) => { [a, b] = clip(a, b); if (b > a) { if (!byChat.has(chat)) byChat.set(chat, []); byChat.get(chat).push([a, b]); } };
   let cost = 0;
   const byAccount = typeof attribute === 'function' ? new Map() : null;
+  const putCost = (chat, at, usd) => {
+    cost += usd ?? 0;
+    const slot = slots[Math.floor((at - since) / SLOT)];
+    if (slot) { slot.cost += usd ?? 0; slot.chats.add(chat); }
+  };
+  const codex = codexActivity(codexHome, { since });
   for (const s of await sources(path.join(configDir, 'projects'), since)) {
     // A first read only needs today (and a turn running into it). A file that cannot be read (gone since it was
     // listed, or not ours to open: a transcript `sudo claude` wrote) is left out, and the day is drawn from the rest.
@@ -187,12 +198,13 @@ async function readDay({ since, now = Date.now(), configDir = configHome(), extr
     for (const [a, b] of f.runs) if (b >= since) put(s.chat, a, b);
     for (const c of f.costs.values()) {
       if (c.at < since || c.at > now) continue;
-      cost += c.usd;
+      putCost(s.chat, c.at, c.usd);
       if (byAccount) { const id = accountOf(attribute, s.chat, c.at); byAccount.set(id, (byAccount.get(id) ?? 0) + c.usd); }
-      const i = Math.floor((c.at - since) / SLOT);
-      if (slots[i]) { slots[i].cost += c.usd; slots[i].chats.add(s.chat); }
     }
   }
+  const saved = await codex;
+  for (const x of saved.runs) put(x.chat, x.from, x.to);
+  for (const x of saved.costs) if (x.at <= now) putCost(x.chat, x.at, x.usd);
   for (const x of extra) put(x.chat, x.from, x.to ?? now);
   // Who was working in each quarter hour.
   for (const [chat, runs] of byChat) {

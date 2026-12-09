@@ -5,7 +5,7 @@ import { ChatHost } from '../../../chats.mjs';
 
 class Stub extends EventEmitter {
   constructor(opts) { super(); Object.assign(this, { cwd: opts.cwd, sessionId: opts.resume, busy: false, pending: new Map(), lifecycle: 'ready' }); }
-  send(text) { return { id: text }; }
+  send(text) { return { ok: true, id: text }; }
   async dispose() {}
 }
 
@@ -50,6 +50,7 @@ test('a queued message sent while its pane is cached reaches that pane store', a
   mock.timers.tick(120);
   const event = sent.find((e) => e.channel === 'session:event' && e.payload.kind === 'queue');
   assert.equal(event?.payload.sent.text, 'next message');
+  assert.equal(event.payload.sent.uuid, 'next message');
   assert.deepEqual(event.payload.queue, []);
 });
 

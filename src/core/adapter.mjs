@@ -167,7 +167,8 @@ function toolResult(b, m, parent, at, keepImages, single) {
     // The call returned but its work carries on in the background (backgrounded shell, async agent).
     if (r.backgroundTaskId != null || r.isAsync === true || r.status === 'async_launched') {
       ev.detached = true;
-      ev.taskId = r.backgroundTaskId ?? r.agentId ?? null;
+      ev.taskId = r.backgroundTaskId ?? r.agentId ?? r.taskId ?? null;
+      if (typeof r.taskId === 'string' && typeof r.runId === 'string' && r.runId.startsWith('wf_')) ev.workflowRunId = r.runId;
     }
     if (r.interrupted === true) ev.interrupted = true;
   }
@@ -270,16 +271,18 @@ function peerText(m) {
   const text = typeof c === 'string' ? c : Array.isArray(c) ? c.filter((b) => b?.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('\n') : '';
   return PEER_WRAP.exec(text)?.[1] ?? text;
 }
-// Live: Claude Code echoes it once it is taken up (a replay frame). A second copy of the same message says nothing.
-function livePeer(m, state) {
+// A message addressed to this chat can come from another session or from one of its own agents.
+function peerMessage(m, state, history) {
   if (m.parent_tool_use_id) return [];
+  const text = peerText(m);
+  if (!text.trim()) return [];
   if (state && m.uuid) {
     if (state.peers.has(m.uuid)) return [];
     state.peers.add(m.uuid);
   }
-  const text = peerText(m);
-  if (!text.trim()) return [];
-  return stamp([{ kind: 'user-text', text, images: 0, documents: 0, origin: 'peer', from: peerName(m.origin), fromAddr: peerAddr(m.origin) }], m, timeOf(m) ?? Date.now());
+  return stamp([{ kind: 'user-text', text, images: 0, documents: 0, origin: 'peer', from: peerName(m.origin), fromAddr: peerAddr(m.origin),
+    ...(typeof m.origin?.senderTaskId === 'string' && m.origin.senderTaskId && { senderTaskId: m.origin.senderTaskId }),
+    ...(m.isQueuedCommand === true && { steered: true }) }], m, timeOf(m) ?? (history ? null : Date.now()));
 }
 
 // A message from another chat that this one did not take: held for an approval, then let through or dropped.
@@ -314,7 +317,6 @@ function stamp(events, m, at) {
 }
 
 function liveUser(m, opts, state) {
-  if (m.origin?.kind === 'peer') return livePeer(m, state);
   const c = m.message?.content;
   const parent = m.parent_tool_use_id ?? null;
   const at = timeOf(m) ?? Date.now();
@@ -379,7 +381,6 @@ function historyUser(m, opts) {
     const ev = { kind: 'user-text', text: prompt.join('\n') || attachmentLabel(images, documents), images, documents };
     if (imageData.length) ev.imageData = imageData;
     if (origin?.kind && origin.kind !== 'human') ev.origin = origin.kind;
-    if (origin?.kind === 'peer') { ev.text = peerText(m); ev.from = peerName(origin); ev.fromAddr = peerAddr(origin); }
     // Sent while Claude was working and taken into that same turn (Claude Code saves it as a queued command). A
     // message that waited for the turn to end is saved as an ordinary prompt instead.
     if (m.isQueuedCommand === true) ev.steered = true;
@@ -438,7 +439,13 @@ function inputArrived(state, id) {
   for (const t of state.tools.values()) if (t.id === id) t.started = true;
 }
 
+export function isSubagentFrame(m) {
+  return !!(m.parent_tool_use_id || m.agent_id || m.agentId || m.parent_agent_id || m.isSidechain === true);
+}
+
 function assistantEvents(m, opts, state, history) {
+  // Agent output needs a tool row to attach to in the main transcript. An agent's own history opens on its own.
+  if (!m.parent_tool_use_id && !opts.subagent && isSubagentFrame(m)) return [];
   const msg = m.message ?? {};
   const at = timeOf(m) ?? (history ? null : Date.now());
   const common = { parent: m.parent_tool_use_id ?? null, uuid: m.uuid ?? null, at, messageId: msg.id ?? null, agentId: m.agent_id ?? null };
@@ -496,7 +503,7 @@ function partialInput(t) {
 }
 
 function streamEvents(m, opts, state) {
-  if (m.parent_tool_use_id) return []; // subagent deltas are not forwarded; full messages arrive later
+  if (isSubagentFrame(m)) return []; // subagent deltas are not forwarded; full messages arrive later
   const e = m.event;
   switch (e?.type) {
     case 'content_block_delta': {
@@ -789,9 +796,10 @@ function run(m, opts, state) {
       case 'stream_event': return streamEvents(m, opts, state);
       case 'assistant': return assistantEvents(m, opts, state, !!opts.history);
       case 'user':
-        // Replays are Claude Code confirming what the host sent, which the window already shows. The one that is
-        // news is a message another chat sent here.
-        if (m.isReplay) return !opts.history && m.origin?.kind === 'peer' ? livePeer(m, state) : [];
+        if (!m.parent_tool_use_id && !opts.subagent && isSubagentFrame(m)) return [];
+        // A saved peer row may be marked is_meta. It is the same message as the live delivery echo.
+        if (m.origin?.kind === 'peer' && !(opts.history && m.isReplay)) return peerMessage(m, state, opts.history);
+        if (m.isReplay) return [];
         return opts.history ? historyUser(m, opts) : liveUser(m, opts, state);
       case 'system': return systemEvents(m, opts, state);
       case 'result': return resultEvents(m, state);
@@ -888,7 +896,7 @@ export function adaptHistory(messages, opts = {}) {
   }
   // A call with no saved result never finished (stopped, crashed, app closed).
   for (const [id, { start, turn: startedIn }] of open) {
-    if (o.inFlight && startedIn === turn) continue;
+    if (o.inFlight && startedIn === turn) { start.inFlight = true; continue; }
     out.push({
       kind: 'tool-result', id, content: '', isError: true, interrupted: true, history: true,
       parent: start.parent ?? null, uuid: start.uuid ?? null, at: start.at ?? null,

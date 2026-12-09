@@ -7,7 +7,7 @@
 // The three columns are always there, side by side; an empty one rests with a quiet line in its own space.
 import { workflowProgress } from '@/lib/workflow-progress';
 import { useEffect, useRef, useState } from 'react';
-import { ArrowUpRightIcon, CheckIcon, SquareIcon, FileDiffIcon, GitPullRequestIcon } from 'lucide-react';
+import { ArrowUpRightIcon, CheckIcon, CircleAlertIcon, SquareIcon, FileDiffIcon, GitPullRequestIcon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { api, type HomeDay, type SessionSummary } from '@/lib/api';
 import { chats as chatStatus, useChatStatus } from '@/lib/chats';
@@ -213,17 +213,18 @@ function NeedCard({ c, title, project, now, i, hot }: CardProps) {
 
 type Agent = { key: string; label: string; phase: string | null; done: boolean };
 /** A chat's workflow agents, from Claude Code's journal; refreshed while it runs. */
-function useTeam(c: HomeChat, on: boolean) {
+function useTeam(c: HomeChat, taskId: string | undefined) {
   const [agents, setAgents] = useState<Agent[] | null>(null);
   const [phases, setPhases] = useState<string[]>([]);
   useEffect(() => {
-    if (!on || !api.workflowAgents) return;
+    setAgents(null); setPhases([]);
+    if (!taskId || !api.workflowAgents) return;
     let live = true;
-    const load = () => api.workflowAgents!(c.cwd, c.sessionId).then((r) => { if (live && r) { setAgents(r.agents); setPhases(r.phases ?? []); } }).catch(() => {});
+    const load = () => api.workflowAgents!(c.cwd, c.sessionId, taskId).then((r) => { if (live && r) { setAgents(r.agents); setPhases(r.phases ?? []); } }).catch(() => {});
     load();
     const id = setInterval(load, 3000);
     return () => { live = false; clearInterval(id); };
-  }, [on, c.cwd, c.sessionId]);
+  }, [taskId, c.cwd, c.sessionId]);
   return { agents, phases };
 }
 /** "scout:third-party" → "third party" */
@@ -244,9 +245,9 @@ function StopOnHover({ onStop, confirm }: { onStop: () => void; confirm: boolean
 }
 
 function WorkCard({ c, title, project, now, i, hot }: CardProps) {
-  const replying = c.state === 'working';
-  const workflow = c.work.some((w) => w.kind === 'workflow');
-  const { agents: team, phases } = useTeam(c, workflow);
+  const replying = c.replying ?? (c.state === 'working');
+  const workflow = c.work.filter((w) => w.kind === 'workflow').at(-1);
+  const { agents: team, phases } = useTeam(c, workflow?.id);
   const progress = workflow ? workflowProgress(team, phases, true) : null;
   const others = c.work.filter((w) => w.kind !== 'workflow');
   const line = replying ? (c.activity ?? 'Working')
@@ -279,7 +280,7 @@ function WorkCard({ c, title, project, now, i, hot }: CardProps) {
 }
 
 /** Something that finished today: a live chat with its result, or an earlier chat we only know the name of. */
-type Done = { id: string; cwd: string | null; title: string; project: string; at: number; unread?: boolean; stopped?: boolean; last?: string | null; files?: string[]; pr?: string | null };
+type Done = { id: string; cwd: string | null; title: string; project: string; at: number; unread?: boolean; stopped?: boolean; failed?: string | null; last?: string | null; files?: string[]; pr?: string | null };
 
 /** A finished chat: a card like the others, a step quieter, with what you got. */
 function DoneRow({ d, i, hot }: { d: Done; i: number } & Hot) {
@@ -289,15 +290,15 @@ function DoneRow({ d, i, hot }: { d: Done; i: number } & Hot) {
   return (
     <div {...opens(d.id, d.cwd)} style={{ animationDelay: `${120 + Math.min(i, 8) * 35}ms` }}
       className={cn('group/row relative flex min-h-[122px] cursor-pointer gap-3 px-4 py-3 enter-up [--rise:6px] transition-colors duration-150 hover:bg-foreground/[0.035]', lit && 'bg-foreground/[0.035]')}>
-      <span className={cn('mt-0.5 flex size-[18px] shrink-0 items-center justify-center rounded-full', d.stopped ? 'bg-foreground/[0.07] text-faint' : 'bg-good/[0.14] text-good')}>
-        {d.stopped ? <span className="size-1.5 rounded-[1px] bg-current" /> : <CheckIcon className="size-3" strokeWidth={2.75} />}
+      <span className={cn('mt-0.5 flex size-[18px] shrink-0 items-center justify-center rounded-full', d.stopped ? 'bg-foreground/[0.07] text-faint' : d.failed ? 'text-warn' : 'bg-good/[0.14] text-good')}>
+        {d.stopped ? <span className="size-1.5 rounded-[1px] bg-current" /> : d.failed ? <CircleAlertIcon className="size-4" /> : <CheckIcon className="size-3" strokeWidth={2.75} />}
       </span>
       <div className="min-w-0 flex-1">
         <div className="flex items-baseline gap-2">
           <span className="min-w-0 flex-1 truncate text-ui font-medium">{d.title}</span>
         </div>
-        <div className="mt-0.5 truncate text-small text-faint tabular-nums">{d.project}{d.stopped ? ' · stopped' : ''} · {clock(d.at)}</div>
-        {d.last && !d.stopped && <p className="mt-1.5 line-clamp-2 text-small text-muted-foreground">{plain(d.last)}</p>}
+        <div className="mt-0.5 truncate text-small text-faint tabular-nums">{d.project}{d.stopped ? ' · stopped' : d.failed ? ' · failed' : ''} · {clock(d.at)}</div>
+        {!d.stopped && (d.failed || d.last) && <p className="mt-1.5 line-clamp-2 text-small text-muted-foreground">{plain(d.failed || d.last || '')}</p>}
         {(d.pr || files.length > 0) && (
           <div className="mt-1.5 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-small text-muted-foreground">
             {d.pr && (
@@ -442,9 +443,10 @@ export function HomeView({ recents, chatsDir, userName, sample }: { recents: Rec
   // Until Canopy restarts onto Home's live feed, fall back on what the sidebar knows, so a running chat is never Done.
   const fromSidebar: HomeChat[] = sample ? [] : chatStatus.all().filter((s) => !(live ?? []).some((l) => l.sessionId === s.sessionId)).map((s) => {
     const mine = s.sessionId === meta.sessionId;
-    const running = (s.helpers ?? 0) + (mine ? meta.tasks.filter((t) => t.status === 'running' || t.status === 'pending').length : 0);
-    const state = mine && meta.busy ? 'working' : s.state;
-    return { sid: s.sid, sessionId: s.sessionId, cwd: s.cwd, title: null, state, unread: s.unread, active: s.active, activity: state === 'working' ? 'Working' : null,
+    const running = Math.max(s.helpers ?? 0, mine ? meta.tasks.filter((t) => t.status === 'running' || t.status === 'pending').length : 0);
+    const replying = mine ? meta.busy : s.state === 'working' && running === 0;
+    const state = s.state !== 'needs-you' && (replying || running > 0) ? 'working' : s.state;
+    return { sid: s.sid, sessionId: s.sessionId, cwd: s.cwd, title: null, state, replying, unread: s.unread, active: s.active, activity: replying ? 'Working' : null,
       turnAt: null, doneAt: null, stopped: false, last: null, ask: null, work: [], helpers: running };
   });
   const list = [...(live ?? []), ...fromSidebar];
@@ -459,7 +461,7 @@ export function HomeView({ recents, chatsDir, userName, sample }: { recents: Rec
   const earlier = recents.filter((r) => !seen.has(r.id) && r.updated >= today).slice(0, 12);
   const done: Done[] = [
     ...list.filter((c) => !busy.has(c.sessionId) && c.doneAt && c.doneAt >= today)
-      .map((c) => ({ id: c.sessionId, cwd: c.cwd, title: titleOf(c), project: projectOf(c.cwd, chatsDir), at: c.doneAt!, unread: c.unread, stopped: c.stopped, last: c.last, files: c.files, pr: c.pr })),
+      .map((c) => ({ id: c.sessionId, cwd: c.cwd, title: titleOf(c), project: projectOf(c.cwd, chatsDir), at: c.doneAt!, unread: c.unread, stopped: c.stopped, failed: c.failed, last: c.last, files: c.files, pr: c.pr })),
     ...earlier.map((r) => ({ id: r.id, cwd: r.dir, title: r.title, project: projectOf(r.dir, chatsDir), at: r.updated })),
   ].sort((a, b) => b.at - a.at);
   // Finished: an inbox of chats that finished and you haven't opened yet (or marked unread). Opening one clears it.

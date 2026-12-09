@@ -45,7 +45,7 @@ export function createAgents({ now = Date.now, rootThread = () => null } = {}) {
         for (const [k, v] of agents) { if (!isRunning(v.status)) { agents.delete(k); break; } }
         if (agents.size >= MAX_AGENTS) return null;
       }
-      a = { id, row: null, prompt: '', model: null, status: 'running', startedAt: now(), endedAt: null, lastTool: null, turnId: null, summary: null, heardAt: null, role: null };
+      a = { id, row: null, prompt: '', model: null, status: 'running', startedAt: now(), endedAt: null, lastTool: null, turnId: null, endedTurnId: null, summary: null, heardAt: null, role: null };
       agents.set(id, a);
     }
     return a;
@@ -56,7 +56,15 @@ export function createAgents({ now = Date.now, rootThread = () => null } = {}) {
     if (status && a.status !== status) {
       a.status = status;
       a.endedAt = isRunning(status) ? null : a.endedAt ?? now();
-      if (!isRunning(status)) a.turnId = null;
+      if (isRunning(status)) {
+        a.startedAt = now();
+        a.heardAt = null;
+        a.lastTool = null;
+        a.summary = null;
+      } else if (a.turnId) {
+        a.endedTurnId = a.turnId;
+        a.turnId = null;
+      }
       changed = true;
     }
     if (summary && a.summary !== summary) { a.summary = summary; changed = true; }
@@ -135,23 +143,26 @@ export function createAgents({ now = Date.now, rootThread = () => null } = {}) {
       try {
         const a = agents.get(id);
         if (!a) return false;
-        a.heardAt = now();
         const p = isObj(params) ? params : {};
+        const idOfTurn = str(p.turn?.id) || str(p.turnId);
+        // A late subscription can replay the last completed turn before the follow-up starts.
+        if (idOfTurn && idOfTurn === a.endedTurnId) return false;
         if (method === 'turn/started') {
           const turnId = str(p.turn?.id) || null;
           const changed = a.turnId !== turnId || a.status !== 'running';
-          a.turnId = turnId;
           setStatus(a, 'running');
+          a.turnId = turnId;
+          a.heardAt = now();
           return changed;
         }
         if (method === 'turn/completed') {
           if (a.turnId && p.turn?.id && p.turn.id !== a.turnId) return false;
           const st = str(p.turn?.status);
-          if (st === 'completed') return setStatus(a, 'completed');
-          if (st === 'failed') return setStatus(a, 'failed', firstLine(p.turn?.error?.message) || null);
-          if (st === 'interrupted') return setStatus(a, 'stopped');
-          return false;
+          if (!['completed', 'failed', 'interrupted'].includes(st)) return false;
+          if (idOfTurn) a.endedTurnId = idOfTurn;
+          return setStatus(a, st === 'interrupted' ? 'stopped' : st, st === 'failed' ? firstLine(p.turn?.error?.message) : null);
         }
+        a.heardAt = now();
         if (method === 'item/started' && isObj(p.item)) {
           const tool = TOOL_NAMES[p.item.type];
           if (!tool) return false;

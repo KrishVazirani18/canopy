@@ -582,6 +582,7 @@ test('the host: a question left open when its turn ends still needs you; a secon
   assert.equal(row().line, 'Asked you: Which word should the new second line say?');
   assert.equal(sent.filter(([c]) => c === 'chats:done').length, 0);
   assert.deepEqual(notes.map((n) => n.title.replace(/^.* (needs you|is done)$/, '$1')), ['needs you'], 'said once, when it was asked');
+  assert.equal(notes[0].body, 'Which word should the new second line say?');
 
   // Skipped with nothing running: the chat is idle.
   h.respond(sid, question.id, { action: 'deny' });

@@ -398,8 +398,8 @@ export class CodexSession extends EventEmitter {
   get pid() { return this.proc?.alive ? this.proc.pid : null; }
   // Truthy while a process exists (the host reads it as "started").
   get q() { return this.proc?.alive ? this.proc : null; }
-  get backgroundCount() { return 0; }
-  get working() { return this.busy || this.pending.size > 0; }
+  get backgroundCount() { return this.agents.running(); }
+  get working() { return this.busy || this.pending.size > 0 || this.backgroundCount > 0; }
   // What this chat started with, for the host to remember and hand back when the chat is opened again (as Session's):
   // whether it has Canopy Memory. Null until it has a conversation.
   get startedWith() { return this.sessionId ? { memory: !!this.memoryStore } : null; }
@@ -459,7 +459,7 @@ export class CodexSession extends EventEmitter {
   async recycle(why) {
     if (this.closed) return false;
     if (!this.proc && !this.opening) return false;
-    if (this.busy || this.pending.size) { this.restartWhenIdle = why ?? 'restart'; return false; }
+    if (this.working) { this.restartWhenIdle = why ?? 'restart'; return false; }
     const starting = this.opening;
     const proc = this.detach();
     this.clearTimer('warm');
@@ -1055,6 +1055,11 @@ export class CodexSession extends EventEmitter {
 
   event(ev) {
     if (!ev || this.closed) return;
+    // A reply, child agent or question can be the last thing holding a settings restart. Let the engine finish
+    // processing this event first: answering a question can start another turn in the same tick.
+    if (this.restartWhenIdle && (ev.kind === 'busy' || ev.kind === 'tasks' || ev.kind === 'permission-resolved') && !this.working) {
+      queueMicrotask(() => { if (this.restartWhenIdle && !this.working) this.fire(this.recycle(this.restartWhenIdle)); });
+    }
     if (ev.kind === 'turn-end') this.keepMemo();
     const gate = KIND_GATE[ev.kind];
     if (gate && !this.ext.has(gate)) return;
@@ -1185,7 +1190,7 @@ export class CodexSession extends EventEmitter {
   }
 
   emitBusy() {
-    this.event({ kind: 'busy', busy: this.busy, state: this.busy ? this.state : 'idle', queued: this.outbox.unstarted().length, background: 0 });
+    this.event({ kind: 'busy', busy: this.busy, state: this.busy ? this.state : 'idle', queued: this.outbox.unstarted().length, background: this.backgroundCount });
   }
 
   // Clear busy without an event yet, so the error rows that follow do not make the flag flap; announceIdle() reports it.
@@ -1292,7 +1297,6 @@ export class CodexSession extends EventEmitter {
   settle() {
     if (!this.busy || this.active || this.outbox.size) return;
     this.setBusy(false);
-    if (this.restartWhenIdle) this.fire(this.recycle(this.restartWhenIdle));
   }
 
   // Note which turn the messages of `active` went into (see sendTurns). The words are kept short: all they are ever

@@ -3,6 +3,7 @@
 // item and its ancestors so memoized components re-render precisely.
 // Notifications are batched to one per animation frame so streaming is smooth.
 import { createContext, useContext, useSyncExternalStore } from 'react';
+import type { BackgroundFinish } from './chats';
 import { api, type Answer, type CanopyEvent, type EarlierReply, type EditPreview, type EditReply, type EditRequest, type Engine, type ImageAttachment, type QueueReply } from './api';
 import { signInNotice, type NoticeAction } from './account-rules';
 import { cutItems, isBoundary, passesCut, toolsIn, turnsIn } from './edit';
@@ -29,6 +30,8 @@ export type UserItem = Base & {
   fixed?: boolean;
   /** Another of your chats sent this one the message: that chat's name ('' when it gave none). */
   peer?: string;
+  /** Set when the sender is a background agent of this chat. */
+  senderTaskId?: string;
   /** A fingerprint of that chat's address (a reply is sent to the address): matches a reply's `to` to the name above. */
   peerAddr?: string;
   /** Its send failed, so it never reached Claude Code. */
@@ -70,17 +73,18 @@ export type TaskInfo = {
 export type NoticeItem = Base & { t: 'notice'; text: string; level?: 'warn'; detail?: string;
   /** One button: send a prompt, or open the maker's sign-in (account-rules.ts). */ action?: NoticeAction;
   /** The conversation was summarized or cleared here: messages above it can no longer be edited. */ boundary?: boolean;
+  /** Some engines also send the summary for this boundary, separately from the notice. */
+  compaction?: { marker?: string | number; summary?: string };
   /** The dot's colour: error (red), warn (amber), good (green), info (grey). */ tone?: 'error' | 'warn' | 'good' | 'info';
   /** The sentence is Canopy talking about itself: show the wordmark where it says "Canopy". */ brand?: boolean };
 export type ErrorItem = Base & { t: 'error'; message: string; stderr?: string };
 export type CmdItem = Base & { t: 'cmd'; text: string };
-export type NoteItem = Base & { t: 'note'; text: string };
-export type TurnItem = Base & { t: 'turn'; ev: CanopyEvent };
+export type TurnItem = Base & { t: 'turn'; ev: CanopyEvent; backgroundFinish?: BackgroundFinish };
 export type RawItem = Base & { t: 'raw'; label: string; raw: unknown };
 /** Where a chat switched maker (`ev.dir` 'switch'): "Canopy switched from … → …", drawn above the turn after it, and
  *  a wall no edit reaches past (lib/edit.ts). Not content: see handoff-line.tsx. */
 export type HandoffItem = Base & { t: 'handoff'; ev: CanopyEvent };
-export type Item = UserItem | AssistantItem | ThinkingItem | ToolItem | PermissionItem | NoticeItem | ErrorItem | CmdItem | NoteItem | TurnItem | RawItem | HandoffItem;
+export type Item = UserItem | AssistantItem | ThinkingItem | ToolItem | PermissionItem | NoticeItem | ErrorItem | CmdItem | TurnItem | RawItem | HandoffItem;
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Dist<T> = T extends any ? Omit<T, 'key' | 'rev' | 'parent' | 'at'> : never;
@@ -110,6 +114,7 @@ export type Meta = {
   commands: { name: string; description?: string; argumentHint?: string }[];
   models: { value: string; displayName?: string; description?: string }[];
   lastPrompt: { text: string; images: unknown[] } | null;
+  fork?: { from: string; title: string; cwd: string; draftId?: string };
   loading: boolean;
   queue: QueuedMessage[];
   stats: { cost: number; workMs: number; turns: number; started: number | null };
@@ -134,16 +139,15 @@ const emptyMeta = (): Meta => ({
 // A few engine notices are reworded here, at the one place they enter the UI: the fixed prefixes the adapters keep
 // ('Rate limited', 'Auth: '), the frozen compaction notice, and sentences that name a setting by its key or say
 // "could not". Everything else an engine says arrives in its final words, the same from either maker's chat.
-/** The live status while Claude condenses a long chat ("compacting"). The status line knows it by this text and draws it
- *  with a plain explanation underneath. */
-export const COMPACTING_STATUS = 'Making room to keep going';
+export const COMPACTING_STATUS = 'Canopy is summarizing earlier messages';
+export const COMPACTED_STATUS = 'Canopy summarized earlier messages';
 const SETTING_NOUN: Record<string, string> = { permissionMode: 'permissions', model: 'the model', effort: 'effort', fast: 'fast mode', ultracode: 'Ultra', codeMode: 'Code Mode' };
 export function rewriteNotice(text: string): string {
   if (typeof text !== 'string') return text;
   if (text.startsWith('Rate limited')) return 'Rate limited. Retrying shortly.';
   if (text.startsWith('Auth: ')) return 'Claude Code needs you to sign in again.';
   if (text.startsWith('Bypass permissions is not enabled')) return 'Full Access is off for this chat. Turn on bypass permissions in Claude Code settings first.';
-  if (text === 'Conversation compacted') return 'Made room to keep going: Claude now remembers the earlier part of this chat as a short summary';
+  if (text === 'Conversation compacted') return COMPACTED_STATUS;
   if (text.startsWith('Interrupt failed')) return 'Couldn’t stop. Try again.';
   let m = text.match(/^Could not change (\w+): ([\s\S]*)$/);
   if (m) return `Couldn’t change ${SETTING_NOUN[m[1]] ?? m[1]}: ${m[2]}`;
@@ -247,6 +251,7 @@ export class Store {
   private seq = 0;
   private rawModels: Meta['models'] | null = null; // the picker as Claude Code sent it, before upkeep's fixups
   private tools = new Map<string, ToolItem>();
+  private peerUuids = new Set<string>();
   private taskRows = new Map<string, { text: string }>(); // background-task line per task, updated in place
   private perms = new Map<number, PermissionItem>();
   private live: AssistantItem | null = null;
@@ -325,6 +330,26 @@ export class Store {
     return false;
   }
 
+  private recordCompaction(summary?: string, marker?: string | number) {
+    if (!this.replaying && this.meta.status === COMPACTING_STATUS) this.setMeta({ status: '' });
+    for (let i = this.items.length - 1; i >= 0; i--) {
+      const item = this.items[i];
+      if (item.t === 'raw') continue;
+      if (item.t !== 'notice') break;
+      if (!item.compaction) {
+        if (item.boundary) break;
+        continue;
+      }
+      const previous = item.compaction;
+      if (marker != null && previous.marker != null && marker !== previous.marker) break;
+      if (summary && previous.summary && summary !== previous.summary) break;
+      previous.marker ??= marker;
+      if (summary && !previous.summary) { previous.summary = summary; this.touch(item); }
+      return;
+    }
+    this.push({ t: 'notice', text: COMPACTED_STATUS, boundary: true, compaction: { summary, marker } });
+  }
+
   private push<T extends Dist<Item>>(data: T, parentId?: string | null): T & Base {
     const item = { ...data, key: `i${++this.seq}`, rev: 0, at: (this.replaying && this.evAt) || Date.now(), hist: this.replaying || undefined } as unknown as Item;
     const parent = parentId ? this.tools.get(parentId) : undefined;
@@ -357,7 +382,7 @@ export class Store {
   refreshModels() { if (this.rawModels) this.setMeta({ models: applyModelFixups(this.rawModels) }); }
 
   reset() {
-    this.items = []; this.tools.clear(); this.perms.clear(); this.taskRows.clear();
+    this.items = []; this.tools.clear(); this.peerUuids.clear(); this.perms.clear(); this.taskRows.clear();
     this.brands = Object.create(null); this.brandVersion++;
     this.live = null; this.liveThinking = null;
     this.toldModel = undefined; this.ranModel = null;
@@ -409,6 +434,7 @@ export class Store {
     this.live = null; this.liveThinking = null;
     this.items = cut.kept;
     this.tools = toolsIn(cut.kept);
+    this.peerUuids = new Set(cut.kept.flatMap((it) => it.t === 'user' && it.peer != null && it.uuid ? [it.uuid] : []));
     const kept = new Set<unknown>(cut.kept);
     for (const [k, p] of this.perms) if (!kept.has(p)) this.perms.delete(k);
     for (const [k, row] of this.taskRows) if (!kept.has(row)) this.taskRows.delete(k);
@@ -606,7 +632,20 @@ export class Store {
       if (ev.kind === 'edit' && ev.id === this.cutting) { this.cutting = null; return; }
       if (!passesCut(ev.kind)) return;
     }
+    // A background agent can outlive the visible tool row that launched it.
+    if (ev.parent && !this.tools.has(ev.parent)
+      && (ev.kind === 'thinking' || ev.kind === 'assistant-text' || ev.kind === 'tool-start' || ev.kind === 'tool-result')) return;
+    if (ev.backgroundFinish && (ev.kind === 'tasks' || ev.kind === 'busy')) {
+      for (let i = this.items.length - 1; i >= 0; i--) {
+        const it = this.items[i];
+        if (it.t === 'user') break;
+        if (it.t === 'turn') { it.backgroundFinish = ev.backgroundFinish; this.touch(it); break; }
+      }
+    }
     switch (ev.kind) {
+      case 'fork-origin':
+        this.setMeta({ fork: { from: ev.from, title: ev.title, cwd: ev.cwd, draftId: ev.draftId } });
+        break;
       case 'init':
         this.learnBrands(catalogBrands(ev.mcp));
         this.setMeta({
@@ -681,10 +720,12 @@ export class Store {
         break;
       case 'message-start': break;
       case 'text-delta':
+        if (ev.parent || ev.agentId) break; // agent rows receive the complete block under their tool
         if (!this.live) this.live = this.push({ t: 'assistant', text: '', streaming: true, streamed: true });
         this.live.text += ev.text; this.touch(this.live);
         break;
       case 'thinking-delta':
+        if (ev.parent || ev.agentId) break;
         if (!this.liveThinking) this.liveThinking = this.push({ t: 'thinking', text: '', streaming: true });
         this.liveThinking.text += ev.text; this.touch(this.liveThinking);
         break;
@@ -712,7 +753,13 @@ export class Store {
         } else this.push({ t: 'assistant', text: ev.text, model: typeof ev.model === 'string' && ev.model ? ev.model : undefined, streaming: false }, ev.parent);
         break;
       case 'user-text': {
-        if (this.planEvent(ev, opts)) break;
+        if (ev.origin === 'peer') {
+          // A pane can receive the live echo just after loading the same message from disk.
+          if (typeof ev.uuid === 'string' && ev.uuid) {
+            if (this.peerUuids.has(ev.uuid)) break;
+            this.peerUuids.add(ev.uuid);
+          }
+        } else if (this.planEvent(ev, opts)) break;
         // History carries thumbnails (imageData); the bare "[2 images]" label is only a fallback for when it doesn't.
         const thumbs = Array.isArray(ev.imageData) ? ev.imageData as { mediaType: string; data: string }[] : undefined;
         const n = typeof ev.images === 'number' ? ev.images : 0;
@@ -721,6 +768,7 @@ export class Store {
           t: 'user', text, images: n, thumbs, uuid: typeof ev.uuid === 'string' ? ev.uuid : undefined,
           fixed: ev.command === true || ev.bash === true || !!ev.origin || undefined,
           peer: ev.origin === 'peer' ? String(ev.from ?? '') : undefined,
+          senderTaskId: ev.origin === 'peer' && typeof ev.senderTaskId === 'string' ? ev.senderTaskId : undefined,
           peerAddr: ev.origin === 'peer' && typeof ev.fromAddr === 'string' && ev.fromAddr ? ev.fromAddr : undefined,
           // An OpenAI chat's history says which messages went into a reply that was already running.
           steered: ev.steered === true || undefined,
@@ -737,7 +785,11 @@ export class Store {
         else this.reload?.();
         break;
       // Only a real compaction summary is worth showing; other echoes ("[Request interrupted by user]", tool notes) are noise.
-      case 'context-note': if (String(ev.text).startsWith('This session is being continued')) this.push({ t: 'note', text: ev.text }); break;
+      case 'context-note':
+        if (typeof ev.text === 'string' && ev.text.trim() && (ev.compact === true || ev.text.startsWith('This session is being continued'))) {
+          this.recordCompaction(ev.text);
+        }
+        break;
       case 'handoff': this.push({ t: 'handoff', ev }); break;
       case 'command-output': this.push({ t: 'cmd', text: ev.text }); break;
       case 'tool-input-partial': {
@@ -753,10 +805,13 @@ export class Store {
       }
       case 'tool-start': {
         if (this.planEvent(ev, opts)) break;
-        if (!ev.parent) this.endLive();
         const begun = this.tools.get(ev.id);
-        if (begun?.streaming) { begun.input = ev.input ?? {}; begun.icons = toolIcons(ev); begun.streaming = false; this.touch(begun); break; }
-        const item = this.push({ t: 'tool', id: ev.id, name: ev.name, input: ev.input ?? {}, icons: toolIcons(ev), status: opts.history ? 'done' : 'running', children: [] }, ev.parent) as ToolItem;
+        if (begun) {
+          if (begun.streaming) { begun.input = ev.input ?? {}; begun.icons = toolIcons(ev); begun.streaming = false; this.touch(begun); }
+          break;
+        }
+        if (!ev.parent) this.endLive();
+        const item = this.push({ t: 'tool', id: ev.id, name: ev.name, input: ev.input ?? {}, icons: toolIcons(ev), status: opts.history && !ev.inFlight ? 'done' : 'running', children: [] }, ev.parent) as ToolItem;
         this.tools.set(ev.id, item);
         break;
       }
@@ -800,6 +855,10 @@ export class Store {
       case 'tasks': this.setMeta({ tasks: Array.isArray(ev.tasks) ? ev.tasks as TaskInfo[] : [] }); break;
       case 'commands-changed': if (Array.isArray(ev.commands)) this.setMeta({ commands: ev.commands }); break;
       case 'notice': {
+        if (ev.code === 'compacted' || ev.text === 'Conversation compacted') {
+          this.recordCompaction(undefined, ev.uuid ?? ev.at);
+          break;
+        }
         // The same line again since your last message (a setting re-applied each time the chat opens, a mode cycled
         // past again) is said once, not stacked.
         // A turn that could not sign in says so in Canopy's words, with the way to fix it beside it.
@@ -808,7 +867,7 @@ export class Store {
         if (this.saidSinceYou(text)) break;
         this.push({
           t: 'notice', text, level: ev.level, tone: ev.level === 'warn' ? 'warn' : 'info', brand: !!ev.brand,
-          boundary: ev.code === 'compacted' || ev.code === 'conversation-reset' || undefined,
+          boundary: ev.code === 'conversation-reset' || undefined,
           ...(signIn?.action && { action: signIn.action }),
         });
         break;

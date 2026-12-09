@@ -12,6 +12,7 @@ import { UpdateRequired } from '@/components/canopy/update-required';
 import { CodexSignInSheet } from '@/components/canopy/codex-signin';
 import { HomeView } from '@/components/canopy/home-view';
 import { MultiView, focusedPaneChat, seedMulti, useMultiInfo } from '@/components/canopy/multi-view';
+import { resumeWorkspacePreview } from '@/playground/playground';
 import { Logo } from '@/components/canopy/logo';
 import { Palette } from '@/components/canopy/palette';
 import { SettingsDialog } from '@/components/canopy/settings-dialog';
@@ -31,6 +32,8 @@ import { claudeBlock, codexReady } from '@/lib/engine-rules';
 import { reorderAs } from '@/lib/chat-order';
 import { applyChoices, expectedEngine, rememberEngines, startModels } from '@/lib/engines';
 import { startReleases } from '@/lib/releases';
+import { NewLookIntro } from '@/components/canopy/new-look';
+import { WhatsNewDialog } from '@/components/canopy/whats-new';
 import type { Back, Move } from '@/lib/move';
 import { repin } from '@/lib/pins';
 import { startSignIn } from '@/lib/signin';
@@ -178,6 +181,19 @@ export default function App() {
   }, []);
   const { meta, items } = useStore();
   const { sidebar, inspector, view: mainView, multi } = useUi();
+  const [workspacePreview, setWorkspacePreview] = useState(resumeWorkspacePreview);
+  const previousWorkspace = useRef<'chat' | 'home'>('chat');
+  useEffect(() => {
+    if (mainView !== 'playground') previousWorkspace.current = mainView;
+  }, [mainView]);
+  const previewWorkspace = useCallback((active: boolean) => {
+    setWorkspacePreview(active);
+    if (active && ui.get().view === 'playground') ui.set({ view: previousWorkspace.current });
+  }, []);
+  const exitPlayground = useCallback(() => {
+    setWorkspacePreview(false);
+    if (ui.get().view === 'playground') ui.set({ view: 'chat' });
+  }, []);
   const [multiMounted, setMultiMounted] = useState(multi);
   const [switchingMode, setSwitchingMode] = useState(false);
   useEffect(() => {
@@ -189,7 +205,7 @@ export default function App() {
   const pane = useMultiInfo(); // Multi mode: the focused pane's chat
   // Toasts centre over the conversation, not the whole window (the sidebar takes the left of it).
   // Sheets centre beside the sidebar; during the first run there's no sidebar to make room for.
-  useEffect(() => { document.documentElement.style.setProperty('--canopy-sidebar', `${firstRun ? 0 : sidebar ? SIDEBAR_FULL : SIDEBAR_RAIL}px`); }, [sidebar, firstRun]);
+  useEffect(() => { document.documentElement.style.setProperty('--canopy-sidebar', `${firstRun ? 0 : sidebar && !multi ? SIDEBAR_FULL : SIDEBAR_RAIL}px`); }, [sidebar, multi, firstRun]);
   // While the first run is up, sheets opened from it (Claude Code's or Codex's sign-in) wear its look (index.css).
   useEffect(() => { if (firstRun) document.documentElement.dataset.firstRun = ''; else delete document.documentElement.dataset.firstRun; }, [firstRun]);
   const [rechecking, setRechecking] = useState(false);
@@ -214,9 +230,10 @@ export default function App() {
   }, [refresh]);
 
   const chatsDir = env?.chatsDir ?? null;
-  const inProject = !!cwd && cwd !== chatsDir;
+  const imported = sessions.some(s => s.imported && s.id === (opening ?? meta.sessionId) && s.cwd === cwd);
+  const inProject = !!cwd && cwd !== chatsDir && !imported;
   const chats: Project | null = useMemo(() => chatsDir
-    ? { dir: chatsDir, updated: 0, sessions: sessions.filter((s) => s.cwd === chatsDir).sort((a, b) => b.updated - a.updated) }
+    ? { dir: chatsDir, updated: 0, sessions: sessions.filter((s) => s.cwd === chatsDir || s.imported).sort((a, b) => b.updated - a.updated) }
     : null, [sessions, chatsDir]);
 
   const projects: Project[] = useMemo(() => groupProjects(sessions, saved, cwd, chatsDir), [sessions, saved, cwd, chatsDir]);
@@ -430,12 +447,16 @@ export default function App() {
   const newSession = useCallback((dir?: string) => {
     feature('chat_new');
     if (inMulti()) { ui.set({ view: 'chat' }); window.dispatchEvent(new CustomEvent('canopy:pane-new', { detail: { dir } })); return; }
-    const d = dir ?? cwd ?? chatsDir; if (d) openSession(d, null); else addProject();
-  }, [cwd, chatsDir, openSession, addProject]);
+    const d = dir ?? (imported ? chatsDir : cwd) ?? chatsDir; if (d) openSession(d, null); else addProject();
+  }, [cwd, chatsDir, imported, openSession, addProject]);
 
   // The Multi mode toggle. On: the chat you're in comes along into a pane, the sidebar folds to its rail (it comes
   // back as it was) and the side panel closes. Off: the main screen shows the chat you were in.
   const toggleMulti = useCallback(() => {
+    if (ui.get().multi && ui.get().view === 'home') {
+      ui.set({ view: 'chat' });
+      return;
+    }
     setSwitchingMode(true);
     if (!ui.get().multi) {
       setMultiMounted(true);
@@ -525,6 +546,20 @@ export default function App() {
     return () => window.removeEventListener('keydown', onEsc);
   }, []);
 
+  useEffect(() => {
+    if (!multi || !sidebar) return;
+    const dismiss = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]')) return;
+      if (e.target instanceof Element && e.target.closest('aside input')) return; // the chat rename field handles Esc
+      e.preventDefault();
+      e.stopPropagation();
+      ui.set({ sidebar: false });
+      document.getElementById('pane-sidebar-toggle')?.focus({ preventScroll: true });
+    };
+    window.addEventListener('keydown', dismiss, true);
+    return () => window.removeEventListener('keydown', dismiss, true);
+  }, [multi, sidebar]);
+
   // Keyboard shortcuts (lib/app-shortcuts.ts). Only in the app itself: the loading, setup and welcome screens have none.
   const inApp = view.name === 'main';
   useAppShortcuts({ inApp, newSession, toggleMulti, setSettingsOpen });
@@ -573,24 +608,28 @@ export default function App() {
     const showMulti = inPanes;
     const paneProject = pane.cwd && pane.cwd !== chatsDir ? projectName(pane.cwd) : null;
     const barTitle = mainView === 'home' ? 'Home' : showMulti ? (pane.cwd ? current?.title ?? (pane.sessionId ? 'Chat' : 'New chat') : '') : empty ? 'New chat' : title;
-    if (mainView === 'playground' && api.dev) body = <div className="flex h-full flex-col"><TitleBar title="Playground" project={null} /><Suspense fallback={null}><Playground /></Suspense></div>;
-    else body = (
+    body = (
       <div className="flex h-full flex-col">
         <TitleBar title={barTitle} naming={!showMulti && mainView !== 'home' && !empty && naming} project={mainView === 'home' ? null : showMulti ? paneProject : inProject ? projectName(cwd) : null}
           onRename={mainView !== 'home' && !showMulti && meta.sessionId ? async (t) => { await api.rename(meta.sessionId!, t, cwd ?? undefined); refresh(); } : undefined}
           onToggleMulti={toggleMulti}
           projects={mainView === 'chat' && !showMulti ? { dirs: projects.map((p) => p.dir), current: cwd, chatsDir, empty, onPick: (d) => newSession(d), onAdd: addProject } : undefined} />
-        <div className="relative flex min-h-0 flex-1">
+        <div className="relative flex min-h-0 flex-1 overflow-x-clip">
           {/* Sidebar collapse = ONE animation: this wrapper's width (it clips the fixed-width aside).
               <main> is flex-1 and fills the rest every frame, so both of its edges stay put and centred
               content glides. Don't replace this with a transform "curtain": <main>'s width changes too,
               so a transform makes centred content jump backwards first (measured frame by frame). */}
-          <div className={cn('relative h-full shrink-0 overflow-hidden duration-260 ease-pane motion-reduce:transition-none', switchingMode ? 'transition-none' : 'transition-[width]')} style={{ width: sidebar ? SIDEBAR_FULL : SIDEBAR_RAIL }}>
+          {/* In Multi mode only the rail takes up layout space. The same sidebar expands over the panes. */}
+          {multi && <div aria-hidden className="shrink-0" style={{ width: SIDEBAR_RAIL }} />}
+          <div className={cn('@container/sidebar h-full shrink-0 overflow-hidden duration-260 ease-pane motion-reduce:transition-none', multi ? 'absolute inset-y-0 left-0 z-40 bg-sidebar-solid' : 'relative', multi && sidebar && 'shadow-[1px_0_var(--sidebar-border),12px_0_32px_-16px_rgb(0_0_0/0.35)]', switchingMode ? 'transition-none' : 'transition-[width]')} style={{ width: sidebar ? SIDEBAR_FULL : SIDEBAR_RAIL }}>
             <Sidebar collapsed={!sidebar} home={mainView === 'home'} onHome={() => ui.set({ view: 'home' })} projects={projects} chats={chats} activeId={mainView === 'home' ? null : showMulti ? pane.sessionId : opening ?? meta.sessionId} activeDir={showMulti ? (pane.cwd !== chatsDir ? pane.cwd : null) : inProject ? cwd : null} account={{ name: me?.name || env?.userName || '', photo: me?.avatar ?? null }} healthy={!!env?.claudePath && env?.auth?.loggedIn !== false}
+              onToggleSidebar={multi ? () => ui.set({ sidebar: !sidebar }) : undefined}
               onNew={newSession} onSearch={() => ui.set({ palette: true })} onOpen={(d, id) => openChat(d, id)}
               onAddProject={addProject} onRemoveProject={closeProject} onReorderProjects={reorderProjects} onSettings={() => setSettingsOpen(true)} />
           </div>
           <main className="@container/main relative z-30 flex min-w-0 flex-1 flex-col overflow-hidden border-l border-sidebar-border bg-background [contain:layout_paint]"
+            onPointerDownCapture={() => { if (multi && sidebar) ui.set({ sidebar: false }); }}
+            onDropCapture={() => { if (multi && sidebar) ui.set({ sidebar: false }); }}
             onDragOver={(e) => { if (showMulti || !carriesChat(e.dataTransfer)) return; e.preventDefault(); e.dataTransfer.dropEffect = 'move'; if (!sideBySide) setSideBySide(true); }}
             onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setSideBySide(false); }}
             onDrop={(e) => { if (showMulti) return; const chat = draggedChat(e.dataTransfer); if (!chat) return; e.preventDefault(); dropChat(chat); }}>
@@ -624,6 +663,12 @@ export default function App() {
         <Palette projects={chats ? [...projects, chats] : projects} chatsDir={chatsDir} onNew={newSession} onOpen={(d, id) => openChat(d, id)} onAddProject={addProject} onSettings={() => setSettingsOpen(true)} />
       </div>
     );
+    if (api.dev && (mainView === 'playground' || workspacePreview)) {
+      body = <div className="flex h-full flex-col">
+        {!workspacePreview && <TitleBar title="Playground" project={null} />}
+        <Playground workspace={body} onWorkspace={previewWorkspace} onExit={exitPlayground} />
+      </div>;
+    }
   }
 
   return (
@@ -636,6 +681,9 @@ export default function App() {
       {/* After Settings, so it opens on top of it: the sign-in is usually asked for from there. */}
       <CodexSignInSheet />
       <Toaster position="top-center" offset={52} />
+      {/* once, for someone who used Canopy before Paper: the old look, then the new one (see new-look.tsx) */}
+      <NewLookIntro ready={view.name !== 'loading'} />
+      <WhatsNewDialog />
       {/* over everything: this version may no longer be used (see update-required.tsx) */}
       <UpdateRequired />
       {/* the first run: once, over the app (see useFirstRun) */}

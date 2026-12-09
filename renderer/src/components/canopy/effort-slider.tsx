@@ -58,8 +58,8 @@ export function EffortSlider({ index, isDefault, onChange, labels = LABELS, ultr
         onPointerUp={(e) => { if (drag != null) { onChange(nearest(fracAt(e.clientX))); setDrag(null); } }}
         onPointerCancel={() => setDrag(null)}
       >
-        <div className="absolute inset-x-0 top-1/2 h-[3px] -translate-y-1/2 rounded-full bg-muted-foreground/15" />
-        <div className="absolute inset-x-0 top-1/2 h-[3px] -translate-y-1/2 overflow-hidden rounded-full">
+        <div data-slot="effort-rail" className="absolute inset-x-0 top-1/2 h-[3px] -translate-y-1/2 rounded-full bg-muted-foreground/15" />
+        <div data-slot="effort-rail" className="absolute inset-x-0 top-1/2 h-[3px] -translate-y-1/2 overflow-hidden rounded-full">
           <div className={cn('h-full w-full origin-left', ultra ? 'ultra-fill' : resting ? 'bg-muted-foreground/30' : 'bg-foreground/55',
             drag == null && 'transition-transform duration-200 ease-out-quint')}
             style={{ transform: `scaleX(${pos})` }} />
@@ -69,19 +69,19 @@ export function EffortSlider({ index, isDefault, onChange, labels = LABELS, ultr
           <span key={i} title="Default" className={cn('absolute top-1/2 size-[7px] -translate-x-1/2 -translate-y-1/2 rounded-full border bg-popover', i <= active && !resting ? 'border-foreground/70' : 'border-muted-foreground/60')}
             style={{ left: `${(i / LAST) * 100}%` }} />
         ) : (
-          <span key={i} className={cn('absolute top-1/2 size-1 -translate-x-1/2 -translate-y-1/2 rounded-full', i <= active && !resting ? 'bg-foreground/70' : 'bg-muted-foreground/40')}
+          <span key={i} data-slot="effort-tick" className={cn('absolute top-1/2 size-1 -translate-x-1/2 -translate-y-1/2 rounded-full', i <= active && !resting ? 'bg-foreground/70' : 'bg-muted-foreground/40')}
             style={{ left: `${(i / LAST) * 100}%` }} />
         )))}
         <span className={cn('pointer-events-none absolute inset-0', drag == null && 'transition-transform duration-200 ease-out-quint')}
           style={{ transform: `translateX(${pos * 100}%)` }}>
-          <span className={cn('absolute top-1/2 left-0 size-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full border bg-popover shadow-[0_0_0_0.5px_oklch(0.2_0.01_75/0.12),0_1px_2px_oklch(0.2_0.01_75/0.2)] transition-[scale] duration-120',
+          <span data-slot="effort-thumb" className={cn('absolute top-1/2 left-0 size-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full border bg-popover shadow-[0_0_0_0.5px_oklch(0.2_0.01_75/0.12),0_1px_2px_oklch(0.2_0.01_75/0.2)] transition-[scale] duration-120',
             ultra ? 'ultra-thumb border-transparent' : resting ? 'border-muted-foreground/40' : 'border-foreground/50',
             drag != null && 'scale-110')} />
         </span>
       </div>
       <div className="relative mx-[7px] mt-1 h-4">
         {labels.map((l, i) => (
-          <button key={l} type="button" tabIndex={-1} onClick={() => onChange(i)}
+          <button key={l} data-slot="effort-label" data-current={i === active || undefined} type="button" tabIndex={-1} onClick={() => onChange(i)}
             className={cn('absolute -translate-x-1/2 whitespace-nowrap text-micro',
               i === ULTRA ? 'ultra-text font-medium' : i === active && !resting ? 'font-medium text-foreground' : 'text-muted-foreground hover:text-foreground')}
             style={{ left: `${(i / LAST) * 100}%` }}>

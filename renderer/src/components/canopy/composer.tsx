@@ -2,6 +2,7 @@
 // Enter sends, Shift+Enter newline, Esc stops, Esc Esc steers, Shift+Tab cycles permission mode, Tab accepts the suggestion,
 // "/" commands and skills, "@" files, paste or drop images and files (a PDF… shows as a card, sent as an @mention).
 import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { CornerDownRightIcon, ArrowUpIcon, GripVerticalIcon, PlusIcon, SquareIcon, XIcon } from 'lucide-react';
 import { toast } from 'sonner';
 import { Kbd } from '@/components/ui/kbd';
@@ -9,6 +10,8 @@ import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { api, type ImageAttachment } from '@/lib/api';
 import { runCommand } from '@/lib/commands';
+import { openForkChat } from '@/lib/fork-chat';
+import { drafts, draftFiles } from '@/lib/composer-drafts';
 import { draftAttachments } from '@/lib/draft-attachments';
 import { splitFiles, withFiles } from '@/lib/file-mentions';
 import { FileCard } from './file-card';
@@ -154,10 +157,24 @@ function AskTray({ pending }: { pending: PermissionItem[] }) {
   );
 }
 
+/** Animate from the rows' current screen positions, including a slide already in progress. */
+function slideQueueRows(rows: HTMLElement[], change: () => void, held?: HTMLElement) {
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) { change(); return; }
+  const moving = rows.filter((row) => row !== held);
+  const tops = moving.map((row) => row.getBoundingClientRect().top);
+  for (const row of moving) row.getAnimations().forEach((a) => a.cancel());
+  change();
+  moving.forEach((row, i) => {
+    const dy = tops[i] - row.getBoundingClientRect().top;
+    if (dy) row.animate([{ transform: `translateY(${dy}px)` }, { transform: 'none' }], { duration: 160, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' });
+  });
+}
+
 /** Messages waiting for the turn to end, docked on the composer's top edge. The tray and its rows fold in and out
  *  (Reveal animates real height), so queuing and draining never jump the transcript. */
-const QueueTray = memo(function QueueTray({ queue, busy }: { queue: QueuedMessage[]; busy: boolean }) {
+const QueueTray = memo(function QueueTray() {
   const store = useStore();
+  const { queue, busy } = store.meta;
   const open = queue.length > 0;
   // While the tray folds away it keeps the rows it held last: they ride out with it.
   const held = useRef(queue);
@@ -176,27 +193,67 @@ const QueueTray = memo(function QueueTray({ queue, busy }: { queue: QueuedMessag
   const rows = live.slice();
   seen.forEach((s, i) => { if (!live.some((q) => q.id === s.id)) rows.splice(Math.min(i, rows.length), 0, s); });
   const listRef = useRef<HTMLDivElement>(null);
-  // Every row is one height, so where the pointer is says the place: the rows' places are read once, as the drag starts.
+  const cancelDrag = useRef<(() => void) | null>(null);
+  // A queue can drain or switch chats under the pointer. Its new order takes precedence.
+  useLayoutEffect(() => () => cancelDrag.current?.(), [queue]);
   const grab = (id: number) => (e: React.PointerEvent) => {
-    if (e.button !== 0 || !listRef.current) return;
+    const list = listRef.current;
+    if (e.button !== 0 || !e.isPrimary || !list || cancelDrag.current) return;
+    const slots = [...list.querySelectorAll<HTMLElement>('[data-queued]')];
+    const from = queue.findIndex((q) => q.id === id);
+    const row = slots[from];
+    if (!row || !row.offsetHeight) return;
     e.preventDefault();
-    const handle = e.currentTarget as HTMLElement;
-    handle.setPointerCapture(e.pointerId);
-    const from = held.current.findIndex((q) => q.id === id);
-    const mids = [...listRef.current.querySelectorAll<HTMLElement>('[data-queued]')].map((r) => { const b = r.getBoundingClientRect(); return b.top + b.height / 2; });
+    const { pointerId, clientY: startY } = e;
+    const startTop = row.offsetTop;
+    const scroll = list.scrollTop;
+    const tops = slots.map((slot) => slot.offsetTop);
+    const bounds = { min: tops[0], max: tops[tops.length - 1] };
     let to = from;
-    setDrag({ id, to });
-    const move = (ev: PointerEvent) => {
-      const at = mids.findIndex((m) => ev.clientY < m);
-      const next = at < 0 ? mids.length - 1 : at;
-      if (next !== to) { to = next; setDrag({ id, to }); }
-    };
-    const end = () => {
-      handle.removeEventListener('pointermove', move); handle.removeEventListener('pointerup', end); handle.removeEventListener('pointercancel', end);
+    let pointerY = startY;
+    const listeners = new AbortController();
+    const cleanup = () => {
+      listeners.abort();
+      cancelDrag.current = null;
+      if (list.hasPointerCapture(pointerId)) list.releasePointerCapture(pointerId);
+      row.style.transform = '';
       setDrag(null);
-      if (to !== from) void store.moveQueued(id, to);
     };
-    handle.addEventListener('pointermove', move); handle.addEventListener('pointerup', end); handle.addEventListener('pointercancel', end);
+    cancelDrag.current = cleanup;
+    list.setPointerCapture(pointerId);
+    row.getAnimations().forEach((a) => a.cancel());
+    setDrag({ id, to });
+
+    const follow = () => {
+      const top = Math.max(bounds.min, Math.min(bounds.max, startTop + pointerY - startY + list.scrollTop - scroll));
+      // Compare the held row's position with the resting slots, independent of the neighbours' animation.
+      const next = tops.reduce((nearest, y, i) => Math.abs(y - top) < Math.abs(tops[nearest] - top) ? i : nearest, from);
+      if (next !== to) {
+        to = next;
+        slideQueueRows(slots, () => flushSync(() => setDrag({ id, to })), row);
+      }
+      row.style.transform = `translateY(${top - row.offsetTop}px)`;
+    };
+    const finish = (save: boolean) => {
+      slideQueueRows(slots, () => flushSync(() => {
+        cleanup();
+        if (save && to !== from && store.meta.queue === queue) void store.moveQueued(id, to);
+      }));
+    };
+    const opts = { signal: listeners.signal };
+    list.addEventListener('pointermove', (ev) => { if (ev.pointerId === pointerId) { pointerY = ev.clientY; follow(); } }, opts);
+    list.addEventListener('scroll', follow, opts);
+    list.addEventListener('pointerup', (ev) => {
+      if (ev.pointerId !== pointerId) return;
+      pointerY = ev.clientY;
+      follow();
+      finish(true);
+    }, opts);
+    list.addEventListener('lostpointercapture', (ev) => { if (ev.pointerId === pointerId) finish(false); }, opts);
+    list.addEventListener('pointercancel', (ev) => { if (ev.pointerId === pointerId) finish(false); }, opts);
+    window.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); finish(false); }
+    }, { ...opts, capture: true });
   };
   useEffect(() => {
     if (seen === queue) return; // just mounted: nothing has left yet
@@ -210,14 +267,14 @@ const QueueTray = memo(function QueueTray({ queue, busy }: { queue: QueuedMessag
         <div className="flex h-7 items-center px-3 text-small text-muted-foreground">
           {busy ? 'Sends when Canopy finishes' : 'Sending next'}
         </div>
-        <div ref={listRef} className="max-h-[30vh] overflow-y-auto">
+        <div ref={listRef} className={cn('relative isolate max-h-[30vh] overflow-y-auto [overflow-anchor:none]', drag && 'cursor-grabbing select-none')}>
           {rows.map((q) => (
             // A row that joins an open tray folds in; the rows a tray opens with arrive with the tray itself.
-            <Reveal key={q.id} show={live.includes(q)} from="bottom" duration={200} appear={seen.length > 0 && !seen.some((s) => s.id === q.id)}>
-              <div data-queued={live.includes(q) || undefined}>
-                <QueuedRow q={q} busy={busy} grab={held.current.length > 1 && open ? grab(q.id) : undefined} dragging={drag?.id === q.id} />
-              </div>
-            </Reveal>
+            <div key={q.id} data-queued={live.includes(q) || undefined} className={cn('relative transition-none', drag?.id === q.id && 'z-10 bg-muted shadow-sm')}>
+              <Reveal show={live.includes(q)} from="bottom" duration={200} appear={seen.length > 0 && !seen.some((s) => s.id === q.id)}>
+                <QueuedRow q={q} busy={busy} grab={queue.length > 1 && live.includes(q) ? grab(q.id) : undefined} dragging={drag?.id === q.id} />
+              </Reveal>
+            </div>
           ))}
         </div>
       </div>
@@ -374,23 +431,6 @@ const draftPastes = (() => {
   };
 })();
 
-/** Files attached to each chat's draft, by path (same day-long expiry as typed drafts). */
-const draftFiles = (() => {
-  const KEY = 'canopy.draft-files';
-  const MAX_AGE = 24 * 60 * 60 * 1000;
-  let map: Record<string, { f: string[]; at: number }> = {};
-  try {
-    const raw = JSON.parse(localStorage.getItem(KEY) ?? '{}');
-    const now = Date.now();
-    for (const [k, v] of Object.entries(raw as typeof map)) if (Array.isArray(v?.f) && now - v.at < MAX_AGE) map[k] = v;
-  } catch { map = {}; }
-  const save = () => { try { localStorage.setItem(KEY, JSON.stringify(map)); } catch { /* full */ } };
-  return {
-    get: (k: string): string[] => [...(map[k]?.f ?? [])],
-    set: (k: string, fs: string[]) => { if (fs.length) map[k] = { f: fs, at: Date.now() }; else if (map[k]) delete map[k]; else return; save(); },
-  };
-})();
-
 /** One long paste, as a card beside the image thumbnails: its first lines, and how long it is. Click to read it. */
 function PasteCard({ paste, onRemove, onOpen }: { paste: Paste; onRemove: () => void; onOpen: () => void }) {
   const n = linesOf(paste.text);
@@ -427,31 +467,6 @@ function PasteViewer({ paste, onClose, onInline }: { paste: Paste | null; onClos
 let heroRect: DOMRect | null = null;
 let heroAt = 0;
 
-/** Unsent drafts per chat, saved across restarts (localStorage, written at most every 300ms). */
-const drafts = (() => {
-  // Each draft remembers when it was last edited; ones untouched for a day are dropped when Canopy opens, so
-  // abandoned drafts don't pile up. (Older saves were plain strings: they count as fresh.)
-  const KEY = 'canopy.drafts';
-  const MAX_AGE = 24 * 60 * 60 * 1000; // a day
-  type Entry = { t: string; at: number };
-  let map: Record<string, Entry> = {};
-  try {
-    const raw = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Record<string, string | Entry>;
-    const now = Date.now();
-    for (const [k, v] of Object.entries(raw)) {
-      const e = typeof v === 'string' ? { t: v, at: now } : v;
-      if (e?.t && now - e.at < MAX_AGE) map[k] = e;
-    }
-  } catch { map = {}; }
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const save = () => { clearTimeout(timer); timer = setTimeout(() => { try { localStorage.setItem(KEY, JSON.stringify(map)); } catch { /* full */ } }, 300); };
-  save(); // write back without the expired ones
-  return {
-    get: (k: string) => map[k]?.t ?? '',
-    set: (k: string, v: string) => { if ((map[k]?.t ?? '') === v) return; if (v) map[k] = { t: v, at: Date.now() }; else delete map[k]; save(); },
-  };
-})();
-
 // Everything you've sent from Canopy, newest first (the last 200), for Up-arrow recall across chats.
 const SENT_KEY = 'canopy.sent';
 function sentPrompts(): string[] {
@@ -471,7 +486,8 @@ export function Composer({ files, hero = false, placeholder, cwd }: { files: str
   const focusedRef = useRef(pane.focused);
   focusedRef.current = pane.focused;
   // Each chat keeps its own draft (and it survives restarts): switching chats swaps what's in the box.
-  const draftKey = meta.sessionId ? `s:${meta.sessionId}` : `new:${cwd ?? ''}`;
+  const draftId = meta.fork?.draftId ?? meta.sessionId;
+  const draftKey = draftId ? `s:${draftId}` : `new:${cwd ?? ''}`;
   const [text, setText] = useState(() => drafts.get(draftKey));
   const [pastes, setPastes] = useState<Paste[]>(() => draftPastes.get(draftKey));
   const [reading, setReading] = useState<Paste | null>(null);
@@ -919,6 +935,7 @@ export function Composer({ files, hero = false, placeholder, cwd }: { files: str
         <TooltipTrigger asChild>
           <button
             type="button"
+            data-slot="composer-submit"
             className={cn('press ml-1 flex size-8 shrink-0 items-center justify-center rounded-full',
               stopMode ? 'bg-foreground text-background hover:bg-foreground/85'
                 : hasContent && !held ? 'bg-primary text-primary-foreground hover:bg-primary/90' : 'bg-foreground/[0.06] text-faint')}
@@ -937,9 +954,11 @@ export function Composer({ files, hero = false, placeholder, cwd }: { files: str
   // Centre on the reading column, with the box extending 16px past the transcript on either side.
   return (
     <div data-pad className={cn('mx-auto w-full max-w-[calc(var(--col)+80px)] shrink-0 px-6', compact ? 'pb-4' : !hero && 'pb-6')}>
+      {meta.fork && <button type="button" onClick={() => openForkChat(meta.fork!.cwd, meta.fork!.from, pane.paneKey)}
+        className="mb-1.5 block max-w-full truncate px-1 text-small text-muted-foreground hover:text-foreground hover:underline">Forked from {meta.fork.title}</button>}
       {/* Approvals first, so the queue always sits directly on the composer it is docked to. */}
       <AskTray pending={pending.filter((p) => !isPlan(p))} />
-      <QueueTray queue={meta.queue} busy={meta.busy} />
+      <QueueTray />
       <AccountBlocker />
       <ModeNotice mode={meta.mode} />
       <div

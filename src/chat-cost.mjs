@@ -101,10 +101,19 @@ async function agentFiles(dir) {
   return out;
 }
 
+const tallying = new Map();
+
 /** { chat, agents, total } in dollars, or null if the transcript isn't there. */
 export async function chatCost(sessionId, dir, configDir = configHome()) {
   if (!sessionId || !dir || !/^[\w-]+$/.test(String(sessionId))) return null;
   const base = path.join(projectFolder(dir, configDir), sessionId);
+  if (tallying.has(base)) return tallying.get(base);
+  const pending = tallyChat(base).finally(() => tallying.delete(base));
+  tallying.set(base, pending);
+  return pending;
+}
+
+async function tallyChat(base) {
   try { await stat(base + '.jsonl'); } catch { return null; }
   const chat = await fileCost(base + '.jsonl');
   let agents = 0;

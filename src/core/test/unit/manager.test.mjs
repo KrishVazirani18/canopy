@@ -35,6 +35,24 @@ const stubs = (maxIdle = 2) => {
   return { m, made };
 };
 
+test('switching chats keeps a background Codex agent until its last task completes', async (t) => {
+  const { CodexSession } = await import('../../codex-session.mjs');
+  const m = new M.SessionManager({ maxIdle: 0, create: (o) => o.engine === 'codex'
+    ? new CodexSession({ cwd: o.cwd, extended: ['tasks'] }) : new Stub(o) });
+  t.after(() => m.closeAll());
+  const { sid, session } = m.open({ cwd: root, engine: 'codex' });
+  const child = { type: 'subAgentActivity', agentThreadId: 'worker' };
+  session.agents.noteItem({ ...child, kind: 'started' });
+  session.emitTasks();
+  m.open({ cwd: root });
+  assert.equal(m.get(sid), session);
+  assert.equal(m.list().find((e) => e.sid === sid).working, true);
+  session.agents.noteItem({ ...child, kind: 'completed' });
+  session.emitTasks();
+  await Promise.resolve();
+  assert.equal(m.get(sid), null);
+});
+
 test('open returns a session and a manager id, and makes it active', { skip: missing }, () => {
   const { m, made } = stubs();
   const a = m.open({ cwd: '/work/a' });

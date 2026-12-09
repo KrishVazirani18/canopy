@@ -1,0 +1,33 @@
+@property --theme-front {
+  syntax: '<length-percentage>';
+  inherits: false;
+  initial-value: 0%;
+}
+
+/* Keep the text and pane geometry still. Only the edge between the two palettes moves. */
+html:active-view-transition-type(canopy-theme) [data-pane],
+html:active-view-transition-type(canopy-theme-live) {
+  view-transition-name: none !important;
+}
+html:active-view-transition-type(canopy-theme)::view-transition {
+  pointer-events: none;
+}
+html:active-view-transition-type(canopy-theme)::view-transition-group(root) {
+  animation: none;
+}
+html:active-view-transition-type(canopy-theme)::view-transition-old(root) {
+  --feather: clamp(8px, 1vw, 16px);
+  mask-image: radial-gradient(circle farthest-corner at var(--theme-origin-x) var(--theme-origin-y),
+    transparent calc(var(--theme-front) - var(--feather)), black var(--theme-front));
+  animation: theme-reveal 280ms cubic-bezier(.25, .65, .3, 1) both;
+}
+@keyframes theme-reveal {
+  from { --theme-front: 0%; }
+  to { --theme-front: calc(100% + var(--feather)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  html:active-view-transition-type(canopy-theme)::view-transition-old(root) {
+    animation: none;
+    opacity: 0;
+  }
+}
