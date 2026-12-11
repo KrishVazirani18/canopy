@@ -1,8 +1,8 @@
-// Settings' five pages, each made of the parts that used to be pages of their own (they are drawn here with
+// Settings pages made of the parts that used to be pages of their own (they are drawn here with
 // PageFrame's `embed`, so their sections join this page under its one header):
 //   You        your Canopy account, what Canopy remembers (Memory opens from here), usage stats (Privacy opens from
 //              here), deleting the account
-//   Chats      what new chats start with (model, effort, Fast), permissions, the finish sound, the theme
+//   Chats      what new chats start with (model, effort, Fast), permissions, and the finish sound
 //   Accounts   Claude Code and Codex: the account each runs as, Codex's Computer Use, keeping each up to date
 //   Tools      connectors, skills and plugins, one tab each (each keeps its own pages for one thing)
 //   Advanced   the model menu, keyboard shortcuts, Code Mode and Canopy Kit, where each tool lives, versions and log
@@ -13,7 +13,7 @@ import { feature, refreshTelemetry, setTelemetryEnabled, useTelemetryStatus } fr
 import { ConnectorsPage, PluginsPage, SkillsPage } from '../customize-pages';
 import { ModelsPage } from '../settings-models';
 import { CanopyAccountPage } from './account-page';
-import { Appearance, General } from './app-pages';
+import { General } from './app-pages';
 import { ClaudeCode } from './claude-page';
 import { Codex } from './codex-page';
 import { About } from './engine-pages';
@@ -52,7 +52,6 @@ export function ChatsPage({ env, importChats }: { env: EnvInfo | null; importCha
         <Section title="Chat history">
           <Row icon={<HistoryIcon />} label="Import past chats" detail="Add local Claude Code and Codex chats to Recents." onClick={importChats} />
         </Section>
-        <Appearance />
       </Embed>
     </Page>
   );

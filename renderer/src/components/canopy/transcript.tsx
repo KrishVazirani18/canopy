@@ -600,7 +600,8 @@ function DoneLine({ turn, timed = true }: { turn: Turn; timed?: boolean }) {
   // The turn's icon leads its word, held still now the work is over.
   const icon = timed && !!secs;
   return (
-    <div className={cn('text-small text-faint tabular-nums', icon && 'flex items-center gap-1.5')}>
+    <div className={cn('text-small text-faint tabular-nums', icon && 'flex items-center gap-1.5',
+      outcome === 'Done' && 'opacity-0 group-hover/reply-footer:opacity-100 group-focus-within/reply-footer:opacity-100')}>
       {icon && renderMark({ still: true, className: 'size-3' })}
       <span>{parts.join(' · ')}</span>
     </div>
@@ -1266,7 +1267,7 @@ function TurnView({ turn, live, status, background, retry, asking, editable, tas
         ) : live && !task && !writing && !paused && <StatusLine turn={turn} status={status} />}
         {!live && !paused && <ChangeChips edits={turn.edits} className={cn(fresh && 'enter-up [--rise:4px]')} />}
         {!live && !paused && (
-          <div className="-mt-1 flex h-6 items-center gap-1.5">
+          <div className="group/reply-footer -mt-1 flex h-6 items-center gap-1.5">
             {backgroundStatus
               ? !task && <span className="text-small text-muted-foreground">{backgroundStatus}</span>
               : <DoneLine turn={turn} timed={!folded} />}

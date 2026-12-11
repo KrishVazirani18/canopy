@@ -16,14 +16,14 @@ const pages = [...read('components/canopy/settings-dialog.tsx').matchAll(/^\s*\{
   .map((m) => ({ id: m[1], label: m[2], words: m[3] }));
 const finds = (page, typed) => `${page.label} ${page.words}`.toLowerCase().includes(typed); // the search's own rule
 
-test('the pages of Settings: six, Advanced set apart; search finds what moved onto them', () => {
-  assert.deepEqual(pages.map((p) => [p.id, p.label]), [['you', 'You'], ['memory', 'Memory'], ['chats', 'Chats'], ['accounts', 'Accounts'], ['tools', 'Tools'], ['advanced', 'Advanced']]);
+test('the pages of Settings: seven, Advanced set apart; search finds what moved onto them', () => {
+  assert.deepEqual(pages.map((p) => [p.id, p.label]), [['you', 'You'], ['memory', 'Memory'], ['chats', 'Chats'], ['appearance', 'Appearance'], ['accounts', 'Accounts'], ['tools', 'Tools'], ['advanced', 'Advanced']]);
   const found = (typed) => pages.filter((p) => finds(p, typed)).map((p) => p.id);
   // What someone looking for their logins types brings up Accounts (and You, for Canopy's own sign-in).
   for (const typed of ['api key', 'login', 'max', 'chatgpt', 'computer use', 'update']) assert.ok(found(typed).includes('accounts'), typed);
   assert.deepEqual(found('sign out'), ['you']);
   assert.deepEqual(found('usage stats'), ['you']);
-  assert.deepEqual(found('theme'), ['chats']);
+  assert.deepEqual(found('theme'), ['appearance']);
   assert.deepEqual(found('effort'), ['chats']);
   for (const typed of ['memory', 'notes', 'remember']) assert.deepEqual(found(typed), ['memory'], typed);
   for (const typed of ['connectors', 'skills', 'plugins', 'mcp']) assert.deepEqual(found(typed), ['tools'], typed);
@@ -31,7 +31,7 @@ test('the pages of Settings: six, Advanced set apart; search finds what moved on
 });
 
 test('everything that opens Settings at a page names a page that exists', () => {
-  // A page, or a name Settings knows where to open (OPENS: the parts that moved onto the five pages).
+  // A page, or a name Settings knows where to open (OPENS: aliases for renamed or nested pages).
   const opens = read('components/canopy/settings-dialog.tsx').match(/const OPENS[^=]*= \{([\s\S]*?)\n\};/)?.[1] ?? '';
   const ids = new Set([...pages.map((p) => p.id), ...[...opens.matchAll(/(\w+): \{ page:/g)].map((m) => m[1])]);
   const opened = [];
