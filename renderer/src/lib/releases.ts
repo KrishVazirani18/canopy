@@ -9,8 +9,9 @@
 //
 // Saved like lib/choices.ts: one localStorage key, read once, written whole on every change. Nothing here throws.
 import { useMemo, useSyncExternalStore } from 'react';
-import { choices } from './choices';
-import { claudeRows, loadModels, modelGroups, saveCodex, subscribeModels } from './engines';
+import { choices, startOn } from './choices';
+import { ENGINES, engineOfMaker } from './engine-registry';
+import { claudeRows, loadModels, modelGroups, savePicks, subscribeModels } from './engines';
 import { allModels, menuRows, parseKey } from './model-rules.ts';
 import { useAllModels, useSavedModels } from './models';
 import { dismissRelease as dismissed, noticeReleases, readReleases, releaseCards, type ReleaseCard, type ReleaseState } from './release-rules.ts';
@@ -31,11 +32,11 @@ function save(next: ReleaseState) {
   for (const fn of subs) fn();
 }
 
-/** Both makers' models as main last handed them out. Claude's are main's own list, not a chat's: every chat's are the same. */
+/** Every maker's models as main last handed them out. Claude's are main's own list, not a chat's: every chat's are the same. */
 function check() {
   const g = modelGroups();
   if (!g.read) return; // main has not answered yet: an empty list now means nothing
-  save(noticeReleases(state, allModels(claudeRows({ models: [] }), g.openai), Date.now()));
+  save(noticeReleases(state, allModels(claudeRows({ models: [] }), g.openai, g.google), Date.now()));
 }
 
 /** Start following the lists. Returns the stop, like the window's other start functions. */
@@ -77,7 +78,7 @@ export function tryRelease(card: ReleaseCard) {
   save(dismissed(state, card.id));
   const k = parseKey(card.tryKey);
   if (!k) return;
-  const engine = k.maker === 'openai' ? 'codex' : 'claude';
+  const engine = engineOfMaker(k.maker);
   const fresh = !store.meta.sessionId && !store.meta.busy && !store.items.some(isContent);
   if (fresh) {
     // The composer marks the event `handled`. None did (Home is on screen): the new chat is opened below instead.
@@ -85,7 +86,8 @@ export function tryRelease(card: ReleaseCard) {
     window.dispatchEvent(new CustomEvent('canopy:control', { detail }));
     if (detail.handled) { window.dispatchEvent(new Event('canopy:new-session')); return; } // to the front, focused
   }
-  if (engine === 'codex') { choices.engine = 'codex'; saveCodex({ model: k.id }); }
-  else { choices.engine = undefined; choices.model = k.id; }
+  startOn(engine);
+  if (ENGINES[engine].picks) savePicks(engine, { model: k.id });
+  else choices.model = k.id;
   window.dispatchEvent(new Event('canopy:new-session'));
 }

@@ -28,6 +28,8 @@ import { useAccounts } from '@/lib/accounts';
 import type { Account, Engine } from '@/lib/api';
 import { signInToCodex, useCodexLogin } from '@/lib/codex-login';
 import { codexSignIn, rowSignIn } from '@/lib/codex-login-rules';
+import { AGY_SIGN_IN, agyRowSignIn } from '@/lib/agy-rules';
+import { signInToAntigravity, useAgy } from '@/lib/antigravity';
 import { answerPrompt, openAccounts, openSignIn, switchTo, useChatTrouble, useSignIn, useTrouble } from '@/lib/signin';
 import { cn } from '@/lib/utils';
 import { ProviderLogo } from './provider-logo';
@@ -154,7 +156,8 @@ export function AccountBlocker() {
 
 /** The button beside a "could not sign in" notice in a chat: the sign-in for the account that chat is on. Gone once it works again. */
 export function SignInAction({ engine, notice }: { engine: Engine; notice: { at: number; hist?: boolean } }) {
-  return engine === 'codex' ? <CodexSignInAction /> : <ClaudeSignInAction notice={notice} />;
+  const Action = SIGN_IN_ACTION[engine];
+  return Action ? <Action notice={notice} /> : null;
 }
 function ClaudeSignInAction({ notice }: { notice: { at: number; hist?: boolean } }) {
   const { trouble, account } = useChatTrouble();
@@ -177,12 +180,34 @@ function CodexSignInAction() {
   );
 }
 
+// Beside a turn Antigravity could not run signed out: offered while agy says nobody is signed in and a sign-in may start.
+function AgySignInAction() {
+  const { login, signedIn, path } = useAgy();
+  const can = login ? login.canSignIn : !!path;
+  if (signedIn !== false || !can) return null;
+  return (
+    <button type="button" onClick={() => { signInToAntigravity(); }} className={cn(pill, 'ml-1')}>
+      <LogInIcon className="size-3 text-muted-foreground" />{AGY_SIGN_IN}
+    </button>
+  );
+}
+
+// Each engine's button: Claude Code's sign-in for the chat's account, Codex's and Antigravity's own sign-in.
+const SIGN_IN_ACTION: Record<Engine, ((p: { notice: { at: number; hist?: boolean } }) => React.ReactNode) | null> = {
+  claude: ClaudeSignInAction, codex: CodexSignInAction, antigravity: AgySignInAction,
+};
+
 /**
  * The sign-in that would fix an account, whichever maker's it is: its label and what opens it, or null when there
- * is none to offer. Claude Code's opens in a terminal in the window; Codex's opens in the browser.
+ * is none to offer. Claude Code's opens in a terminal in the window; Codex's and Antigravity's open in the browser.
  */
 export function useAccountSignIn(account: Account): { label: string; open: () => void } | null {
   const login = useCodexLogin();
+  const agy = useAgy();
+  if (account.engine === 'antigravity') {
+    const label = agyRowSignIn(account, agy.login ?? { canSignIn: !!agy.path });
+    return label ? { label, open: () => { signInToAntigravity(); } } : null;
+  }
   if (account.engine === 'codex') {
     const label = rowSignIn(account, login);
     return label ? { label, open: () => { signInToCodex(); } } : null;

@@ -47,7 +47,7 @@ export function FileCard({ path, cwd, onRemove, className }: { path: string; cwd
   }, [path, cwd, kind.preview]);
   const open = async (reveal: boolean) => {
     const r = await api.openPath(path, cwd, reveal);
-    if (!r.ok) toast(r.missing ? `${name} isn't there anymore.` : `Couldn't open ${name}.`);
+    if (!r.ok) toast(r.missing ? `${name} isn't there anymore.` : r.error || `Couldn't open ${name}.`);
   };
   return (
     <div role="button" tabIndex={0} title={path} aria-label={`Open ${name}`}

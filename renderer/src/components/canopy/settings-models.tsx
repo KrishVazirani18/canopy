@@ -1,6 +1,6 @@
 // Settings > Models.
 //
-//   In the menu            the four model rows of the menu under the message box, in their order. Drag one up or
+//   Favorites              the bookmarked model rows under the message box, in their order. Drag one up or
 //                          down to reorder them.
 //   More models            every other model, one card per maker, which starts with the maker's mark, its name and
 //                          how it is signed in. Drag one onto a row of the four and it takes that row; drag one of
@@ -11,7 +11,7 @@
 //
 // Nothing is worked out here. Which four rows are the menu's, what a drag does and saves, the search, the effort
 // stops and the status lines are all lib/models.ts (and lib/model-rules.ts behind it), and the dragging itself is
-// model-drag.tsx: the same rules and the same hands the menu uses, so the two cannot disagree. "New chats start
+// model-drag.tsx, using the same ordering rules as the composer. "New chats start
 // with" writes through `newChats`, which asks the composer to make the change: it also switches the chat you are in
 // when that chat is the same maker's, and the chip under the message box and this page always show the same thing.
 //
@@ -20,9 +20,10 @@ import { useEffect, useMemo, useState } from 'react';
 import { ArrowUpRightIcon, GripVerticalIcon, LogInIcon } from 'lucide-react';
 import { api, type EnvInfo } from '@/lib/api';
 import { signInToCodex } from '@/lib/codex-login';
+import { signInToAntigravity } from '@/lib/antigravity';
 import { loadModels } from '@/lib/engines';
 import {
-  MAKERS, MAKER_NAME, OPENAI_SETUP_URL, arrangeModels, chosenLevel, effortSlider, makerEngine, modelKey, newChats, pickedFast, searchModels, splitMenu, startsWith,
+  MAKERS, MAKER_NAME, OPENAI_SETUP_URL, arrangeModels, chosenLevel, effortSlider, engineMaker, makerEngine, modelKey, newChats, pickedFast, pickedModel, searchModels, splitMenu, startsWith,
   useAllModels, useChoices, useMakerStatus, useSavedModels,
   type Maker, type MakerStatus, type Model, type Picks,
 } from '@/lib/models';
@@ -54,7 +55,7 @@ function about(model: Model): string {
  * show until Codex lists it.
  */
 function unlisted(all: Model[], maker: Maker, picks: Picks): Model {
-  const id = (maker === 'openai' ? picks.codex?.model : picks.model) ?? '';
+  const id = pickedModel(picks, maker) ?? '';
   const like = maker === 'claude' ? all.find((m) => m.maker === 'claude') : undefined;
   return {
     key: modelKey(maker, id), id, maker, engine: makerEngine(maker), label: id || 'Default', description: '', isDefault: false,
@@ -105,8 +106,8 @@ function MakerSection({ status, models, drag, fresh }: { status: MakerStatus; mo
       {status.setup && (
         // Opens the maker's own page in the browser (main hands every opened window to the browser). The models
         // show up here on their own once Codex lists them, so there is nothing to refresh. With Codex here and
-        // nobody signed in, the row starts Codex's own sign-in instead.
-        <Row label={status.setup} detail={status.hint} onClick={() => (status.signIn ? signInToCodex() : window.open(OPENAI_SETUP_URL))}
+        // nobody signed in, the row starts Codex's own sign-in instead; Antigravity's row is always agy's own sign-in.
+        <Row label={status.setup} detail={status.hint} onClick={() => (status.maker === 'google' ? signInToAntigravity() : status.signIn ? signInToCodex() : window.open(OPENAI_SETUP_URL))}
           lead={<span className={markColumn}><MakerLogo maker={status.maker} className="size-4 text-muted-foreground" /></span>}>
           {status.signIn ? <LogInIcon className="size-4 text-muted-foreground" /> : <ArrowUpRightIcon className="size-4 text-muted-foreground" />}
         </Row>
@@ -134,7 +135,7 @@ function InTheMenu({ env, all, typed, children }: { env: EnvInfo | null; all: Mo
   return (
     <>
       {/* The four as they would be if the row being dragged were let go now. */}
-      <Section title="In the menu" footer="Drag to reorder, or drag a model from below onto one to swap it in. Newer versions replace older ones on their own.">
+      <Section title="Favorites" footer={drag.rows.length ? 'Drag to reorder, or drag a model from below onto one to swap it in. Newer versions replace older ones on their own.' : 'Bookmark a model from the composer to add it here.'}>
         {drag.rows.map((m, i) => <ModelRow key={m.key} model={m} at={i} drag={drag} fresh={fresh(m)} />)}
       </Section>
       {children}
@@ -155,15 +156,17 @@ function NewChats({ all }: { all: Model[] }) {
   const model = s.model ?? unlisted(all, s.maker, choices);
   // Read off `model`, not `s`: a model that is not listed still has the Fast you chose for its maker.
   const fast = pickedFast(model, choices);
-  const both = MAKERS.every((maker) => all.some((m) => m.maker === maker));
+  // How many makers have models here: with more than one, the list is headed by maker.
+  const makers = MAKERS.filter((maker) => all.some((m) => m.maker === maker)).length;
+  const both = makers > 1;
   // The chat on screen, when it is this maker's: what it runs with stands in for what you have not chosen.
-  const sameMaker = (meta.engine === 'codex') === (s.maker === 'openai');
-  // An OpenAI chat says which effort it runs with (your own Codex setting, when you chose none here).
-  const slider = effortSlider(model, choices, sameMaker && s.maker === 'openai' && meta.model === model.id ? meta.effort : null);
+  const sameMaker = engineMaker(meta.engine) === s.maker;
+  // A chat that is not Claude Code's says which effort it runs with (your own Codex setting, when you chose none here).
+  const slider = effortSlider(model, choices, sameMaker && s.maker !== 'claude' && meta.model === model.id ? meta.effort : null);
   const fastOn = model.fast && (fast ?? (sameMaker && (meta.fastState === 'on' || (s.maker === 'claude' && meta.fastState === 'cooldown'))));
   return (
     <Section title="New chats start with"
-      footer={both ? 'Also switches the chat you’re in. Picking the other maker’s model under the message box moves the chat there.' : 'Also switches the chat you’re in.'}>
+      footer={both ? `Also switches the chat you’re in. Picking ${makers > 2 ? 'another' : 'the other'} maker’s model under the message box moves the chat there.` : 'Also switches the chat you’re in.'}>
       <Row label="Model">
         {/* A model no longer listed (or typed with /model) is still named, so the menu always shows what new chats use. */}
         <Select label="Model" value={model.key} width="w-64" lead={<ModelLogo model={model} className="size-3.5 text-muted-foreground" />}
@@ -182,8 +185,8 @@ function NewChats({ all }: { all: Model[] }) {
       {slider && (
         <div className="px-4 pt-3 pb-2">
           <div className="text-ui">Effort</div>
-          <div className="mt-1">
-            <EffortSlider labels={slider.labels} index={slider.index} isDefault={slider.isDefault} ultraAt={slider.ultraAt} defaultAt={slider.defaultAt}
+          <div className={cn('mt-1', slider.stops.at(-1) === 'persistent' && 'pr-1')}>
+            <EffortSlider {...slider}
               onChange={(i) => {
                 const level = slider.stops[i];
                 if (!level) return;

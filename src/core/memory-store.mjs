@@ -38,24 +38,23 @@
 // Contract:
 //  - Nothing here throws to its caller: a folder that cannot be read is an empty memory, a file that is not a note
 //    is skipped, a write that fails is an { error }.
-//  - A save that repeats a note (the same title, or nearly the same words, in the same scope) replaces that note's
-//    text instead of adding a second one, and so does a save that names the note it takes the place of (`replaces`:
-//    a fact that changed). What it replaced is kept beside the trash, for revert(), and written in the note itself
-//    (`replaced`), so the user can always see what a note said before.
-//  - Nothing expires on its own. A note goes when the user deletes it, or a chat is told it is wrong and forgets it
-//    (remove(), which only moves it to the trash).
-//  - The folder never holds more than `limits.notes` notes: one more pushes the least recently changed one into the
-//    trash, a note the model noticed before one the user said.
-//  - A note that looks like a credential is refused, whatever the model was told (see SECRET), and so is one of a
-//    word or two: that is a stand-in, not a fact.
+//  - A correction stays in scope. A chat that proposes new wording under an existing title must name the
+//    note with `replaces` unless the words already agree. Keep the previous version for revert().
+//  - A deletion moves the note to the trash. Scoped fingerprints survive trash eviction to discourage
+//    accidental recreation. The user can restore the old note or explicitly ask for it again.
+//  - At capacity, automated saves may displace legacy model observations. Preserve user rules.
+//  - Refuse credential-shaped content and placeholders. Allow short explicit rules such as “No emojis.”
 //  - What a chat was told at its start is kept for an hour past its last turn, because that text sits at the start
 //    of every request the chat makes: a chat let go for sitting idle and opened again must be told the very same
 //    words, or the model re-reads the whole conversation at full price. Past the hour the model's cache of the chat
 //    is gone anyway, so the chat is told the notes as they are now.
 //  - Only Canopy writes here. Claude Code's and Codex's own memory files are theirs (memory.mjs reads them).
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import path from 'node:path';
+import { isEngine } from './engines.mjs';
+import { alike, matchScore, matchesWord, terms, titleKey, words } from './memory-match.mjs';
+export { alike, STOP, words } from './memory-match.mjs';
 
 export const MEMORY_LIMITS = Object.freeze({
   notes: 200,    // in the folder at once
@@ -78,6 +77,7 @@ const CHAT_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{7,79}$/;
 const SECRET = [
   /\bsk-[A-Za-z0-9][A-Za-z0-9_-]{15,}/, /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abeprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,})\b/,
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/, /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{16,}/i,
+  /\b(?:password|passwd|passphrase|api[ _-]?key)\s*(?:\bis\b|[:=])\s*\S+/i,
   /\b(?:api[ _-]?key|secret|token|password|passwd|passphrase|credential)s?\b[^.\n]{0,24}?(?:\bis\b|[:=])\s*["'`]?(?=[^\s"'`]*\d)[^\s"'`]{6,}/i,
   /\b[a-z][a-z0-9+.-]*:\/\/[^\s/@:?#]+:[^\s/@?#]+@/i,
 ];
@@ -116,39 +116,14 @@ export function projectOf(cwd) {
   return start;
 }
 
-// ---- words ----
-
-export const STOP = new Set(('a an and are as at be but by do does for from has have how i if in is it its my no not of on or our so that the their them then there ' +
-  'these they this to use uses used using was we what when where which who why will with you your user users always never should prefer prefers').split(' '));
-/** The words a note is found by: lowercase, no punctuation, no filler, plurals folded. */
-export function words(text) {
-  const out = [];
-  for (const w of String(text ?? '').toLowerCase().split(/[^a-z0-9]+/)) {
-    if (w.length < 2 || STOP.has(w)) continue;
-    out.push(w.length > 3 && w.endsWith('s') && !w.endsWith('ss') ? w.slice(0, -1) : w);
-  }
-  return out;
-}
-// Two titles are the same when they read the same: case and punctuation aside, every word kept ("Fact 1" is not "Fact 2").
-const titleKey = (title) => oneLine(title).toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).join(' ') || oneLine(title).toLowerCase();
-
-/** How alike two notes read, 0 to 1: the share of the shorter one's words the other has too. */
-export function alike(a, b) {
-  const A = new Set(words(a));
-  const B = new Set(words(b));
-  const small = Math.min(A.size, B.size);
-  if (small < 3) return 0; // too few words to call two notes the same by their words alone
-  let both = 0;
-  for (const w of A) if (B.has(w)) both += 1;
-  const union = A.size + B.size - both;
-  // Nearly the same set of words, or one note wholly inside the other.
-  return Math.max(both / union, both / small >= 0.85 ? both / small : 0);
-}
-const SAME = 0.7;
+const SAME = 0.85;
+const BASES = ['explicit', 'standing', 'repeated', 'correction', 'edited'];
+const fingerprint = (...parts) => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
+const identity = (n) => fingerprint(n.project ?? null, titleKey(n.text));
 
 // ---- a note as a file ----
 
-const FIELDS = ['id', 'title', 'scope', 'project', 'source', 'engine', 'chat', 'created', 'updated', 'replaced'];
+const FIELDS = ['id', 'title', 'scope', 'project', 'source', 'engine', 'chat', 'created', 'updated', 'replaced', 'basis', 'evidence', 'trigger'];
 
 /** A note as the text of its file. */
 export function formatNote(n) {
@@ -175,14 +150,18 @@ export function parseNote(raw, fallback = {}) {
   if (!text) return null;
   const id = ID_RE.test(head.id ?? '') ? head.id : fallback.id;
   if (!ID_RE.test(id ?? '')) return null;
-  const scope = head.scope === 'project' && head.project ? 'project' : 'me';
+  if (head.scope === 'project' && !head.project) return null;
+  const scope = head.scope === 'project' ? 'project' : 'me';
   const at = Number.isFinite(fallback.at) ? fallback.at : 0;
   const created = when(head.created, at);
   return {
     id, title: clip(oneLine(head.title) || titleFrom(text), MEMORY_LIMITS.title), text, scope,
     project: scope === 'project' ? head.project : null,
     source: SOURCES.includes(head.source) ? head.source : 'user-said', // a note with no word on it was written by hand
-    engine: head.engine === 'codex' ? 'codex' : head.engine === 'claude' ? 'claude' : null,
+    engine: isEngine(head.engine) ? head.engine : null,
+    ...(BASES.includes(head.basis) && { basis: head.basis }),
+    ...(/^[a-f0-9]{24}$/.test(head.evidence) && { evidence: head.evidence }),
+    ...(head.trigger && { trigger: clip(head.trigger, 100) }),
     chat: head.chat || null, created, updated: Math.max(created, when(head.updated, at)),
     replaced: head.replaced ? clip(head.replaced, MEMORY_LIMITS.replaced) : null,
   };
@@ -198,19 +177,36 @@ export function titleFrom(text) {
 
 export class MemoryStore {
   /**
-   * @param {{ dir: string | (() => string), now?: () => number, limits?: Partial<typeof MEMORY_LIMITS> }} opts
+   * @param {{ dir: string | (() => string), looseDir?: () => string, now?: () => number, limits?: Partial<typeof MEMORY_LIMITS> }} opts
    */
-  constructor({ dir, now = () => Date.now(), limits } = {}) {
+  constructor({ dir, looseDir, now = () => Date.now(), limits } = {}) {
     this.dirOf = typeof dir === 'function' ? dir : () => dir;
     this.now = now;
+    this.looseDir = looseDir;
+    this.cache = new Map();
+    this.candidates = new Map();
     this.limits = { ...MEMORY_LIMITS, ...(isPlain(limits) ? limits : {}) };
+  }
+
+  project(cwd) {
+    if (cwd && this.looseDir && path.resolve(cwd) === this.looseDir()) return null;
+    return projectOf(cwd);
   }
 
   get dir() { return this.dirOf(); }
   file(id, kind = '') { return kind ? path.join(this.dir, TRASH, `${id}${kind === 'prev' ? '.prev' : ''}.md`) : path.join(this.dir, `${id}.md`); }
 
   read(file, id) {
-    try { return parseNote(readFileSync(file, 'utf8'), { id, at: statSync(file).mtimeMs }); } catch { return null; }
+    try {
+      const { ino, size, mtimeMs, ctimeMs } = statSync(file);
+      const stamp = [ino, size, mtimeMs, ctimeMs].join('/');
+      const cached = this.cache.get(file);
+      if (cached?.stamp === stamp) return { ...cached.note };
+      const note = parseNote(readFileSync(file, 'utf8'), { id, at: mtimeMs });
+      if (note) this.cache.set(file, { stamp, note: { ...note } });
+      if (this.cache.size > this.limits.notes + this.limits.trash) this.cache.clear();
+      return note;
+    } catch { return null; }
   }
 
   write(file, note) {
@@ -235,6 +231,28 @@ export class MemoryStore {
 
   get(id) { return ID_RE.test(id ?? '') ? this.read(this.file(id), id) : null; }
 
+  // Only a fingerprint survives a rejection. Repetition must cross a chat
+  // boundary, within this app run. There is no second store of chat excerpts.
+  repeated(candidate, chat) {
+    if (!chat) return false;
+    const key = identity(candidate);
+    const prior = this.candidates.get(key);
+    if (prior) return prior !== chat;
+    if (this.candidates.size >= 256) this.candidates.delete(this.candidates.keys().next().value);
+    this.candidates.set(key, chat);
+    return false;
+  }
+
+  // Separate from bounded undo history. A stale chat cannot silently bring back
+  // a deleted or superseded fact after its undo file has been evicted.
+  marker(note) { return path.join(this.dir, '.forgotten', identity(note)); }
+  suppress(note) {
+    const file = this.marker(note);
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, '', { mode: 0o600 });
+    this.candidates.delete(identity(note));
+  }
+
   newId(taken) {
     for (;;) {
       const id = BigInt(`0x${randomBytes(5).toString('hex')}`).toString(36).padStart(8, '0').slice(-6);
@@ -245,9 +263,9 @@ export class MemoryStore {
   /**
    * Keep a note. One that repeats a note already there (the same scope, and the same title or nearly the same
    * words) replaces that note's words, and so does one that names the note it takes the place of (`replaces`, that
-   * note's id: a fact that changed, in whatever scope the old note was). Anything else is a new note.
+   * note's id, in the same scope). Anything else is a new note.
    * `replaced` is the note as it was before, when its words changed.
-   * @param {{ text: string, title?: string, scope?: 'me' | 'project', project?: string | null, source?: string, engine?: string, chat?: string, replaces?: string }} input
+   * @param {{ text: string, basis?: string, evidence?: string, trigger?: string, title?: string, scope?: 'me' | 'project', project?: string | null, source?: string, engine?: string, chat?: string, startedAt?: number, replaces?: string }} input
    * @returns {{ note: object, action: 'saved' | 'updated', dropped: object | null, replaced: object | null } | { error: string }}
    */
   save(input) {
@@ -257,23 +275,43 @@ export class MemoryStore {
       if (!text) return { error: 'There is nothing in this note. Say the fact to keep, in a sentence.' };
       if (text.length > this.limits.text) return { error: `This note is ${text.length} characters and the most a note holds is ${this.limits.text}. Keep the one fact and what it means next time, and save that.` };
       const given = oneLine(i.title);
-      if (looksSecret(text) || looksSecret(given)) return { error: 'This looks like a key, a token or a password, so it was not saved: Canopy memory never keeps secrets. Do not try again with it reworded.' };
+      const trigger = clip(oneLine(i.trigger), 100);
+      if (looksSecret(text) || looksSecret(given) || looksSecret(trigger)) return { error: 'This looks like a key, a token or a password, so it was not saved: Canopy memory never keeps secrets. Do not try again with it reworded.' };
       // A word or two is not a fact: a model now and then calls the tool with a stand-in ("placeholder", "test").
-      if (text.split(/\s+/).length < 3) return { error: 'This is too short to be a note. Say the fact in a sentence, or do not save anything.' };
-      const scope = i.scope === 'project' && i.project ? 'project' : 'me';
+      const compact = i.basis && (/\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Hangul}/u.test(text) || (i.basis === 'explicit' && text.split(/\s+/).length === 2));
+      if (!compact && text.split(/\s+/).length < 3) return { error: 'This is too short to be a note. Say the fact in a sentence, or do not save anything.' };
+      if (i.scope === 'project' && !i.project) return { error: 'A project note needs a project folder.' };
+      const scope = i.scope === 'project' ? 'project' : 'me';
       const project = scope === 'project' ? path.resolve(i.project) : null;
+      const reaffirmed = i.basis === 'explicit' || (i.basis === 'correction' && i.replaces);
+      if (i.basis && !reaffirmed && existsSync(this.marker({ text, project }))) {
+        return { error: 'This fact was removed or corrected. Only an explicit new request to remember it can restore it.' };
+      }
       const source = SOURCES.includes(i.source) ? i.source : 'model-noticed';
       const at = this.now();
       const all = this.all();
       const peers = all.filter((n) => n.scope === scope && n.project === project);
       const key = given ? titleKey(given) : '';
       const named = ID_RE.test(i.replaces ?? '') ? all.find((n) => n.id === i.replaces) ?? null : null;
+      if (named && (named.scope !== scope || named.project !== project)) return { error: 'A note can only replace another note in the same scope and project.' };
       const old = named
+        ?? peers.find((n) => n.text === text)
         ?? (key ? peers.find((n) => titleKey(n.title) === key) : null)
         ?? peers.map((n) => ({ n, s: alike(n.text, text) })).filter((x) => x.s >= SAME).sort((a, b) => b.s - a.s)[0]?.n
         ?? null;
-      const meta = { source, engine: i.engine === 'codex' ? 'codex' : i.engine === 'claude' ? 'claude' : null, chat: typeof i.chat === 'string' && i.chat ? i.chat : null };
+      const meta = {
+        source, engine: isEngine(i.engine) ? i.engine : null, chat: typeof i.chat === 'string' && i.chat ? i.chat : null,
+        ...(BASES.includes(i.basis) && { basis: i.basis }),
+        ...(/^[a-f0-9]{24}$/.test(i.evidence) && { evidence: i.evidence }),
+        ...(trigger && { trigger }),
+      };
       if (old) {
+        if (i.basis && old.basis === 'edited' && !(i.startedAt >= old.updated)) {
+          return { error: 'This note changed in Settings. Keep the newer edit and check its current wording.' };
+        }
+        if (i.basis && !named && old.text !== text && alike(old.text, text) < SAME) {
+          return { error: 'There is a different note with that title. Check recall and use replaces for a correction.' };
+        }
         // A title the old note took from its own first words would now name what is no longer true.
         const title = given || (old.title === clip(titleFrom(old.text), this.limits.title) ? titleFrom(text) : old.title);
         const changed = old.text !== text;
@@ -281,8 +319,13 @@ export class MemoryStore {
           ...old, ...meta, scope, project, title: clip(title, this.limits.title), text, updated: Math.max(at, old.updated + 1),
           replaced: changed ? clip(oneLine(old.text), this.limits.replaced) : old.replaced ?? null,
         };
+        if (changed) {
+          if (i.basis && !trigger) delete note.trigger;
+          if (identity(old) !== identity(note)) this.suppress(old);
+        }
         if (changed || old.title !== note.title || old.scope !== scope || old.project !== project) this.write(this.file(old.id, 'prev'), old); // what revert() goes back to
         this.write(this.file(old.id), note);
+        if (reaffirmed) rmSync(this.marker(note), { force: true });
         this.sweep();
         return { note, action: 'updated', dropped: null, replaced: changed ? old : null };
       }
@@ -290,11 +333,16 @@ export class MemoryStore {
       if (all.length >= this.limits.notes) {
         // The oldest goes, a note the model noticed before one the user said. `all` is newest first.
         const oldest = [...all].reverse();
-        dropped = oldest.find((n) => n.source === 'model-noticed') ?? oldest[0];
+        dropped = oldest.find((n) => n.source === 'model-noticed');
+        // An automated proposal must not silently evict a user rule from
+        // this or a different project just because it was written earlier.
+        if (!dropped && i.basis) return { error: 'The notebook is full. Keep existing notes. The user can review them in Settings.' };
+        dropped ??= oldest[0];
         this.toTrash(dropped.id);
       }
       const note = { id: this.newId(new Set(all.map((n) => n.id))), title: clip(given || titleFrom(text), this.limits.title), text, scope, project, ...meta, created: at, updated: at, replaced: null };
       this.write(this.file(note.id), note);
+      if (reaffirmed) rmSync(this.marker(note), { force: true });
       if (dropped) this.sweep();
       return { note, action: 'saved', dropped, replaced: null };
     } catch (err) {
@@ -311,10 +359,20 @@ export class MemoryStore {
       const text = typeof p.text === 'string' ? p.text.replace(/\r\n/g, '\n').trim() : old.text;
       if (!text) return { error: 'A note needs some words. Delete it instead to remove it.' };
       if (text.length > this.limits.text) return { error: `A note holds at most ${this.limits.text} characters; this is ${text.length}.` };
-      const title = clip(typeof p.title === 'string' && oneLine(p.title) ? oneLine(p.title) : old.title, this.limits.title);
+      let title = clip(typeof p.title === 'string' && oneLine(p.title) ? oneLine(p.title) : old.title, this.limits.title);
+      if (text !== old.text && title === old.title && title === clip(titleFrom(old.text), this.limits.title)) {
+        title = clip(titleFrom(text), this.limits.title);
+      }
       if (text === old.text && title === old.title) return { note: old };
-      const note = { ...old, title, text, source: 'user-said', updated: Math.max(this.now(), old.updated + 1) };
+      if (looksSecret(text) || looksSecret(title)) return { error: 'Memory cannot keep secrets.' };
+      const note = { ...old, title, text, source: 'user-said', basis: 'edited', updated: Math.max(this.now(), old.updated + 1) };
+      delete note.trigger;
+      delete note.evidence;
+      if (text !== old.text) note.replaced = clip(oneLine(old.text), this.limits.replaced);
+      if (identity(old) !== identity(note)) this.suppress(old);
+      this.write(this.file(id, 'prev'), old);
       this.write(this.file(id), note);
+      rmSync(this.marker(note), { force: true });
       return { note };
     } catch (err) {
       return { error: `The note could not be written (${String(err?.message ?? err).slice(0, 160)}).` };
@@ -331,6 +389,7 @@ export class MemoryStore {
     try {
       const note = this.get(id);
       if (!note) return null;
+      this.suppress(note);
       this.toTrash(id);
       this.sweep();
       return note;
@@ -343,6 +402,7 @@ export class MemoryStore {
       if (!ID_RE.test(id ?? '') || existsSync(this.file(id))) return this.get(id);
       const note = this.read(this.file(id, 'trash'), id);
       if (!note) return null;
+      rmSync(this.marker(note), { force: true });
       renameSync(this.file(id, 'trash'), this.file(id));
       return note;
     } catch { return null; }
@@ -357,6 +417,8 @@ export class MemoryStore {
       const now = this.get(id);
       const before = ID_RE.test(id ?? '') ? this.read(this.file(id, 'prev'), id) : null;
       if (!now || !before) return null;
+      if (identity(now) !== identity(before)) this.suppress(now);
+      rmSync(this.marker(before), { force: true });
       this.write(this.file(id, 'prev'), now);
       this.write(this.file(id), before);
       return before;
@@ -385,7 +447,7 @@ export class MemoryStore {
    * Keep what a chat was told of memory when it started ('' for nothing), stamped with now. Called again at the end
    * of each of the chat's turns, which keeps it for another hour. Never throws.
    */
-  tell(chat, text) {
+  tell(chat, text, key = '', delivered = []) {
     try {
       if (!CHAT_RE.test(chat ?? '') || typeof text !== 'string') return;
       const dir = path.join(this.dir, TOLD);
@@ -393,7 +455,9 @@ export class MemoryStore {
       const fresh = !existsSync(file);
       mkdirSync(dir, { recursive: true });
       const tmp = `${file}.${randomBytes(4).toString('hex')}.tmp`;
-      writeFileSync(tmp, `${this.now()}\n${text}`, { mode: 0o600 });
+      // Keep just identifiers and fingerprints for the rows delivered on
+      // individual turns. No extra copy of the user or provider transcript.
+      writeFileSync(tmp, `${this.now()} ${key} ${JSON.stringify(delivered)}\n${text}`, { mode: 0o600 });
       renameSync(tmp, file);
       if (!fresh) return;
       // Only the newest chats are kept: an older one opened again is told the notes as they are then.
@@ -406,15 +470,30 @@ export class MemoryStore {
    * What tell() kept for a chat, while it is under `limits.toldMs` old. Undefined when nothing is kept or it is
    * older: the chat is then told the notes as they are now.
    */
-  told(chat) {
+  told(chat, key) {
     try {
       if (!CHAT_RE.test(chat ?? '')) return undefined;
       const raw = readFileSync(path.join(this.dir, TOLD, `${chat}.md`), 'utf8');
       const cut = raw.indexOf('\n');
-      const at = Number(raw.slice(0, cut));
+      const [stamp, storedKey] = raw.slice(0, cut).split(' ');
+      if (key && key !== storedKey) return undefined;
+      const at = Number(stamp);
       if (cut < 0 || !Number.isFinite(at) || this.now() - at > this.limits.toldMs || this.now() < at) return undefined;
       return raw.slice(cut + 1);
     } catch { return undefined; }
+  }
+
+  // The text cache expires after an hour. Its bounded, per-chat record of
+  // which versions were delivered can outlive it, so a long-idle provider
+  // can still be told which old rules to disregard.
+  delivered(chat) {
+    try {
+      if (!CHAT_RE.test(chat ?? '')) return [];
+      const file = path.join(this.dir, TOLD, `${chat}.md`);
+      const header = readFileSync(file, 'utf8').split('\n', 1)[0];
+      const rows = JSON.parse(header.split(' ')[2] ?? '[]');
+      return rows.filter(([id, hash]) => ID_RE.test(id) && (hash === '' || /^[a-f0-9]{24}$/.test(hash))).slice(-this.limits.notes);
+    } catch { return []; }
   }
 
   /** What a chat in `project` starts with: the notes about the user, and that project's. Each newest first. */
@@ -448,7 +527,7 @@ export class MemoryStore {
     // "the note about pnpm": the words that say it is a note are not words of the note.
     const asked = [...new Set(words(said))].filter((w) => !['note', 'memory', 'saved', 'about', 'one', 'rule'].includes(w));
     if (!asked.length) return {};
-    const has = (list, q) => list.some((w) => w === q || (q.length >= 4 && w.startsWith(q)) || (w.length >= 4 && q.startsWith(w)));
+    const has = (list, q) => list.some((w) => matchesWord(w, q));
     const fits = seen.filter((n) => { const mineWords = [...words(n.title), ...words(n.text)]; return asked.every((q) => has(mineWords, q)); });
     if (fits.length === 1) return { note: fits[0] };
     // Several fit: the one whose title alone has every word is the one meant.
@@ -457,33 +536,19 @@ export class MemoryStore {
     return fits.length ? { several: fits.slice(0, 6) } : {};
   }
 
-  /**
-   * The notes that match a question's words, best first. A word in the title counts for more than one in the text,
-   * and a note about the user or about `project` comes before another project's that matches as well.
-   * @param {string} query
-   * @param {{ project?: string | null, limit?: number }} [opts]
-   */
-  search(query, { project = null, limit = 8 } = {}) {
-    const asked = [...new Set(words(query))];
-    if (!asked.length) return [];
+  /** Supplying project (even null) is a privacy boundary. Only an unscoped
+   * store inspection can search by folder name or read across projects. */
+  search(query, options = {}) {
+    const { project, limit = 8 } = options;
+    const scoped = Object.hasOwn(options, 'project');
     const root = project ? path.resolve(project) : null;
+    const asked = terms(query);
+    if (!asked.size) return [];
     const hits = [];
     for (const n of this.all()) {
-      const inTitle = words(n.title);
-      const inText = words(n.text);
-      const where = n.project ? words(path.basename(n.project)) : [];
-      let score = 0;
-      let found = 0;
-      for (const q of asked) {
-        const has = (list) => list.some((w) => w === q || (q.length >= 4 && w.startsWith(q)) || (w.length >= 4 && q.startsWith(w)));
-        const s = (has(inTitle) ? 3 : 0) + (has(inText) ? 2 : 0) + (has(where) ? 1 : 0);
-        if (s) found += 1;
-        score += s;
-      }
-      if (!found) continue;
-      // Matching every word asked for beats matching one of them many ways.
-      score = score * (found / asked.length) + (n.scope === 'me' || n.project === root ? 1 : 0);
-      hits.push({ n, score });
+      if (scoped && n.scope === 'project' && n.project !== root) continue;
+      const score = matchScore(asked, n) || (!scoped && n.project && matchScore(asked, { text: path.basename(n.project) }));
+      if (score) hits.push({ n, score });
     }
     return hits.sort((a, b) => b.score - a.score || b.n.updated - a.n.updated).slice(0, limit).map((h) => h.n);
   }

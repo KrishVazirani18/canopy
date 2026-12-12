@@ -283,3 +283,64 @@ test('counting again with nothing new writes nothing', async () => {
     assert.equal(t.saves, saves);
   } finally { done(); }
 });
+
+// ---- Antigravity: a Gemini key, priced from the ledger's tokens when read ----
+
+// A ledger turn as AgyActivity keeps it: use is [input, cache read, cache write, output, thinking].
+const agyTurn = (chat, account, model, to, use, billing) => ({ chat, account, model, effort: 'high', from: to - MIN, to, turn: `${chat}-${to}`, use, ...(billing && { billing }) });
+
+test('Antigravity: the ledger’s tokens are priced at Google’s list prices when read, by account, and a model with no price is tokens', () => {
+  const { t, make, done } = setup({ clock: at(16, 600) });
+  try {
+    const turns = [];
+    const spend = new AccountSpend({
+      load: () => t.saved, save: () => {}, now: () => t.now,
+      defaultAccount: (engine) => (engine === 'antigravity' ? 'antigravity-default' : null),
+      agyTurns: () => turns, agyBegan: () => at(16, 60),
+    });
+    assert.deepEqual(spend.agy('antigravity-key-1'), { unit: 'usd', today: 0, month: 0, since: at(16, 60) });
+    assert.equal(spend.agyChat('c1'), null);
+    // gemini-4-neon: $3 in, $0.15 cached, $3 written (before 2027-01-12), $15 out. The 999,999 thinking tokens are inside the output.
+    turns.push(agyTurn('c1', 'antigravity-key-1', 'gemini-4-neon', at(16, 100), [1e6, 1e6, 1e6, 1e6, 999_999]));
+    turns.push(agyTurn('c1', 'antigravity-key-1', 'gemini-4-neon', at(15, 100), [0, 0, 0, 1e6, 0])); // yesterday: in the month, not today
+    turns.push(agyTurn('c2', 'antigravity-key-1', 'gemini-4-carbon', at(16, 200), [0, 0, 0, 1e6, 0]));
+    turns.push(agyTurn('c3', 'antigravity-key-1', 'claude-opus-5-5', at(16, 300), [10, 5, 0, 20, 0])); // not Google's to price
+    turns.push(agyTurn('c4', 'antigravity-other', 'gemini-4-neon', at(16, 400), [1e6, 0, 0, 0, 0]));
+    turns.push(agyTurn('c5', 'antigravity-key-1', 'gemini-4-neon', new Date(2026, 9, 20).getTime(), [1e6, 0, 0, 0, 0])); // last month
+    const mine = spend.agy('antigravity-key-1');
+    assert.deepEqual([cents(mine.today), cents(mine.month), mine.since], [21.15 + 20, 21.15 + 20 + 15, at(16, 60)]);
+    assert.deepEqual(mine.unpriced, { today: 35, month: 35, models: ['claude-opus-5-5'] });
+    assert.deepEqual([spend.agyChat('c1'), spend.agyChat('c3'), spend.agyChat('nope')].map((c) => c && [cents(c.amount), c.unpriced]), [[36.15, 0], [0, 35], null]);
+    assert.equal(cents(spend.agy('antigravity-other').today), 3, 'another account’s turns are not this one’s');
+    assert.deepEqual(spend.agy('antigravity-nobody'), { unit: 'usd', today: 0, month: 0, since: at(16, 60) });
+    // A turn counted before the default login had a name is the default login's.
+    turns.push(agyTurn('c6', '', 'gemini-4-neon', at(16, 500), [0, 0, 0, 1e6, 0]));
+    assert.equal(cents(spend.agy('antigravity-default').today), 15);
+    assert.equal(cents(spend.agy('antigravity-key-1').today), 41.15, 'and not the key’s');
+    // When counting began at or before the month's start, there is no "since".
+    const whole = new AccountSpend({ now: () => t.now, agyTurns: () => turns, agyBegan: () => at(1, 0) });
+    assert.equal(whole.agy('antigravity-key-1').since, null);
+    // A ledger that cannot be read counts nothing.
+    const broken = new AccountSpend({ now: () => t.now, agyTurns: () => { throw new Error('boom'); } });
+    assert.deepEqual(broken.agy('x'), { unit: 'usd', today: 0, month: 0, since: null });
+    assert.equal(broken.agyChat('c1'), null);
+    assert.ok(make);
+  } finally { done(); }
+});
+
+test('Antigravity on a Cloud project: a turn noted as on the Cloud project is priced from the Cloud list, a key from the Gemini API list', () => {
+  const { t, done } = setup({ clock: at(16, 600) });
+  try {
+    const turns = [
+      agyTurn('c1', 'antigravity-default', 'gemini-3.7-flash-high', at(16, 100), [1e6, 0, 0, 1e6, 0], 'cloud'),   // only the Cloud list has it
+      agyTurn('c2', 'antigravity-default', 'gemini-3.1-pro-low', at(16, 200), [1e6, 0, 0, 0, 0], 'cloud'),
+      agyTurn('c3', 'antigravity-default', 'gemini-pro-orchestrator', at(16, 300), [10, 0, 0, 20, 0], 'cloud'),  // on no price page
+      agyTurn('c4', 'antigravity-key-1', 'gemini-3.7-flash', at(16, 400), [1e6, 0, 0, 1e6, 0], 'api'),         // a key: not on the API list
+    ];
+    const spend = new AccountSpend({ now: () => t.now, defaultAccount: () => 'antigravity-default', agyTurns: () => turns, agyBegan: () => at(16, 60) });
+    const own = spend.agy('antigravity-default');
+    assert.deepEqual([cents(own.today), own.unpriced], [0.75 + 3.75 + 2, { today: 30, month: 30, models: ['gemini-pro-orchestrator'] }]);
+    assert.deepEqual([spend.agyChat('c1'), spend.agyChat('c3')].map((c) => [cents(c.amount), c.unpriced]), [[4.5, 0], [0, 30]]);
+    assert.deepEqual([cents(spend.agy('antigravity-key-1').today), spend.agy('antigravity-key-1').unpriced.models], [0, ['gemini-3.7-flash']]);
+  } finally { done(); }
+});

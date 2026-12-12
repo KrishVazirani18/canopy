@@ -290,3 +290,24 @@ test('a queued message is counted when it goes out, once; one taken back out of 
   s.finish(); tick();
   assert.deepEqual(counted, ['goes out later'], 'counted once');
 });
+
+test('an Antigravity chat starts every edit as a new session and keeps its name: it is renamed only as an OpenAI chat is', async (t) => {
+  t.after(() => mock.timers.reset());
+  const { h, b, sB } = await host();
+  sB.engine = 'antigravity';
+  sB.emit('event', { kind: 'init', sessionId: 'A' });
+  h.noteSent('the first words');
+  // AgySession.edit is always `fresh`; an edit of a later message is not `first`, and the chat keeps its name.
+  sB.edit = async () => ({ ok: true, id: 'n', fresh: true, first: false, replaced: 'a later message' });
+  await h.edit(b.sid, { messageId: 'm', text: 'other words' });
+  assert.equal(h.status.get(b.sid).title, 'the first words');
+  // Its first message edited while the chat still goes by it: the new one stands in.
+  sB.edit = async () => ({ ok: true, id: 'n2', fresh: true, first: true, replaced: 'the first words' });
+  await h.edit(b.sid, { messageId: 'm', text: 'the new first words' });
+  assert.equal(h.status.get(b.sid).title, 'the new first words');
+  // A name it was given stays, whichever message is edited.
+  h.setTitle('A', 'Header work');
+  sB.edit = async () => ({ ok: true, id: 'n3', fresh: true, first: true, replaced: 'the new first words' });
+  await h.edit(b.sid, { messageId: 'm', text: 'something else' });
+  assert.equal(h.status.get(b.sid).title, 'Header Work');
+});

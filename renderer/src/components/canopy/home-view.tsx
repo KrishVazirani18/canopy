@@ -6,7 +6,7 @@
 // Colour is state, never decoration: amber = needs you, green = finished or now, everything else is grey.
 // The three columns are always there, side by side; an empty one rests with a quiet line in its own space.
 import { workflowProgress } from '@/lib/workflow-progress';
-import { useEffect, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { ArrowUpRightIcon, CheckIcon, CircleAlertIcon, SquareIcon, FileDiffIcon, GitPullRequestIcon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { api, type HomeDay, type SessionSummary } from '@/lib/api';
@@ -20,7 +20,7 @@ import { ui } from '@/lib/ui';
 import { cn } from '@/lib/utils';
 import { projectName } from '@/lib/project-name';
 
-type Recent = SessionSummary & { dir: string };
+export type HomeRecent = Pick<SessionSummary, 'id' | 'title' | 'updated'> & { dir: string };
 type Hot = { hot: string | null }; // the chat under the pointer (see HomeView): its card lights up
 
 const MIN = 60_000, HOUR = 60 * MIN;
@@ -53,13 +53,22 @@ const open = (sessionId: string, cwd: string | null) => {
   ui.set({ view: 'chat' });
   if (cwd) window.dispatchEvent(new CustomEvent('canopy:open-chat', { detail: { sessionId, cwd } }));
 };
+// The detached dashboard and Playground open cards in their host. Session actions stay in the chat window.
+export const HomeBoardNavigation = createContext<{ open: (id: string) => void; label: string } | null>(null);
+
 /** A card, row or track that opens its chat: click, Enter or Space (but not from a button inside it).
  *  data-chat is how Home knows which chat the pointer is over. */
-const opens = (sessionId: string, cwd: string | null) => ({
-  role: 'button' as const, tabIndex: 0, 'data-chat': sessionId,
-  onClick: () => open(sessionId, cwd),
-  onKeyDown: (e: React.KeyboardEvent) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); open(sessionId, cwd); } },
-});
+function useOpenCard(sessionId: string, cwd: string | null) {
+  const navigation = useContext(HomeBoardNavigation);
+  const select = () => navigation ? navigation.open(sessionId) : open(sessionId, cwd);
+  return {
+    role: 'button' as const, tabIndex: 0, 'data-chat': sessionId,
+    onClick: select,
+    onKeyDown: (e: React.KeyboardEvent) => {
+      if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); select(); }
+    },
+  };
+}
 
 /** The same thin turning ring the sidebar and the message box use for "working". Always beside words that say so. */
 const Ring = ({ className }: { className?: string }) => (
@@ -164,7 +173,7 @@ type CardProps = { c: HomeChat; title: string; project: string; now: number; i: 
 // Every row is the same height (the tallest kind: a finished chat with its result and chips), so the columns line up.
 function RowShell({ id, cwd, lit, i, icon, title, meta, children }: { id: string; cwd: string | null; lit: boolean; i: number; icon: React.ReactNode; title: string; meta: React.ReactNode; children?: React.ReactNode }) {
   return (
-    <div {...opens(id, cwd)} style={{ animationDelay: `${60 + Math.min(i, 8) * 35}ms` }}
+    <div {...useOpenCard(id, cwd)} style={{ animationDelay: `${60 + Math.min(i, 8) * 35}ms` }}
       className={cn('group/row relative flex min-h-[122px] cursor-pointer gap-3 px-4 py-3 enter-up [--rise:6px] transition-colors duration-150 hover:bg-foreground/[0.035]', lit && 'bg-foreground/[0.035]')}>
       <span className="mt-0.5 flex size-[18px] shrink-0 items-center justify-center">{icon}</span>
       <div className="min-w-0 flex-1">
@@ -178,6 +187,7 @@ function RowShell({ id, cwd, lit, i, icon, title, meta, children }: { id: string
 const iconBadge = (tone: 'warn' | 'good' | 'quiet') => cn('flex size-[18px] items-center justify-center rounded-full', tone === 'warn' ? 'bg-warn/[0.16] text-warn' : tone === 'good' ? 'bg-good/[0.14] text-good' : 'bg-foreground/[0.07] text-faint');
 
 function NeedCard({ c, title, project, now, i, hot }: CardProps) {
+  const navigation = useContext(HomeBoardNavigation);
   const a = c.ask;
   const tool = a?.kind === 'tool';
   // Your answer shows at once; the row leaves when the chat moves on. If it's still here after a while, ask again.
@@ -198,13 +208,13 @@ function NeedCard({ c, title, project, now, i, hot }: CardProps) {
       <div className="mt-2.5 flex h-7 items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
         {sent ? (
           <span className="enter-fade flex items-center gap-2 text-small text-muted-foreground"><Ring className="size-2.5" />{sent === 'allow' ? 'Allowed. Canopy is carrying on.' : 'Skipped. Canopy is carrying on without it.'}</span>
-        ) : tool && a ? (
+        ) : tool && a && !navigation ? (
           <>
             <Button size="sm" className="h-7 min-w-[72px] rounded-md" onClick={() => answer('allow')}>Allow</Button>
             <Button size="sm" variant="secondary" className="h-7 min-w-[72px] rounded-md" onClick={() => answer('deny')}>Not now</Button>
           </>
         ) : (
-          <Button size="sm" className="h-7 rounded-md" onClick={() => open(c.sessionId, c.cwd)}>{a?.kind === 'plan' ? 'Look over the plan' : a?.kind === 'question' ? 'Answer in the chat' : 'Open the chat'}</Button>
+          <Button size="sm" className="h-7 rounded-md" onClick={() => navigation ? navigation.open(c.sessionId) : open(c.sessionId, c.cwd)}>{navigation ? navigation.label : a?.kind === 'plan' ? 'Look over the plan' : a?.kind === 'question' ? 'Answer in the chat' : 'Open the chat'}</Button>
         )}
       </div>
     </RowShell>
@@ -245,6 +255,7 @@ function StopOnHover({ onStop, confirm }: { onStop: () => void; confirm: boolean
 }
 
 function WorkCard({ c, title, project, now, i, hot }: CardProps) {
+  const navigation = useContext(HomeBoardNavigation);
   const replying = c.replying ?? (c.state === 'working');
   const workflow = c.work.filter((w) => w.kind === 'workflow').at(-1);
   const { agents: team, phases } = useTeam(c, workflow?.id);
@@ -264,7 +275,7 @@ function WorkCard({ c, title, project, now, i, hot }: CardProps) {
       </>}>
       {/* The message box's stop button (round, filled square), shown on hover. A reply stops at once; background work
           (a workflow, agents) asks first, since stopping it throws that work away. */}
-      {(replying || ids.length > 0) && <StopOnHover onStop={() => (replying ? homeStop(c.sid) : homeStopTasks(c.sid, ids))} confirm={!replying} />}
+      {!navigation && (replying || ids.length > 0) && <StopOnHover onStop={() => (replying ? homeStop(c.sid) : homeStopTasks(c.sid, ids))} confirm={!replying} />}
       <div className="mt-2 flex min-w-0 items-center text-small">
         <span key={line} className="roll-in min-w-0 truncate"><span className="shimmer-text">{line}</span></span>
       </div>
@@ -288,7 +299,7 @@ function DoneRow({ d, i, hot }: { d: Done; i: number } & Hot) {
   const prNumber = d.pr ? /\/pull\/(\d+)/.exec(d.pr)?.[1] : null;
   const lit = hot === d.id;
   return (
-    <div {...opens(d.id, d.cwd)} style={{ animationDelay: `${120 + Math.min(i, 8) * 35}ms` }}
+    <div {...useOpenCard(d.id, d.cwd)} style={{ animationDelay: `${120 + Math.min(i, 8) * 35}ms` }}
       className={cn('group/row relative flex min-h-[122px] cursor-pointer gap-3 px-4 py-3 enter-up [--rise:6px] transition-colors duration-150 hover:bg-foreground/[0.035]', lit && 'bg-foreground/[0.035]')}>
       <span className={cn('mt-0.5 flex size-[18px] shrink-0 items-center justify-center rounded-full', d.stopped ? 'bg-foreground/[0.07] text-faint' : d.failed ? 'text-warn' : 'bg-good/[0.14] text-good')}>
         {d.stopped ? <span className="size-1.5 rounded-[1px] bg-current" /> : d.failed ? <CircleAlertIcon className="size-4" /> : <CheckIcon className="size-3" strokeWidth={2.75} />}
@@ -317,7 +328,7 @@ function DoneRow({ d, i, hot }: { d: Done; i: number } & Hot) {
 /** A card for a moment in the past (while scrubbing): read-only, with what it was doing then. */
 function PastCard({ c, title, project, kind, since, i }: { c: HomeChat; title: string; project: string; kind: 'needs' | 'working'; since: number; i: number }) {
   return (
-    <div {...opens(c.sessionId, c.cwd)} style={{ animationDelay: `${i * 30}ms` }}
+    <div {...useOpenCard(c.sessionId, c.cwd)} style={{ animationDelay: `${i * 30}ms` }}
       className={cn(cardBase, 'hover:border-foreground/20', kind === 'needs' ? 'border-warn/30' : 'border-hairline')}>
       <div className={eyebrow}><span className="truncate">{project}</span></div>
       <div className={cardTitle}>{title}</div>
@@ -341,12 +352,10 @@ const hourName = (h: number) => (h % 24 === 0 ? '12 AM' : h === 12 ? 'Noon' : h 
  *  Canopy worked more, under one sentence with the day's working time and cost. Point at it to read a quarter hour.
  *  It's also a scrubber: press and drag (or click) and the board above shows that moment; drag to the end, or press
  *  Back to now, and it's live again. */
-function Today({ day: got, now, scrub, onScrub }: { day: HomeDay | null | false; now: number; scrub: number | null; onScrub: (t: number | null) => void }) {
+function Today({ day: got, use, now, scrub, onScrub }: { use: ReturnType<typeof dayUse>; day: HomeDay | null | false; now: number; scrub: number | null; onScrub: (t: number | null) => void }) {
   const day = got || null;
   // What the day used up. On a plan that is how full the plan is, never dollars: its chats are not charged one by one,
   // and an API-price figure for them reads like a bill. Dollars only for accounts billed per use.
-  useEffect(() => watchUsage(), []);
-  const use = dayUse(useUsage()?.sections);
   const plan = planText(use.plans);
   const spent = use.dollars ? day?.cost ?? 0 : use.spend;
   const since = day?.since ?? startOfToday(), len = day?.slot ?? 15 * MIN;
@@ -375,20 +384,20 @@ function Today({ day: got, now, scrub, onScrub }: { day: HomeDay | null | false;
   return (
     <div className="sticky bottom-0 z-10 shrink-0 border-t border-hairline bg-background before:pointer-events-none before:absolute before:inset-x-0 before:bottom-full before:mb-px before:h-8 before:bg-gradient-to-t before:from-background before:to-transparent">
       <div className="mx-auto w-full max-w-[1160px] px-6 pt-3 pb-4 @[760px]:px-10">
-        {/* Baseline-aligned for the label and the sentence; what sits at the right (the legend, or "Back to now" while you
-            scrub) is centred instead, so swapping one for the other never moves the line. */}
-        <div className="flex min-h-6 items-baseline gap-4">
-          <h2 className="shrink-0 text-label text-muted-foreground">Today</h2>
-          <p className="min-w-0 flex-1 truncate text-ui text-muted-foreground tabular-nums">
+        {/* The legend and scrub button share a slot so scrubbing never changes where the summary wraps. */}
+        <div className="flex min-h-6 flex-wrap items-baseline gap-x-4 @[520px]:flex-nowrap">
+          <h2 className="shrink-0 self-center text-label text-muted-foreground @[520px]:self-auto">Today</h2>
+          <p className="order-last min-w-0 basis-full wrap-anywhere text-ui text-muted-foreground tabular-nums @[520px]:order-none @[520px]:flex-1">
             {got === false ? 'Restart Canopy to see today here.' : !day ? ''
               : !day.busy ? 'Canopy hasn’t worked yet today.'
                 : <>Canopy worked <span className="font-medium text-foreground">{lasted(day.busy)}</span> across {day.chats} {day.chats === 1 ? 'chat' : 'chats'}.
                   {plan && <> {plan.split(/(\d+%|<1%)/).map((x, k) => (k % 2 ? <span key={k} className="font-medium text-foreground">{x}</span> : x))}{spent ? ', and' : '.'}</>}
                   {spent ? <>{plan ? ' ' : ' It cost '}<span className="font-medium text-foreground">{money(spent)}</span>{plan ? ' was billed per use.' : '.'}</> : null}</>}
           </p>
-          {scrub != null
-            ? <button type="button" onClick={() => onScrub(null)} className="h-6 shrink-0 self-center rounded-md px-2 text-small text-muted-foreground hover:bg-accent hover:text-foreground">Back to now</button>
-            : <span aria-hidden className="hidden shrink-0 items-center gap-1 self-center text-micro text-faint @[760px]:flex">Less{[0, 1, 2, 3, 4].map((l) => <span key={l} className="size-2.5 rounded-[2px]" style={shade(l)} />)}More</span>}
+          <div className="ml-auto grid h-6 shrink-0 self-start items-center justify-items-end">
+            <button type="button" onClick={() => onScrub(null)} className={cn('col-start-1 row-start-1 h-full rounded-md px-2 text-small text-muted-foreground hover:bg-accent hover:text-foreground', scrub == null && 'invisible')}>Back to now</button>
+            <span aria-hidden className={cn('col-start-1 row-start-1 hidden items-center gap-1 text-micro text-faint @[760px]:flex', scrub != null && 'invisible')}>Less{[0, 1, 2, 3, 4].map((l) => <span key={l} className="size-2.5 rounded-[2px]" style={shade(l)} />)}More</span>
+          </div>
         </div>
         <div className={cn('relative mt-2.5 select-none', day && (dragging ? 'cursor-grabbing' : 'cursor-ew-resize'))}
           onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onPointerLeave={() => { if (!dragging) setProbe(null); }}>
@@ -426,20 +435,15 @@ function Today({ day: got, now, scrub, onScrub }: { day: HomeDay | null | false;
 // ---------- the page ----------
 
 
-export function HomeView({ recents, chatsDir, userName, sample }: { recents: Recent[]; chatsDir: string | null; userName: string; sample?: HomeChat[] }) {
+export function HomeView({ recents, chatsDir, userName, onNew, sample }: { recents: HomeRecent[]; chatsDir: string | null; userName: string; onNew: () => void; sample?: HomeChat[] }) {
   const realLive = useHome();
   const marked = useMarkedUnread();
   const live = sample ?? realLive; // the Playground passes sample chats
-  const now = useNow();
   const day = useHomeDay();
+  useEffect(() => watchUsage(), []);
+  const use = dayUse(useUsage()?.sections);
   const { meta } = useStore();
   useChatStatus(null); // re-render when the sidebar's chat statuses change
-  // The chat under the pointer, from data-chat on whatever it's over: one listener for the whole page, so a card that
-  // leaves while you point at it can't stay lit.
-  const [hot, setHot] = useState<string | null>(null);
-  const point = (e: React.MouseEvent) => setHot((e.target as HTMLElement).closest<HTMLElement>('[data-chat]')?.dataset.chat ?? null);
-  const [allDone, setAllDone] = useState(false);
-  const [scrub, setScrub] = useState<number | null>(null); // a moment earlier today the board is showing (null = live)
   // Until Canopy restarts onto Home's live feed, fall back on what the sidebar knows, so a running chat is never Done.
   const fromSidebar: HomeChat[] = sample ? [] : chatStatus.all().filter((s) => !(live ?? []).some((l) => l.sessionId === s.sessionId)).map((s) => {
     const mine = s.sessionId === meta.sessionId;
@@ -450,6 +454,20 @@ export function HomeView({ recents, chatsDir, userName, sample }: { recents: Rec
       turnAt: null, doneAt: null, stopped: false, last: null, ask: null, work: [], helpers: running };
   });
   const list = [...(live ?? []), ...fromSidebar];
+  return <HomeBoard list={list} recents={recents} userName={userName} chatsDir={chatsDir} marked={marked} day={day} usage={use} needsRestart={!sample && !homeAvailable()} />;
+}
+
+export function HomeBoard({ list, recents = [], userName, chatsDir = null, marked, day, usage, needsRestart }: {
+  list: HomeChat[]; recents?: HomeRecent[]; userName: string; chatsDir?: string | null; marked?: ReadonlySet<string>;
+  day: HomeDay | null | false; usage?: ReturnType<typeof dayUse>; needsRestart?: boolean;
+}) {
+  const now = useNow();
+  // The chat under the pointer, from data-chat on whatever it's over: one listener for the whole page, so a card that
+  // leaves while you point at it can't stay lit.
+  const [hot, setHot] = useState<string | null>(null);
+  const point = (e: React.MouseEvent) => setHot((e.target as HTMLElement).closest<HTMLElement>('[data-chat]')?.dataset.chat ?? null);
+  const [allDone, setAllDone] = useState(false);
+  const [scrub, setScrub] = useState<number | null>(null); // a moment earlier today the board is showing (null = live)
   const titleOf = (c: HomeChat) => c.title || recents.find((r) => r.id === c.sessionId)?.title || projectOf(c.cwd, chatsDir) || 'Chat';
 
   const needs = list.filter((c) => c.state === 'needs-you').sort((a, b) => (a.ask?.since ?? 0) - (b.ask?.since ?? 0));
@@ -465,7 +483,7 @@ export function HomeView({ recents, chatsDir, userName, sample }: { recents: Rec
     ...earlier.map((r) => ({ id: r.id, cwd: r.dir, title: r.title, project: projectOf(r.dir, chatsDir), at: r.updated })),
   ].sort((a, b) => b.at - a.at);
   // Finished: an inbox of chats that finished and you haven't opened yet (or marked unread). Opening one clears it.
-  const finished = done.filter((x) => x.unread || marked.has(x.id));
+  const finished = done.filter((x) => x.unread || marked?.has(x.id));
 
   // Scrubbing: the board at that moment, from each chat's spans (what covered it) and when things finished.
   const past = scrub == null ? null : (() => {
@@ -497,7 +515,7 @@ export function HomeView({ recents, chatsDir, userName, sample }: { recents: Rec
             {/* Always takes its line, so scrubbing the strip (Showing …) never moves the board. */}
             <p className="mt-1 h-5 text-ui text-faint tabular-nums">
               {scrub != null && <span className="text-brand">Showing {clock(scrub)}</span>}
-              {!sample && !homeAvailable() && <span className={cn('text-warn', scrub != null && 'ml-2')}>Restart Canopy to see live chats here</span>}
+              {needsRestart && <span className={cn('text-warn', scrub != null && 'ml-2')}>Restart Canopy to see live chats here</span>}
             </p>
           </div>
           <DeskClock t={scrub ?? now} live={scrub == null} />
@@ -532,7 +550,7 @@ export function HomeView({ recents, chatsDir, userName, sample }: { recents: Rec
           </Column>
         </div>
       </div>
-      <Today day={day} now={now} scrub={scrub} onScrub={setScrub} />
+      <Today day={day} use={usage ?? dayUse(null)} now={now} scrub={scrub} onScrub={setScrub} />
     </div>
   );
 }

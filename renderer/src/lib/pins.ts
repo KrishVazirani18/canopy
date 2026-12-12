@@ -36,6 +36,7 @@ export const unpin = (id: string) => { save(ids.filter((x) => x !== id)); featur
 export const repin = (from: string, to: string) => { if (ids.includes(from)) save(ids.map((x) => (x === from ? to : x))); };
 /** Pinned chats in a new order (dragged in the sidebar). */
 export const setPinnedOrder = (next: string[]) => save([...new Set(next)]);
+export const pinnedIds = () => ids;
 export function usePinned(): string[] {
-  return useSyncExternalStore((f) => { subs.add(f); return () => subs.delete(f); }, () => ids);
+  return useSyncExternalStore((f) => { subs.add(f); return () => subs.delete(f); }, pinnedIds);
 }

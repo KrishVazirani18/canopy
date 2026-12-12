@@ -31,6 +31,7 @@
 import { mkdir, readFile, readdir, rm, writeFile, chmod } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
+import { engineFrom } from './core/engines.mjs';
 import { buildDigest, exportTranscript, stripHandoff, tokensOf } from './core/handoff.mjs';
 
 const THREAD_CURSOR = 'canopy-thread:';
@@ -57,7 +58,7 @@ const SHARED_MODES = new Set(['default', 'acceptEdits', 'plan', 'auto', 'bypassP
 const isPlain = (o) => o !== null && typeof o === 'object' && !Array.isArray(o);
 const str = (v) => (typeof v === 'string' ? v : '');
 const name = (v, n = 120) => str(v).replace(/\s+/g, ' ').trim().slice(0, n);
-const engineName = (e) => (e === 'codex' ? 'codex' : 'claude');
+const engineName = engineFrom; // an engine id; anything else is Claude's
 
 /** What a chat with no name and no first message is listed as. `sessionTitle` answers it for "no title", so whoever
  *  needs to tell "untitled" from a real title compares against this, never against the words. */
@@ -205,13 +206,13 @@ export class Handoffs {
   /**
    * Every chat event passes through. On the new chat's `init` with an id its pending record becomes a saved link, and
    * the chat takes the old chat's name. A chat whose conversation started over under a new id (its first message was
-   * edited, or it was gone from disk) keeps its link under the new id.
+   * edited, any message of an Antigravity chat was, or it was gone from disk) keeps its link under the new id.
    */
   onEvent(ev, entry) {
     try {
       if (!isPlain(ev)) return;
       const id = str(ev.sessionId);
-      if (ev.kind === 'meta' && id && str(ev.previousSessionId) && (ev.supersedes === ev.previousSessionId || entry?.engine === 'codex')) {
+      if (ev.kind === 'meta' && id && str(ev.previousSessionId) && (ev.supersedes === ev.previousSessionId || engineName(entry?.engine) !== 'claude')) {
         // Wherever the old id is named (the key of the chat moved into, either end of a link), the new one is.
         const prev = ev.previousSessionId;
         const links = this.#links();

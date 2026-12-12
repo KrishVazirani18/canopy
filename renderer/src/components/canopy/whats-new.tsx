@@ -1,18 +1,21 @@
-// What's new in 0.1.5, as one board of tiles (like Apple's feature grids). One tile holds everything about the new
-// look (Light, Dark, System, every icon redrawn); the others are the release's real features, each drawn small in
-// Canopy's own look. Drawn on a fixed 1280×720 canvas and scaled to fit.
+// What's new in this version, as one board of tiles (like Apple's feature grids): a large tile for the headline, the
+// version, two features drawn small in Canopy's own look, and the smaller things together. Drawn on a fixed 1280×720
+// canvas and scaled to fit.
 //
 //   <WhatsNewBoard />    the board itself (the Playground shows it too)
-//   <WhatsNewDialog />   the board as a popup with ×: opened once, a few seconds after the new look's intro
+//   <WhatsNewDialog />   the board as a popup with ×: opened once, after updating to this version (lib/app-update.ts),
+//                        or a few seconds after the new look's intro for someone coming from before 0.1.5
 import { useEffect, useState, type CSSProperties, type ReactNode } from 'react';
 import {
-  ArchiveIcon, BarChart3Icon, CheckIcon, CopyIcon, FolderIcon, FolderOpenIcon, GitBranchIcon, HouseIcon, MessageSquareIcon, PinIcon,
-  RotateCcwIcon, SearchIcon, SettingsIcon, SquarePenIcon, SquareTerminalIcon, XIcon,
+  BookmarkIcon, CheckIcon, ChevronRightIcon, CloudIcon, FileTextIcon, FolderOpenIcon, GaugeIcon, HouseIcon, KeyRoundIcon,
+  MessageCircleQuestionIcon, PlugIcon, SearchIcon, SquarePenIcon, SquareTerminalIcon, XIcon,
 } from 'lucide-react';
-import { ClaudeLogo, OpenAILogo } from './maker-logo';
+import { AntigravityLogo, ClaudeLogo, OpenAILogo } from './maker-logo';
 import { Logo } from './logo';
+import { NewChatGarden } from './new-chat-garden';
+import { ActivityLine } from './turn-activity-marks';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
-import { closeWhatsNew, useWhatsNewOpen } from '@/lib/new-look';
+import { closeWhatsNew, useWhatsNewOpen, WHATS_NEW_VERSION } from '@/lib/new-look';
 import { cn } from '@/lib/utils';
 
 export const BOARD_W = 1280;
@@ -20,7 +23,7 @@ export const BOARD_H = 720;
 
 /** The sidebar's logo and name exactly as the app draws them (sidebar.tsx), at any size: `zoom` scales the whole
  *  thing, so the mark, the word, the gap and the mark's lift keep their proportions. */
-function Wordmark({ zoom = 1, className, style }: { zoom?: number; className?: string; style?: CSSProperties }) {
+export function Wordmark({ zoom = 1, className, style }: { zoom?: number; className?: string; style?: CSSProperties }) {
   return (
     <span className={cn('inline-flex items-center gap-1.5', className)} style={{ zoom, ...style }}>
       <Logo className="size-[22px] shrink-0 translate-y-[-1px] text-brand" />
@@ -30,7 +33,7 @@ function Wordmark({ zoom = 1, className, style }: { zoom?: number; className?: s
 }
 
 /** One tile: what it is, in a title and a line, under the thing itself drawn small. */
-function Tile({ title, line, className, children }: { title?: string; line?: string; className?: string; children: ReactNode }) {
+export function Tile({ title, line, className, children }: { title?: string; line?: string; className?: string; children: ReactNode }) {
   return (
     <section className={cn('relative flex min-h-0 flex-col overflow-hidden border border-hairline bg-card', className)}>
       <div className="relative min-h-0 flex-1">{children}</div>
@@ -44,77 +47,61 @@ function Tile({ title, line, className, children }: { title?: string; line?: str
   );
 }
 
-// ---------- A new look ----------
-const LIGHT = { stock: '#efeee8', page: '#f9f7f1', sheet: '#fffdf8', ink: '#292923' };
-const DARK = { stock: 'var(--paper-rail)', page: 'var(--paper-page)', sheet: 'var(--paper-card)', ink: 'var(--paper-ink)' };
-type Colors = typeof LIGHT;
-const line = (c: Colors, pct: number) => `color-mix(in srgb, ${c.ink} ${pct}%, transparent)`;
+type Maker = 'claude' | 'openai' | 'google';
+const Mark = ({ maker, className }: { maker: Maker; className?: string }) =>
+  maker === 'claude' ? <ClaudeLogo className={cn('text-[#D97757]', className)} />
+    : maker === 'openai' ? <OpenAILogo className={cn('text-foreground', className)} />
+    : <AntigravityLogo color className={className} />;
 
-/** A Canopy window in one look: the real sidebar (wordmark, Home, New Chat, Search, a project), a message, a reply
- *  and the message box. */
-function MiniWindow({ c }: { c: Colors }) {
-  const nav: [typeof HouseIcon, string, string][] = [[HouseIcon, 'Home', '⌘0'], [SquarePenIcon, 'New Chat', '⌘N'], [SearchIcon, 'Search', '⌘K']];
-  const chats = ['Ship the billing page', 'Fix the flaky upload test', 'Onboarding copy'];
-  return (
-    <div className="absolute inset-0 flex flex-col text-[12px]" style={{ background: c.page, color: c.ink }}>
-      <div className="flex h-8 shrink-0 items-center justify-center border-b text-[11px]" style={{ background: c.stock, borderColor: line(c, 12) }}>
-        <span style={{ color: line(c, 55) }}>web-app</span><span className="mx-1.5" style={{ color: line(c, 35) }}>›</span><span className="font-medium">Ship the billing page</span>
-      </div>
-      <div className="flex min-h-0 flex-1">
-        <div className="flex w-[29%] shrink-0 flex-col border-r px-2.5 pt-3.5" style={{ background: c.stock, borderColor: line(c, 12) }}>
-          <Wordmark zoom={0.72} className="mb-3 ml-1.5" />
-          {nav.map(([I, label, key]) => (
-            <div key={label} className="flex h-7 items-center gap-2 px-1.5">
-              <I className="size-3.5" /><span>{label}</span><span className="ml-auto text-[10px]" style={{ color: line(c, 40) }}>{key}</span>
-            </div>
-          ))}
-          <div className="mt-3 mb-1 px-1.5 text-[9.5px] tracking-[0.06em]" style={{ color: line(c, 50) }}>PROJECTS</div>
-          <div className="flex h-7 items-center gap-2 px-1.5"><FolderOpenIcon className="size-3.5" />web-app</div>
-          {chats.map((t, i) => (
-            <div key={t} className="ml-[13px] flex h-6 items-center truncate border-l pl-3 text-[11px]"
-              style={{ borderColor: line(c, 18), background: i === 0 ? line(c, 7) : undefined, color: i === 0 ? c.ink : line(c, 70) }}>{t}</div>
-          ))}
-          <div className="flex h-7 items-center gap-2 px-1.5"><FolderIcon className="size-3.5" />api</div>
-        </div>
-        <div className="flex min-w-0 flex-1 flex-col px-6 pt-5 pb-4">
-          <div className="ml-auto max-w-[78%] border px-3 py-2 leading-4" style={{ background: c.sheet, borderColor: line(c, 16) }}>
-            Add a yearly plan to the billing page
-          </div>
-          <div className="mt-4 space-y-2 leading-[17px]" style={{ color: line(c, 85) }}>
-            <p>Added a Monthly / Yearly switch above the plans. Yearly shows the saving, and checkout passes the right price.</p>
-            <p className="flex items-center gap-1.5" style={{ color: line(c, 55) }}><CheckIcon className="size-3.5" />3 files changed, tests pass</p>
-          </div>
-          <div className="mt-auto flex h-[68px] flex-col justify-between border px-3 py-2.5" style={{ background: c.sheet, borderColor: line(c, 28) }}>
-            <span style={{ color: line(c, 40) }}>Ask anything</span>
-            <div className="flex items-center justify-between text-[10.5px]" style={{ color: line(c, 55) }}>
-              <span>Ask</span><span className="flex items-center gap-1"><ClaudeLogo className="size-3" />Opus 5.5</span>
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-const ICONS = [HouseIcon, SquarePenIcon, SearchIcon, FolderIcon, MessageSquareIcon, PinIcon, ArchiveIcon, CopyIcon, RotateCcwIcon,
-  GitBranchIcon, SquareTerminalIcon, BarChart3Icon, SettingsIcon];
-
-function NewLook() {
+// ---------- Antigravity ----------
+function Antigravity() {
+  const recents: [Maker, string][] = [
+    ['google', 'Speed up the image loader'], ['claude', 'Fix the flaky upload test'],
+    ['openai', 'Refactor billing webhooks'], ['google', 'Draft the launch notes'],
+  ];
+  const ways: [React.ReactNode, string][] = [
+    [<AntigravityLogo color className="size-4" />, 'Google account'],
+    [<KeyRoundIcon className="size-4" />, 'Gemini API key'],
+    [<CloudIcon className="size-4" />, 'Google Cloud project'],
+  ];
   return (
     <div className="absolute inset-0 flex flex-col gap-4 px-6 pt-6">
-      <div className="relative min-h-0 flex-1 overflow-hidden border border-hairline">
-        <MiniWindow c={LIGHT} />
-        <div data-paper-palette="Graphite" className="absolute inset-0" style={{ clipPath: 'polygon(64% 0, 100% 0, 100% 100%, 50% 100%)' }}>
-          <MiniWindow c={DARK} />
+      <div className="flex min-h-0 flex-1 overflow-hidden border border-hairline bg-background text-[12px] text-foreground">
+        <div className="flex w-[34%] shrink-0 flex-col border-r border-hairline bg-sidebar px-2.5 pt-3.5">
+          <Wordmark zoom={0.72} className="mb-3 ml-1.5" />
+          {([[HouseIcon, 'Home', '⌘0'], [SquarePenIcon, 'New Chat', '⌘N'], [SearchIcon, 'Search', '⌘K']] as const).map(([I, label, key]) => (
+            <div key={label} className="flex h-7 items-center gap-2 px-1.5"><I className="size-3.5" />{label}<span className="ml-auto text-[10px] text-faint">{key}</span></div>
+          ))}
+          <div className="mt-3 mb-1 px-1.5 text-[9.5px] tracking-[0.06em] text-faint">PROJECTS</div>
+          <div className="mb-2 flex h-7 items-center gap-2 px-1.5"><FolderOpenIcon className="size-3.5" />storefront</div>
+          <div className="mb-1 px-1.5 text-[9.5px] tracking-[0.06em] text-faint">RECENTS</div>
+          {recents.map(([m, t], i) => (
+            <div key={t} className={cn('flex h-7 items-center gap-2 px-1.5', i === 0 && 'bg-foreground/[0.07]')}>
+              <Mark maker={m} className="size-3.5" /><span className="truncate">{t}</span>
+            </div>
+          ))}
+        </div>
+        <div className="flex min-w-0 flex-1 flex-col px-6 pt-5 pb-4">
+          <div className="ml-auto max-w-[80%] border border-hairline bg-card px-3 py-2 leading-4">Speed up the image loader on the product page</div>
+          <div className="mt-4 space-y-2 leading-[17px] text-foreground/85">
+            <p className="flex items-center gap-1 text-muted-foreground">Read 3 files and ran 2 commands<ChevronRightIcon className="size-3.5" /></p>
+            <p>Thumbnails now decode lazily and come from a small cache, so the product page paints before the full images arrive.</p>
+            <p className="flex items-center gap-1.5 text-muted-foreground"><CheckIcon className="size-3.5" />2 files changed, tests pass</p>
+          </div>
+          <div className="mt-5 ml-auto max-w-[80%] border border-hairline bg-card px-3 py-2 leading-4">Add a test for the cache</div>
+          <div className="mt-4"><ActivityLine scene="puzzle" elapsed="12s" /></div>
+          <div className="mt-auto flex h-[68px] flex-col justify-between border border-foreground/25 bg-card px-3 py-2.5">
+            <span className="text-faint">Ask anything</span>
+            <div className="flex items-center justify-between text-[10.5px] text-muted-foreground">
+              <span>Ask</span><span className="flex items-center gap-1"><AntigravityLogo color className="size-3" />Gemini 4 Hydrogen</span>
+            </div>
+          </div>
         </div>
       </div>
-      <div className="flex shrink-0 items-center gap-4 text-foreground">
-        {ICONS.map((I, i) => <I key={i} className="size-[18px]" />)}
-        <span className="ml-auto flex items-center gap-1 text-[12px] text-muted-foreground">
-          {(['Light', 'Dark', 'System'] as const).map((t, i) => (
-            <span key={t} className={cn('border px-2 py-0.5', i === 0 ? 'border-foreground text-foreground' : 'border-hairline')}>{t}</span>
-          ))}
-        </span>
+      <div className="flex shrink-0 items-center gap-2 text-[12px] text-foreground">
+        {ways.map(([icon, label]) => (
+          <span key={label} className="flex h-8 items-center gap-2 border border-hairline bg-background px-3">{icon}{label}</span>
+        ))}
       </div>
     </div>
   );
@@ -125,73 +112,89 @@ function Hero() {
   return (
     <div className="absolute inset-0 flex flex-col items-center justify-center gap-4 text-foreground">
       <Wordmark zoom={2.4} />
-      <span className="text-[15px] tracking-[0.02em] text-muted-foreground tabular-nums">Version 0.1.5</span>
+      <span className="text-[15px] tracking-[0.02em] text-muted-foreground tabular-nums">Version {WHATS_NEW_VERSION}</span>
     </div>
   );
 }
 
-// ---------- Fork a chat ----------
-function Fork() {
-  const bubble = 'border border-hairline bg-background px-2.5 py-1.5 text-[11.5px] leading-4 text-foreground';
+// ---------- Themes: the same new chat in three of them, fanned ----------
+// Real palettes from the theme list (themes/monkeytype.ts): Serika Dark, Can't Get More Pink, Catppuccin.
+type Pal = { bg: string; main: string; text: string; sub: string; subAlt: string };
+const PALS: Pal[] = [
+  { bg: '#323437', main: '#e2b714', text: '#d1d0c5', sub: '#646669', subAlt: '#2c2e31' },
+  { bg: '#ffd7e9', main: '#ed80e9', text: '#472044', sub: '#713866', subAlt: '#F0C0FE' },
+  { bg: '#1e1e2e', main: '#cba6f7', text: '#cdd6f4', sub: '#7f849c', subAlt: '#181825' },
+];
+function ThemedChat({ p, garden }: { p: Pal; garden?: boolean }) {
   return (
-    <div className="absolute inset-0 flex flex-col justify-center px-6 pt-5">
-      <div className="relative flex flex-col gap-2">
-        <div className={cn(bubble, 'self-end')}>Add a dark mode toggle</div>
-        <div className="space-y-1.5 pr-8"><div className="h-[5px] w-[85%] bg-foreground/25" /><div className="h-[5px] w-[60%] bg-foreground/25" /></div>
-        <div className={cn(bubble, 'self-end opacity-45')}>Put it in Settings</div>
-        <svg aria-hidden viewBox="0 0 100 40" preserveAspectRatio="none" className="h-7 w-full text-foreground/35">
-          <path d="M88 0 V14 Q88 24 78 24 H22 Q12 24 12 34 V40" fill="none" stroke="currentColor" strokeWidth="1.2" vectorEffect="non-scaling-stroke" />
-        </svg>
-        <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground"><GitBranchIcon className="size-3.5" />New chat from here</div>
-        <div className={cn(bubble, 'self-start')}>Try it as a menu instead</div>
+    <div className="relative size-full overflow-hidden" style={{ background: p.bg, color: p.text }}>
+      {garden && <div className="absolute inset-0 opacity-90"><NewChatGarden /></div>}
+      <div className="relative flex items-center gap-1 px-2.5 pt-2 text-[10px] font-bold">
+        <Logo className="size-3" style={{ color: p.main }} /><span className="font-brand tracking-[-0.03em]">Canopy</span>
+      </div>
+      <div className="relative mt-[18px] text-center text-[11.5px] font-semibold tracking-[-0.01em]">What are we working on?</div>
+      <div className="relative mx-3.5 mt-2.5 flex h-7 items-center justify-between border px-2 text-[9px]" style={{ borderColor: p.sub, background: p.subAlt, color: p.sub }}>
+        <span>Ask anything</span><span className="size-[7px] rounded-full" style={{ background: p.main }} />
       </div>
     </div>
   );
 }
-
-// ---------- Past chats ----------
-function Import() {
-  const rows: [boolean, string][] = [[true, 'Fix the flaky upload test'], [false, 'Refactor billing webhooks'], [true, 'Write the onboarding copy'], [false, 'Speed up the CI cache']];
+function Themes() {
+  const pos = ['left-[22px] top-[18px]', 'left-[52px] top-[56px]', 'left-[82px] top-[94px]'];
   return (
-    <div className="absolute inset-0 flex flex-col justify-center gap-3 px-6 pt-5">
-      <div className="flex items-center gap-4 text-[12px] text-foreground">
-        <span className="flex items-center gap-1.5"><ClaudeLogo className="size-4" />Claude Code</span>
-        <span className="flex items-center gap-1.5"><OpenAILogo className="size-4" />Codex</span>
+    <div className="absolute inset-0">
+      {PALS.map((p, i) => (
+        <div key={p.bg} className={cn('absolute h-[136px] w-[196px] border border-black/10 shadow-[0_14px_30px_-18px_rgb(0_0_0/0.55)]', pos[i])}>
+          <ThemedChat p={p} garden={i === 2} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// ---------- Remote Control: /rc in Canopy, the same chat on a phone ----------
+function Remote() {
+  return (
+    <div className="absolute inset-0 flex items-center gap-4 pl-6">
+      <div className="w-[118px] shrink-0 space-y-2">
+        <div className="flex h-[54px] flex-col justify-between border border-foreground/25 bg-background px-2.5 py-2">
+          <span className="text-[12px] text-foreground">/rc<span className="ml-px inline-block h-3 w-px translate-y-0.5 bg-foreground" /></span>
+          <span className="flex items-center gap-1 text-[9px] text-muted-foreground"><ClaudeLogo className="size-2.5 text-[#D97757]" />Opus 5.5</span>
+        </div>
+        <div className="text-[10px] leading-[14px] text-muted-foreground">Remote Control is on</div>
       </div>
-      <div className="border border-hairline bg-background">
-        <div className="border-b border-hairline px-3 py-1.5 text-[10px] tracking-[0.06em] text-faint">RECENTS</div>
-        {rows.map(([claude, t]) => (
-          <div key={t} className="flex h-7 items-center gap-2 px-3 text-[11.5px] text-foreground">
-            {claude ? <ClaudeLogo className="size-3" /> : <OpenAILogo className="size-3" />}<span className="truncate">{t}</span>
+      <div className="relative h-full flex-1 self-end overflow-hidden">
+        <div className="absolute top-5 left-0 h-[300px] w-[140px] rounded-full border-[1.5px] border-foreground/60 bg-background p-[5px] shadow-[0_18px_36px_-22px_rgb(0_0_0/0.6)]" style={{ borderRadius: 24 }}>
+          <div className="flex size-full flex-col rounded-full border border-hairline bg-card px-2.5 pt-2 text-foreground" style={{ borderRadius: 19 }}>
+            <div className="flex items-center justify-between text-[7.5px] font-semibold"><span>9:41</span><span className="h-[9px] w-9 rounded-full bg-foreground/85" style={{ borderRadius: 9 }} /><span className="w-4" /></div>
+            <div className="mt-2.5 flex items-center gap-1 border-b border-hairline pb-1.5 text-[8.5px] font-semibold"><ClaudeLogo className="size-2.5 shrink-0 text-[#D97757]" /><span>Fix the login redirect</span></div>
+            <div className="mt-2 ml-auto max-w-[88%] bg-foreground/[0.07] px-1.5 py-1 text-[8px] leading-[11px]">Also check the logout path</div>
+            <p className="mt-2 text-[8px] leading-[11px] text-foreground/80">Done. Logging out now clears the session and lands on the sign-in page.</p>
+            <div className="mt-2.5 flex h-5 items-center border border-hairline px-1.5 text-[7.5px] text-faint">Reply to Claude</div>
           </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-// ---------- Tasks ----------
-function Tasks() {
-  const rows: [string, 'Done' | 'Failed' | 'Stopped'][] = [['Migrate the auth tables', 'Done'], ['Run the full test suite', 'Failed'], ['Rename the API routes', 'Stopped']];
-  const mark = { Done: <CheckIcon className="size-3.5" />, Failed: <XIcon className="size-3.5" />, Stopped: <span className="size-2 bg-current" /> };
-  return (
-    <div className="absolute inset-0 flex flex-col justify-center gap-3 px-6 pt-5">
-      <div className="flex items-start gap-2.5 border border-hairline bg-background p-2.5 shadow-[0_10px_24px_-14px_rgb(0_0_0/0.4)]">
-        <Logo className="mt-0.5 size-[18px] shrink-0 text-brand" />
-        <div className="min-w-0 flex-1 text-[11.5px] leading-4">
-          <div className="flex justify-between gap-2"><span className="font-semibold text-foreground">Canopy</span><span className="text-faint">now</span></div>
-          <div className="text-muted-foreground">Run the full test suite failed</div>
         </div>
       </div>
-      <div className="space-y-1.5">
-        {rows.map(([t, s]) => (
-          <div key={t} className="flex h-8 items-center gap-2 border border-hairline bg-background px-2.5 text-[11.5px]">
-            <span className={cn('flex size-4 items-center justify-center', s === 'Failed' ? 'text-destructive' : 'text-foreground')}>{mark[s]}</span>
-            <span className="min-w-0 flex-1 truncate text-foreground">{t}</span>
-            <span className="text-muted-foreground">{s}</span>
-          </div>
-        ))}
-      </div>
+    </div>
+  );
+}
+
+// ---------- Also new: the smaller things, together ----------
+function More() {
+  const rows: [typeof GaugeIcon, string][] = [
+    [FileTextIcon, 'Documents a chat makes open beside it'],
+    [GaugeIcon, 'Usage by day, engine and model'],
+    [SquareTerminalIcon, 'A terminal for each project'],
+    [PlugIcon, 'Connectors sign in with one click'],
+    [BookmarkIcon, 'Favorite models first in the menu'],
+    [MessageCircleQuestionIcon, 'Side questions on the message box'],
+  ];
+  return (
+    <div className="absolute inset-0 flex flex-col justify-center px-6 pt-5">
+      {rows.map(([I, t]) => (
+        <div key={t} className="flex h-9 items-center gap-2.5 border-b border-hairline text-[12px] text-foreground last:border-b-0">
+          <I className="size-4 shrink-0 text-muted-foreground" /><span className="truncate">{t}</span>
+        </div>
+      ))}
     </div>
   );
 }
@@ -199,11 +202,11 @@ function Tasks() {
 export function WhatsNewBoard() {
   return (
     <div className="grid size-full grid-cols-4 grid-rows-2 gap-3 bg-background p-3">
-      <Tile title="A new look" line="Light and Dark, redrawn down to every icon. System follows your Mac." className="col-span-2 row-span-2"><NewLook /></Tile>
+      <Tile title="Antigravity joins Claude Code and Codex" line="Google’s agent, in the same sidebar. Sign in with your Google account, a Gemini API key or a Cloud project." className="col-span-2 row-span-2"><Antigravity /></Tile>
       <Tile><Hero /></Tile>
-      <Tile title="Fork a chat" line="Start a new chat from any message."><Fork /></Tile>
-      <Tile title="Bring in your past chats" line="Claude Code and Codex chats, in Recents."><Import /></Tile>
-      <Tile title="Tasks say what happened" line="Done, failed or stopped, on Home and in notifications."><Tasks /></Tile>
+      <Tile title="Make it yours" line="A library of themes. The logo and the new-chat garden take on its colors."><Themes /></Tile>
+      <Tile title="Continue on your phone" line="Type /rc in a Claude chat, then pick it up in the Claude app."><Remote /></Tile>
+      <Tile title="And a few more"><More /></Tile>
     </div>
   );
 }
@@ -228,13 +231,13 @@ export function WhatsNewDialog() {
         className="flex max-w-none [--pop-s:0.96] [--pop-y:14px] [animation-duration:650ms] flex-col gap-0 overflow-hidden border-hairline p-0 sm:max-w-none"
         style={{ width: BOARD_W * scale }}>
         <div className="flex shrink-0 items-center justify-between border-b border-hairline pr-3 pl-5" style={{ height: HEADER_H }}>
-          <DialogTitle className="text-[14px] font-semibold">What’s new in Canopy 0.1.5</DialogTitle>
+          <DialogTitle className="text-[14px] font-semibold">What’s new in Canopy {WHATS_NEW_VERSION}</DialogTitle>
           <button type="button" onClick={closeWhatsNew} aria-label="Close"
             className="flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground">
             <XIcon className="size-4" />
           </button>
         </div>
-        <DialogDescription className="sr-only">A new look, forking chats, bringing in past chats, and tasks that say what happened.</DialogDescription>
+        <DialogDescription className="sr-only">Antigravity next to Claude Code and Codex, themes, continuing a chat on your phone, and a few more things.</DialogDescription>
         <div className="overflow-hidden" style={{ width: BOARD_W * scale, height: BOARD_H * scale }}>
           <div style={{ width: BOARD_W, height: BOARD_H, transform: `scale(${scale})`, transformOrigin: '0 0' }}><WhatsNewBoard /></div>
         </div>

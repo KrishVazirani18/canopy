@@ -1,5 +1,5 @@
 import { carriesChat, draggedChat, type DraggedChat } from '@/lib/chat-drag';
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { toast } from 'sonner';
 import { Toaster } from '@/components/ui/sonner';
 import { TooltipProvider } from '@/components/ui/tooltip';
@@ -7,19 +7,23 @@ import { AccountPrompt } from '@/components/canopy/account-prompt';
 import { Composer } from '@/components/canopy/composer';
 import { EmptyState } from '@/components/canopy/empty-state';
 import { Inspector } from '@/components/canopy/inspector';
+import { PreviewSlot } from '@/components/canopy/preview-slot';
 import { RestartDialog } from '@/components/canopy/restart-dialog';
 import { UpdateRequired } from '@/components/canopy/update-required';
 import { CodexSignInSheet } from '@/components/canopy/codex-signin';
+import { AgySignInSheet } from '@/components/canopy/agy-signin';
+import { noteEnv } from '@/lib/antigravity';
 import { HomeView } from '@/components/canopy/home-view';
 import { MultiView, focusedPaneChat, seedMulti, useMultiInfo } from '@/components/canopy/multi-view';
-import { resumeWorkspacePreview } from '@/playground/playground';
+import { playground, resumeWorkspacePreview } from '@/playground/load';
 import { Logo } from '@/components/canopy/logo';
 import { Palette } from '@/components/canopy/palette';
+import { ProjectTerminalDrawer, projectTerminalKey, toggleProjectTerminal, useProjectTerminalOpen } from '@/components/canopy/project-terminal';
 import { SettingsDialog } from '@/components/canopy/settings-dialog';
 import { LoadingScreen, SetupScreen, WelcomeScreen, type Problem } from '@/components/canopy/setup-screens';
 import { SignInSheet } from '@/components/canopy/signin-sheet';
 import { Sidebar, SIDEBAR_FULL, SIDEBAR_RAIL, type Project } from '@/components/canopy/sidebar';
-import { TitleBar } from '@/components/canopy/title-bar';
+import { DetachHomeButton, TitleBar } from '@/components/canopy/title-bar';
 import { Transcript } from '@/components/canopy/transcript';
 import { startUsageNotice } from '@/components/canopy/usage-notice';
 import { authFrom } from '@/lib/account-rules';
@@ -27,26 +31,26 @@ import { seedAccounts, startAccounts, useAccounts } from '@/lib/accounts';
 import { useCanopyAccount, useFirstRun } from '@/lib/canopy-account';
 import { FirstRun } from '@/components/canopy/first-run/first-run';
 import { api, type CanopyEvent, type Engine, type EnvInfo, type LiveSession, type OpenOpts, type SessionSummary } from '@/lib/api';
-import { choices } from '@/lib/choices';
-import { claudeBlock, codexReady } from '@/lib/engine-rules';
+import { choices, startOn } from '@/lib/choices';
+import { ENGINES } from '@/lib/engine-registry';
+import { claudeBlock, readyInstead } from '@/lib/engine-rules';
 import { reorderAs } from '@/lib/chat-order';
 import { applyChoices, expectedEngine, rememberEngines, startModels } from '@/lib/engines';
 import { startReleases } from '@/lib/releases';
 import { NewLookIntro } from '@/components/canopy/new-look';
 import { WhatsNewDialog } from '@/components/canopy/whats-new';
 import { useWelcoming } from '@/lib/new-look';
-import type { Back, Move } from '@/lib/move';
-import { repin } from '@/lib/pins';
+import { movedHereFrom, type Back, type Move } from '@/lib/move';
+import { pinnedIds, repin, usePinned } from '@/lib/pins';
 import { startSignIn } from '@/lib/signin';
-import { isContent, store, useStore, type HandoffItem } from '@/lib/store';
+import { StoreContext, isContent, store } from '@/lib/store';
 import { feature, startTelemetry } from '@/lib/telemetry';
 import { startUpkeep } from '@/lib/upkeep';
 import { allowUpdateToast, startAppUpdate } from '@/lib/app-update';
 import { ui, useUi } from '@/lib/ui';
-import { PaneContext } from '@/lib/pane';
-import { usePanelMount } from '@/lib/panel-mount';
-import { useAppShortcuts } from '@/lib/app-shortcuts';
+import { ChatFolderContext, PaneContext } from '@/lib/pane';
 import { chats as chatStatus, sessionsChanged } from './lib/chats';
+import { usePanelMount } from '@/lib/panel-mount';
 import { heldChats } from './lib/held';
 import { playDone } from './lib/sound';
 import { cn } from '@/lib/utils';
@@ -86,7 +90,7 @@ function onChatEvent(ev: CanopyEvent) {
     }
     // A new chat only lists once Claude Code has saved your first message, which is after init: so refresh again
     // when the reply starts, or a long first task would stay out of the sidebar until it finished.
-    if (ev.kind === 'init' || ev.kind === 'message-start' || ev.kind === 'tool-start') sessionsChanged();
+    if (ev.kind === 'init' || ev.kind === 'message-start') sessionsChanged();
   } catch (err) { console.error(err); }
 }
 /** The chat is in place: play what arrived for it meanwhile, except what its snapshot (up to `seq`) already covers. */
@@ -159,6 +163,67 @@ function fetchCtx(tries: number) {
   });
 }
 
+type AppStoreSlice = {
+  sessionId: string | null;
+  busy: boolean;
+  loading: boolean;
+  hasContent: boolean;
+  hasMovedFrom: boolean;
+  movedFromTitle: string | undefined;
+  asked: number;
+};
+
+function useAppStore(): AppStoreSlice {
+  const s = useContext(StoreContext);
+  const cache = useRef<{
+    items: typeof s.items;
+    derived: Pick<AppStoreSlice, 'hasContent' | 'hasMovedFrom' | 'movedFromTitle' | 'asked'>;
+    snap: AppStoreSlice;
+  } | null>(null);
+  return useSyncExternalStore(s.subscribe, () => {
+    const { meta, items } = s;
+    const prev = cache.current;
+    let derived = prev?.items === items ? prev.derived : undefined;
+    if (!derived) {
+      let hasContent = false;
+      let hasMovedFrom = false;
+      let movedFromTitle: string | undefined;
+      let asked = 0;
+      for (const it of items) {
+        if (!hasContent && isContent(it)) hasContent = true;
+        if (it.t === 'user') asked++;
+        else if (!hasMovedFrom && it.t === 'handoff' && it.ev.dir === 'from') {
+          hasMovedFrom = true;
+          movedFromTitle = (it.ev as { chat?: { title?: string } }).chat?.title;
+        }
+      }
+      derived = { hasContent, hasMovedFrom, movedFromTitle, asked };
+    }
+    if (
+      prev &&
+      prev.snap.sessionId === meta.sessionId &&
+      prev.snap.busy === meta.busy &&
+      prev.snap.loading === meta.loading &&
+      prev.snap.hasContent === derived.hasContent &&
+      prev.snap.hasMovedFrom === derived.hasMovedFrom &&
+      prev.snap.movedFromTitle === derived.movedFromTitle &&
+      prev.snap.asked === derived.asked
+    ) {
+      prev.items = items;
+      prev.derived = derived;
+      return prev.snap;
+    }
+    const snap: AppStoreSlice = {
+      sessionId: meta.sessionId,
+      busy: meta.busy,
+      loading: meta.loading,
+      ...derived,
+    };
+    cache.current = { items, derived, snap };
+    return snap;
+  });
+}
+
 export default function App() {
   const [view, setView] = useState<View>({ name: 'loading' });
   // "Canopy updated" shows once you are in: the app loaded and settled, and after an update that brings the new look,
@@ -188,7 +253,7 @@ export default function App() {
     window.addEventListener('canopy:settings', on);
     return () => window.removeEventListener('canopy:settings', on);
   }, []);
-  const { meta, items } = useStore();
+  const meta = useAppStore();
   const { sidebar, inspector, view: mainView, multi } = useUi();
   const [workspacePreview, setWorkspacePreview] = useState(resumeWorkspacePreview);
   const previousWorkspace = useRef<'chat' | 'home'>('chat');
@@ -221,13 +286,25 @@ export default function App() {
   // Bumped whenever a different chat is opened. Keys the transcript so its local state (paging,
   // scroll, folds) resets per chat, without remounting when a new chat receives its id mid-turn.
   const [chatEpoch, setChatEpoch] = useState(0);
+  const terminalDraftId = `main:${chatEpoch}`;
+  const terminalCwd = multi ? pane.cwd : cwd;
+  const terminalKey = projectTerminalKey(terminalCwd, multi ? pane.sessionId : meta.sessionId, multi ? pane.terminalDraftId : terminalDraftId);
+  const terminalOpen = useProjectTerminalOpen(terminalKey);
+  const toggleTerminal = useCallback(() => {
+    if (ui.get().view !== 'chat' || !api.projectTerminal || !terminalKey || !terminalCwd) return;
+    toggleProjectTerminal(terminalKey, terminalCwd);
+    if (terminalOpen) document.getElementById('project-terminal-toggle')?.focus({ preventScroll: true });
+  }, [terminalKey, terminalCwd, terminalOpen]);
   const [opening, setOpening] = useState<string | null>(null); // the saved chat being switched to (the sidebar marks it at once)
 
   // The side panel stays mounted until its slide-out finishes (lib/panel-mount.ts).
   const [panelMounted, panelShown] = usePanelMount(inspector);
 
+  const refreshVersion = useRef(0);
   const refresh = useCallback(async () => {
-    const [list, projects] = await Promise.all([api.listSessions(), api.listProjects()]);
+    const version = ++refreshVersion.current;
+    const [list, projects] = await Promise.all([api.listSessions(undefined, pinnedIds()), api.listProjects()]);
+    if (version !== refreshVersion.current) return; // an older list mustn't put a removed project back
     // Names in Title Case (main does it too; this covers a main still running from before it learned to).
     if (Array.isArray(list)) { rememberEngines(list); setSessions(list.map((s) => (s.named === false ? s : { ...s, title: titleCase(s.title) }))); }
     if (Array.isArray(projects)) setSaved(projects);
@@ -241,20 +318,27 @@ export default function App() {
   const chatsDir = env?.chatsDir ?? null;
   const imported = sessions.some(s => s.imported && s.id === (opening ?? meta.sessionId) && s.cwd === cwd);
   const inProject = !!cwd && cwd !== chatsDir && !imported;
-  const chats: Project | null = useMemo(() => chatsDir
-    ? { dir: chatsDir, updated: 0, sessions: sessions.filter((s) => s.cwd === chatsDir || s.imported).sort((a, b) => b.updated - a.updated) }
-    : null, [sessions, chatsDir]);
+  const pins = usePinned();
+  // A pin outside Projects still needs a sidebar row. Keep its real cwd for opening, renaming and dragging.
+  const chats: Project | null = useMemo(() => {
+    if (!chatsDir) return null;
+    const rows = sessions.filter(s => s.cwd === chatsDir || s.imported || (s.cwd && !saved.includes(s.cwd) && pins.includes(s.id)));
+    return { dir: chatsDir, updated: 0, sessions: rows.sort((a, b) => b.updated - a.updated) };
+  }, [sessions, chatsDir, saved, pins]);
 
-  const projects: Project[] = useMemo(() => groupProjects(sessions, saved, cwd, chatsDir), [sessions, saved, cwd, chatsDir]);
+  // The folders you opened, in the order you added them; the chat on screen does not add its own folder.
+  const projects: Project[] = useMemo(() => groupProjects(sessions, saved, null, chatsDir), [sessions, saved, chatsDir]);
+  const allFolders = useMemo(() => (chats ? [...projects, chats] : projects), [projects, chats]);
 
   // The open that owns the screen: the folder it is in, the maker it was asked for, and whether it failed to come up
   // (asking again is then a retry). A ref, because openSession is a stable callback and would only ever see stale state.
-  const here = useRef<{ dir: string; failed: boolean; asked: Engine } | null>(null);
+  const here = useRef<{ dir: string; failed: boolean; asked: Engine; draftCwd?: string } | null>(null);
+  const [draftCwd, setDraftCwd] = useState<string>();
 
   // `swap`: the other maker's model was picked, so main may let go of the chat that was on screen if it was never used.
   // `move`: it was picked in a started chat, so the new chat carries on from that one (lib/move.ts). The chat you are
   // in stays on screen until the new one is ready, and stays for good if the move is refused.
-  const openSession = useCallback(async (dir: string, resumeId: string | null, opts: { force?: boolean; swap?: boolean; move?: Move; back?: Back; stay?: boolean } = {}) => {
+  const openSession = useCallback(async (dir: string, resumeId: string | null, opts: { force?: boolean; swap?: boolean; move?: Move; back?: Back; stay?: boolean; draftCwd?: string } = {}) => {
     // Opening any chat leaves Home, at the moment the chat is in place (never via the chat you were in before), except
     // the one opened at launch (`stay`): it waits behind Home, which every launch opens on.
     const toChat = () => { if (!opts.stay && ui.get().view !== 'chat') ui.set({ view: 'chat' }); };
@@ -264,9 +348,10 @@ export default function App() {
     // to restart, so just put the cursor in the composer. Two cases reopen anyway: `force` (back from the
     // terminal, where the chat moved on without us) and a live terminal (it paused this chat; reopening resumes it).
     const at = here.current;
+    const draftCwd = resumeId ? undefined : opts.draftCwd ?? (opts.swap && at?.dir === dir ? at.draftCwd : undefined);
     if (!opts.force && at?.dir === dir && !at.failed && !ui.get().terminalLive) {
       const m = store.meta;
-      if (resumeId ? resumeId === m.sessionId : at.asked === asked && !m.sessionId && !m.busy && !store.items.some(isContent)) {
+      if (resumeId ? resumeId === m.sessionId || movedHereFrom(store, resumeId) : at.asked === asked && at.draftCwd === draftCwd && !m.sessionId && !m.busy && !store.items.some(isContent)) {
         toChat();
         requestAnimationFrame(() => window.dispatchEvent(new Event('canopy:focus-composer')));
         return;
@@ -275,7 +360,7 @@ export default function App() {
     // Parallel chats: switching never stops the chat you leave. It keeps working, and the sidebar shows its state.
     ui.set({ terminalLive: false });
     held.evs = []; // events wait until this chat's conversation is in place
-    const mine = { dir, failed: false, asked };
+    const mine = { dir, failed: false, asked, draftCwd };
     here.current = mine;
     // Switching to a saved chat: the one you're in stays on screen until the next is ready, then everything (transcript,
     // title, message box) changes in one frame. No blank in between, no controls showing defaults. The sidebar marks
@@ -293,6 +378,7 @@ export default function App() {
         if (prev !== dir) { setFiles(null); api.listFiles(dir).then((f) => { if (Array.isArray(f)) setFiles(f); }); }
         return dir;
       });
+      setDraftCwd(draftCwd);
       setView({ name: 'main' });
       setChatEpoch((n) => n + 1);
       store.reset();
@@ -304,7 +390,7 @@ export default function App() {
     const slow = resumeId ? setTimeout(() => { if (here.current === mine) enter(true); }, 220) : undefined;
     if (!resumeId && !opts.move) enter(true);
     const back = resumeId && opts.back && opts.back.from !== resumeId ? { from: opts.back.from, fromModel: opts.back.fromModel, toModel: opts.back.toModel } : undefined;
-    const ask: OpenOpts = { ...(!resumeId && asked === 'codex' && { engine: asked }), ...(opts.swap && { replaceEmpty: true }), ...(!resumeId && opts.move && { move: opts.move }), ...(back && { back }), ...(permissionMode && { permissionMode }) };
+    const ask: OpenOpts = { ...(!resumeId && asked !== 'claude' && { engine: asked }), ...(opts.swap && { replaceEmpty: true }), ...(!resumeId && opts.move && { move: opts.move }), ...(back && { back }), ...(permissionMode && { permissionMode }) };
     let r: Awaited<ReturnType<typeof api.open>>;
     try { r = await api.open(dir, resumeId, Object.keys(ask).length ? ask : undefined); } catch (err) { r = { error: String((err as Error)?.message ?? err) }; }
     clearTimeout(slow);
@@ -326,17 +412,18 @@ export default function App() {
     // Still running from before (maybe mid-reply): pick it up exactly where it is, with its own settings.
     const live = (r as { reused?: boolean; live?: LiveSession }).reused ? (r as { live?: LiveSession }).live : undefined;
     if (live) {
-      toChat(); reattach({ ...live, sid: sid ?? undefined, engine: r.engine ?? live.engine }, asked);
+      toChat(); reattach({ ...live, sid: sid ?? undefined, engine: r.engine ?? live.engine }, asked, draftCwd);
       // Gone back to a session still open: it takes the model you picked, as a new chat would.
       if (opts.back) { applyChoices(store, r.engine ?? live.engine, null, opts.back.mode); window.dispatchEvent(new Event('canopy:moved')); }
       return;
     }
     enter(true);
-    const codex = r.engine === 'codex';
-    store.setMeta({ sessionId: resumeId, mode: (codex ? r.defaults?.mode : permissionMode ?? r.defaults?.mode) ?? null, accountId: r.accountId });
+    // Another engine than Claude Code (Codex) is started in the mode asked for, and its open says the mode it took.
+    const ownMode = !!r.engine && r.engine !== 'claude';
+    store.setMeta({ sessionId: resumeId, mode: (ownMode ? r.defaults?.mode : permissionMode ?? r.defaults?.mode) ?? null, accountId: r.accountId });
     ctxFromBefore(resumeId);
     // Your choices for the maker the chat really runs on. A chat gone back to takes the model you just picked.
-    applyChoices(store, r.engine, resumeId && !opts.back ? r.history ?? [] : null, permissionMode);
+    applyChoices(store, r.engine, resumeId && !opts.back ? r.history ?? [] : null, permissionMode, r.defaults?.picks);
     store.loadHistory(r.history ?? []);
     store.setMeta({ loading: false }); // only after the conversation is in place: no empty-screen flash
     release(sid); // what the chat said while it opened (its start-up notices) goes after its history
@@ -344,19 +431,20 @@ export default function App() {
     if (switched) window.dispatchEvent(new Event('canopy:moved')); // what you had typed follows you (lib/move.ts)
   }, []);
 
-  const reattach = useCallback((live: LiveSession, asked: Engine = live.engine ?? 'claude') => {
-    here.current = { dir: live.cwd, failed: false, asked };
+  const reattach = useCallback((live: LiveSession, asked: Engine = live.engine ?? 'claude', draftCwd?: string) => {
+    here.current = { dir: live.cwd, failed: false, asked, draftCwd };
     chatStatus.setActive(live.sid ?? null);
     store.reset();
     store.setEngine(live.engine);
     setChatEpoch((n) => n + 1);
     setCwd(live.cwd); setView({ name: 'main' });
+    setDraftCwd(draftCwd);
     api.listFiles(live.cwd).then((f) => { if (Array.isArray(f)) setFiles(f); });
     const st = live.settings ?? {};
-    store.setMeta({ sessionId: live.sessionId, mode: st.permissionMode ?? null, pick: st.model || null, busy: live.busy, fastPref: typeof st.fast === 'boolean' ? st.fast : null, codePref: st.codeMode === true, accountId: live.accountId });
+    store.setMeta({ sessionId: live.sessionId, mode: st.permissionMode ?? null, pick: st.model || null, effortPref: st.effort || null, ultracode: !!st.ultracode, busy: live.busy, fastPref: typeof st.fast === 'boolean' ? st.fast : null, codePref: st.codeMode === true, accountId: live.accountId });
     ctxFromBefore(live.sessionId);
     if (live.meta) store.handle(live.meta);
-    store.loadHistory(live.history ?? []);
+    store.loadHistory(live.history ?? [], live.turn);
     for (const ev of live.pending ?? []) store.handle(ev);
     store.setQueue(live.queue, live.queueV); // what was waiting behind its turn when you left
     const tasks = (live as { tasks?: unknown[] }).tasks;
@@ -382,21 +470,23 @@ export default function App() {
     const settle = () => new Promise((r) => setTimeout(r, Math.max(0, hold - performance.now())));
     const info = await api.init();
     setEnv(info);
+    noteEnv(info); // Antigravity: on this Mac or not, and its sign-in (lib/antigravity.ts)
     (window as unknown as { __home?: string }).__home = (info as { home?: string }).home;
     seedAccounts(info.accounts);
     // Only a definite "signed out" stops here, and only when no login has ever worked on this Mac: then there is
     // nothing to skip to. Otherwise the app opens and asks once, in a dialog you can dismiss (account-prompt.tsx);
     // history, Home, Settings and the other maker's chats all keep working. When Claude Code did not answer in time
     // (loggedIn null) the app opens too: a slow check must not lock a signed-in user out.
-    // Someone who only uses ChatGPT is never stopped for Claude Code: with Codex signed in, the app opens and their
-    // new chats start on Codex (until they pick a Claude model themselves).
+    // Someone who only uses ChatGPT is never stopped for Claude Code: with another engine ready (Codex signed in), the
+    // app opens and their new chats start there (until they pick a Claude model themselves). The full-screen setup is
+    // only for a Mac where no engine is ready.
     // That holds whenever Claude can't be used right now (not installed, or definitely signed out), even on a Mac where
     // a Claude login once worked: a chat set up for a maker that can't answer is a dead end.
     const claude = claudeBlock(info);
     const claudeOut = !!claude || info.auth?.loggedIn === false;
-    const codexOnly = claudeOut && codexReady(info.accounts);
-    if (codexOnly && choices.engine === undefined) choices.engine = 'codex';
-    const problem: Problem | null = info?.error ? 'error' : codexOnly ? null : claude;
+    const instead = claudeOut ? readyInstead(info.accounts) : null;
+    if (instead && choices.engine === undefined) startOn(instead);
+    const problem: Problem | null = info?.error ? 'error' : instead ? null : claude;
     if (problem) { await settle(); setView({ name: 'setup', problem, detail: info.error }); return problem; }
     refresh();
     const live = await api.attach(choices.mode);
@@ -436,14 +526,18 @@ export default function App() {
     return () => window.removeEventListener('focus', onFocus);
   }, [onSetup, recheck]);
 
-  const addProject = useCallback(async () => {
+  const chooseProjectFolder = useCallback(async () => {
     (document.activeElement as HTMLElement | null)?.blur(); // no tooltip pops back up when the sheet closes
     const dir = await api.pickFolder();
     if (!dir) return;
     feature('project_added');
     await refresh();
-    if (dir !== cwd) openSession(dir, null);
-  }, [refresh, openSession, cwd]);
+    return dir;
+  }, [refresh]);
+  const addProject = useCallback(async () => {
+    const dir = await chooseProjectFolder();
+    if (dir && dir !== cwd) openSession(dir, null);
+  }, [chooseProjectFolder, openSession, cwd]);
 
   // Multi mode: opening a chat (sidebar, ⌘K, Home, a notification) or starting one (⌘N, /clear) lands in a pane
   // (an empty one, else the focused one), and from Home it goes back to the panes.
@@ -456,8 +550,8 @@ export default function App() {
   const newSession = useCallback((dir?: string) => {
     feature('chat_new');
     if (inMulti()) { ui.set({ view: 'chat' }); window.dispatchEvent(new CustomEvent('canopy:pane-new', { detail: { dir } })); return; }
-    const d = dir ?? (imported ? chatsDir : cwd) ?? chatsDir; if (d) openSession(d, null); else addProject();
-  }, [cwd, chatsDir, imported, openSession, addProject]);
+    const d = dir ?? (cwd && saved.includes(cwd) && !imported ? cwd : chatsDir); if (d) openSession(d, null); else addProject();
+  }, [cwd, chatsDir, saved, imported, openSession, addProject]);
 
   // The Multi mode toggle. On: the chat you're in comes along into a pane, the sidebar folds to its rail (it comes
   // back as it was) and the side panel closes. Off: the main screen shows the chat you were in.
@@ -477,7 +571,7 @@ export default function App() {
     let side = true; try { side = JSON.parse(localStorage.getItem('canopy.multi.sidebar') ?? 'true'); } catch { /* default */ }
     const to = focusedPaneChat();
     ui.set({ multi: false, sidebar: side });
-    if (to?.cwd) openSession(to.cwd, to.sessionId);
+    if (to?.cwd) openSession(to.cwd, to.sessionId, { draftCwd: to.draftCwd });
   }, [openSession, cwd]);
 
   // A chat dragged from the sidebar onto the chat area (one chat on screen): Multi mode, with the chat you're in on the
@@ -508,8 +602,7 @@ export default function App() {
   const closeProject = useCallback(async (dir: string) => {
     await api.removeProject(dir);
     await refresh();
-    if (dir === cwd && chatsDir) openSession(chatsDir, null);
-  }, [cwd, chatsDir, refresh, openSession]);
+  }, [refresh]);
 
   // The other maker's model was picked (controls.tsx): a chat of that maker, here. A chat that had not started is
   // swapped where it stands, so nothing changes but the chip. A started one is moved: on screen it stays the same chat
@@ -559,7 +652,7 @@ export default function App() {
     if (!multi || !sidebar) return;
     const dismiss = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]')) return;
-      if (e.target instanceof Element && e.target.closest('aside input')) return; // the chat rename field handles Esc
+      if (e.target instanceof Element && e.target.closest('aside input, [data-side-question], .xterm')) return;
       e.preventDefault();
       e.stopPropagation();
       ui.set({ sidebar: false });
@@ -571,16 +664,41 @@ export default function App() {
 
   // Keyboard shortcuts (lib/app-shortcuts.ts). Only in the app itself: the loading, setup and welcome screens have none.
   const inApp = view.name === 'main';
-  useAppShortcuts({ inApp, newSession, toggleMulti, setSettingsOpen });
+  useEffect(() => {
+    if (!inApp) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (!e.metaKey) return;
+      if (document.querySelector('[data-update-required]')) return; // "Update required" has the window: nothing opens behind it
+      const k = e.key.toLowerCase();
+      if (k === ',') { e.preventDefault(); ui.set({ palette: false }); setSettingsOpen((o) => !o); return; }
+      if (k === 'k') { e.preventDefault(); setSettingsOpen(false); ui.set({ palette: !ui.get().palette }); return; }
+      if (k === 'p' && e.shiftKey && api.dev) {
+        e.preventDefault();
+        if (workspacePreview || ui.get().view === 'playground') exitPlayground();
+        else ui.set({ view: 'playground' });
+        return;
+      }
+      if (k === '0') { e.preventDefault(); ui.set({ view: ui.get().view === 'home' ? 'chat' : 'home' }); return; }
+      if (k === 'm' && e.shiftKey) { e.preventDefault(); if (!document.querySelector('[role="dialog"], [role="alertdialog"]')) toggleMulti(); return; }
+      if (k !== 'n' && k !== 'b' && k !== 'i' && k !== 'j') return;
+      e.preventDefault();
+      if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
+      if (k === 'n') newSession();
+      else if (k === 'b') ui.set({ sidebar: !ui.get().sidebar });
+      else if (k === 'i') { if (ui.get().view !== 'home' && !inMulti()) ui.set({ inspector: !ui.get().inspector }); }
+      else if (!e.shiftKey && !e.altKey && !e.ctrlKey) toggleTerminal();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [inApp, newSession, toggleMulti, workspacePreview, exitPlayground, toggleTerminal]);
 
   // The title bar names the chat you're in: in Multi mode, the focused pane's.
   const inPanes = multi && mainView === 'chat';
   const current = sessions.find((s) => s.id === (inPanes ? pane.sessionId : meta.sessionId));
   // A chat that was moved here from the other maker has the old chat's name from the start (its "Continued from" line).
-  const movedFrom = items.find((i): i is HandoffItem => i.t === 'handoff' && i.ev.dir === 'from')?.ev as { chat?: { title?: string } } | undefined;
   // One title change per new chat: "New chat" until Claude Code has named it, then its name (no interim
   // "first words of your message" title that gets replaced a moment later).
-  const title = current?.title ?? movedFrom?.chat?.title ?? 'New chat';
+  const title = current?.title ?? meta.movedFromTitle ?? 'New chat';
   // A new chat's title is your first message until it gets a real name (Claude Code's summary, or Canopy's titler after
   // the first reply). Meanwhile the title bar shows a spinner, not a long prompt. If no name comes within 30 s of the
   // reply ending (the titler skipped it or failed), the first message stands.
@@ -591,9 +709,14 @@ export default function App() {
     const t = setTimeout(() => setNameWait(false), 30_000);
     return () => clearTimeout(t);
   }, [meta.busy, meta.sessionId]);
-  const asked = items.filter((i) => i.t === 'user').length;
   // Before the chat is even listed it has no title at all ("New chat"): that wait gets the spinner too.
-  const naming = nameWait && asked === 1 && (!current || current.named === false) && !movedFrom;
+  const naming = nameWait && meta.asked === 1 && (!current || current.named === false) && !meta.hasMovedFrom;
+  const sidebarAccount = useMemo(() => ({ name: me?.name || env?.userName || '', photo: me?.avatar ?? null }), [me?.name, me?.avatar, env?.userName]);
+  const goHome = useCallback(() => ui.set({ view: 'home' }), []);
+  const openPalette = useCallback(() => ui.set({ palette: true }), []);
+  const openSettings = useCallback(() => setSettingsOpen(true), []);
+  const toggleSidebar = useCallback(() => ui.set({ sidebar: !ui.get().sidebar }), []);
+  const mainPane = useMemo(() => ({ multi: false, focused: !inPanes && mainView === 'chat', draftCwd }), [inPanes, mainView, draftCwd]);
 
   let body: React.ReactNode;
   if (view.name === 'loading') {
@@ -612,17 +735,36 @@ export default function App() {
   } else {
     // Only real content counts; startup hook output doesn't. New chats skip the loading state entirely. A chat that
     // was moved here is not an empty one, even before its first message: it opens on its "Continued from" line.
-    const empty = !items.some(isContent) && !movedFrom && (!meta.loading || !meta.sessionId);
+    const empty = !meta.hasContent && !meta.hasMovedFrom && (!meta.loading || !meta.sessionId);
     const panelOpen = inspector && panelShown && mainView === 'chat' && !multi;
     const showMulti = inPanes;
+    const terminalAvailable = mainView === 'chat' && !!api.projectTerminal && !!terminalKey;
     const paneProject = pane.cwd && pane.cwd !== chatsDir ? projectName(pane.cwd) : null;
     const barTitle = mainView === 'home' ? 'Home' : showMulti ? (pane.cwd ? current?.title ?? (pane.sessionId ? 'Chat' : 'New chat') : '') : empty ? 'New chat' : title;
+    const newDraft = showMulti ? !!pane.cwd && !pane.sessionId : empty && !meta.sessionId && !meta.busy;
+    const pickHeaderProject = (dir: string) => {
+      if (!newDraft) { newSession(dir); return; }
+      if (showMulti) window.dispatchEvent(new CustomEvent('canopy:pane-open', { detail: { dir, id: null, inPlace: true, keepDraft: true } }));
+      else void openSession(dir, null, { draftCwd: draftCwd ?? cwd ?? undefined });
+    };
     body = (
       <div className="flex h-full flex-col">
         <TitleBar title={barTitle} naming={!showMulti && mainView !== 'home' && !empty && naming} project={mainView === 'home' ? null : showMulti ? paneProject : inProject ? projectName(cwd) : null}
+          actions={mainView === 'home' && <DetachHomeButton onClick={async () => {
+            try {
+              if (!api.detachHome) { toast.error('Restart Canopy to detach Home'); return; }
+              const result = await api.detachHome();
+              if (result.ok && ui.get().view === 'home') ui.set({ view: 'chat' });
+              else if (result.error) toast.error('Couldn’t open the Home window');
+            } catch { toast.error('Couldn’t open the Home window'); }
+          }} />}
           onRename={mainView !== 'home' && !showMulti && meta.sessionId ? async (t) => { await api.rename(meta.sessionId!, t, cwd ?? undefined); refresh(); } : undefined}
           onToggleMulti={toggleMulti}
-          projects={mainView === 'chat' && !showMulti ? { dirs: projects.map((p) => p.dir), current: cwd, chatsDir, empty, onPick: (d) => newSession(d), onAdd: addProject } : undefined} />
+          terminal={terminalAvailable ? { open: terminalOpen, toggle: toggleTerminal } : undefined}
+          projects={mainView === 'chat' && (!showMulti || newDraft) ? {
+            dirs: projects.map((p) => p.dir), current: showMulti ? pane.cwd : cwd, chatsDir, empty: newDraft,
+            onPick: pickHeaderProject, onAdd: async () => { const dir = await chooseProjectFolder(); if (dir) pickHeaderProject(dir); },
+          } : undefined} />
         <div className="relative flex min-h-0 flex-1 overflow-x-clip">
           {/* Sidebar collapse = ONE animation: this wrapper's width (it clips the fixed-width aside).
               <main> is flex-1 and fills the rest every frame, so both of its edges stay put and centred
@@ -631,10 +773,10 @@ export default function App() {
           {/* In Multi mode only the rail takes up layout space. The same sidebar expands over the panes. */}
           {multi && <div aria-hidden className="shrink-0" style={{ width: SIDEBAR_RAIL }} />}
           <div className={cn('@container/sidebar h-full shrink-0 overflow-hidden duration-260 ease-pane motion-reduce:transition-none', multi ? 'absolute inset-y-0 left-0 z-40 bg-sidebar-solid' : 'relative', multi && sidebar && 'shadow-[1px_0_var(--sidebar-border),12px_0_32px_-16px_rgb(0_0_0/0.35)]', switchingMode ? 'transition-none' : 'transition-[width]')} style={{ width: sidebar ? SIDEBAR_FULL : SIDEBAR_RAIL }}>
-            <Sidebar collapsed={!sidebar} home={mainView === 'home'} onHome={() => ui.set({ view: 'home' })} projects={projects} chats={chats} activeId={mainView === 'home' ? null : showMulti ? pane.sessionId : opening ?? meta.sessionId} activeDir={showMulti ? (pane.cwd !== chatsDir ? pane.cwd : null) : inProject ? cwd : null} account={{ name: me?.name || env?.userName || '', photo: me?.avatar ?? null }} healthy={!!env?.claudePath && env?.auth?.loggedIn !== false}
-              onToggleSidebar={multi ? () => ui.set({ sidebar: !sidebar }) : undefined}
-              onNew={newSession} onSearch={() => ui.set({ palette: true })} onOpen={(d, id) => openChat(d, id)}
-              onAddProject={addProject} onRemoveProject={closeProject} onReorderProjects={reorderProjects} onSettings={() => setSettingsOpen(true)} />
+            <Sidebar collapsed={!sidebar} home={mainView === 'home'} onHome={goHome} projects={projects} chats={chats} activeId={mainView === 'home' ? null : showMulti ? pane.sessionId : opening ?? meta.sessionId} activeDir={showMulti ? (pane.cwd !== chatsDir ? pane.cwd : null) : inProject ? cwd : null} account={sidebarAccount} healthy={!!env?.claudePath && env?.auth?.loggedIn !== false}
+              onToggleSidebar={multi ? toggleSidebar : undefined}
+              onNew={newSession} onSearch={openPalette} onOpen={openChat}
+              onAddProject={addProject} onRemoveProject={closeProject} onReorderProjects={reorderProjects} onSettings={openSettings} />
           </div>
           <main className="@container/main relative z-30 flex min-w-0 flex-1 flex-col overflow-hidden border-l border-sidebar-border bg-background [contain:layout_paint]"
             onPointerDownCapture={() => { if (multi && sidebar) ui.set({ sidebar: false }); }}
@@ -651,17 +793,22 @@ export default function App() {
             <div className="flex min-h-0 flex-1 flex-col">
               {/* Keep both layouts ready: switching modes must not rebuild transcripts or reload chat histories. */}
               {(multi || (multiMounted && api.pane?.keepAlive === true)) && <div data-chat-view="multi" className={cn('flex min-h-0 flex-1 flex-col', !showMulti && 'hidden')} inert={!showMulti}><MultiView sessions={sessions} chatsDir={chatsDir} active={showMulti} /></div>}
-              {mainView === 'home' && !showMulti && <HomeView recents={sessions.filter((s) => s.cwd).map((s) => ({ ...s, dir: s.cwd! })).sort((a, b) => b.updated - a.updated)} chatsDir={chatsDir} userName={me?.name || env?.userName || ''} />}
+              {mainView === 'home' && !showMulti && <HomeView recents={sessions.filter((s) => s.cwd).map((s) => ({ ...s, dir: s.cwd! })).sort((a, b) => b.updated - a.updated)} onNew={() => newSession()} chatsDir={chatsDir} userName={me?.name || env?.userName || ''} />}
               <div data-chat-view="main" className={cn('flex min-h-0 flex-1 flex-col', (showMulti || mainView === 'home') && 'hidden')} inert={showMulti || mainView === 'home'}>
-                <PaneContext.Provider value={{ multi: false, focused: !showMulti && mainView === 'chat' }}>
-                  {empty ? <EmptyState files={files} cwd={cwd} />
-                  // Opening a saved chat: the mark only fades in if loading is slow (300ms), so a quick one shows no flash.
-                  : meta.loading ? <><div className="flex flex-1 items-center justify-center"><div className="enter-fade [animation-delay:300ms] [animation-duration:400ms]"><Logo className="breathe size-8 text-brand" /></div></div><Composer files={files} cwd={cwd} /></>
-                  : <><Transcript key={chatEpoch} /><Composer files={files} cwd={cwd} /></>}
+                <PaneContext.Provider value={mainPane}>
+                  <ChatFolderContext.Provider value={cwd}>
+                    {empty ? <EmptyState files={files} cwd={cwd} />
+                    // Opening a saved chat: the mark only fades in if loading is slow (300ms), so a quick one shows no flash.
+                    : meta.loading ? <><div className="flex flex-1 items-center justify-center"><div className="enter-fade [animation-delay:300ms] [animation-duration:400ms]"><Logo className="breathe size-8 text-brand" /></div></div><Composer files={files} cwd={cwd} /></>
+                    : <><Transcript key={chatEpoch} /><Composer files={files} cwd={cwd} /></>}
+                    <ProjectTerminalDrawer cwd={cwd} sessionId={meta.sessionId} draftId={terminalDraftId} visible={!showMulti && mainView === 'chat'} focused />
+                  </ChatFolderContext.Provider>
                 </PaneContext.Provider>
               </div>
             </div>
           </main>
+          {/* Document preview: its own pane beside the chat (not part of the right panel below). */}
+          <PreviewSlot chat={meta.sessionId ?? 'new'} visible={mainView === 'chat' && !showMulti && !empty} />
           {/* The right panel slides OVER the chat (the conversation never moves or rewraps) and is the left sidebar's
               width. Contents mount first, then it slides (see panelShown), so building it never lands in the motion. */}
           <div className={cn('absolute top-0 right-0 bottom-0 z-40 border-l border-sidebar-border bg-sidebar-solid shadow-[-12px_0_32px_-16px_rgb(0_0_0/0.35)] transition-transform duration-240 ease-drawer will-change-transform motion-reduce:transition-none',
@@ -669,12 +816,14 @@ export default function App() {
             {cwd && panelMounted && <Inspector cwd={cwd} onTerminalDone={(id) => openSession(cwd, id ?? store.meta.sessionId, { force: true })} />}
           </div>
         </div>
-        <Palette projects={chats ? [...projects, chats] : projects} chatsDir={chatsDir} onNew={newSession} onOpen={(d, id) => openChat(d, id)} onAddProject={addProject} onSettings={() => setSettingsOpen(true)} />
+        <Palette projects={allFolders} chatsDir={chatsDir} onNew={newSession} onOpen={openChat} onAddProject={addProject} onSettings={openSettings}
+          onToggleTerminal={terminalAvailable ? toggleTerminal : undefined} terminalOpen={terminalOpen} />
       </div>
     );
-    if (api.dev && (mainView === 'playground' || workspacePreview)) {
+    // A file of its own, fetched before the first render when Canopy runs from source (playground/load.ts).
+    const Playground = api.dev ? playground()?.Playground : undefined;
+    if (Playground && (mainView === 'playground' || workspacePreview)) {
       body = <div className="flex h-full flex-col">
-        {!workspacePreview && <TitleBar title="Playground" project={null} />}
         <Playground workspace={body} onWorkspace={previewWorkspace} onExit={exitPlayground} />
       </div>;
     }
@@ -689,6 +838,7 @@ export default function App() {
       <SettingsDialog open={settingsOpen} onOpenChange={(o) => { setSettingsOpen(o); if (!o) setSettingsAt(undefined); }} env={env} initial={settingsAt} />
       {/* After Settings, so it opens on top of it: the sign-in is usually asked for from there. */}
       <CodexSignInSheet />
+      <AgySignInSheet />
       <Toaster position="top-center" offset={52} />
       {/* once, for someone who used Canopy before Paper: the old look, then the new one (see new-look.tsx) */}
       <NewLookIntro ready={view.name !== 'loading'} />

@@ -1,5 +1,5 @@
-// Dragging a model row to arrange the menu's four rows. The model menu (model-menu.tsx) and Settings > Models
-// (settings-models.tsx) both use this, so a row moves the same way in both.
+// Settings supports dragging between Favorites and the provider lists. The composer uses useFavoriteReorder
+// for in-place sorting. Both share dragModel and arrangeModels.
 //
 // What a drag can do is one rule, lib/model-rules.ts `dragModel`:
 //   - one of the four onto another of the four: it moves there, and the rows between shift by one
@@ -9,7 +9,6 @@
 // Rows are marked in the page, not registered here:
 //   data-model-row="2"                  one of the four, by its place from the top
 //   data-model-more="openai:gpt-6-luna" any other model, by its key
-//   data-model-top                      anything above the four that should count as their first row (the search field)
 //
 // A press on a row only arms the drag. It starts once the pointer has moved a few pixels, so a click stays a click.
 // While it lasts:
@@ -48,8 +47,6 @@ export type ModelDrag = {
   onto: string | null;
   /** What a row that can be dragged is given. */
   grab: (model: Model) => { onPointerDown: (e: React.PointerEvent<HTMLElement>) => void };
-  /** A drag ended a moment ago: the click that may follow it is not a pick. */
-  justDragged: () => boolean;
   /** The shield and the name that follows the pointer. Draw it once, anywhere. */
   layer: React.ReactNode;
 };
@@ -64,7 +61,6 @@ function dropAt(els: Element[]): DropTarget | null {
     if (row) return { row: Number(row.dataset.modelRow) };
     const more = el.closest<HTMLElement>('[data-model-more]');
     if (more?.dataset.modelMore) return { more: more.dataset.modelMore };
-    if (el.closest('[data-model-top]')) return { row: 0 };
   }
   return null;
 }
@@ -78,23 +74,18 @@ function scrollerOf(el: HTMLElement): HTMLElement | null {
   return null;
 }
 
-export function useModelDrag({ rows, all, onArrange, onOver, onEnd }: {
+export function useModelDrag({ rows, all, onArrange }: {
   /** The four as they are saved now. */
   rows: Model[];
   /** Every model of both makers. */
   all: Model[];
   /** The drag ended and the four changed: these are the four now. */
   onArrange: (rows: Model[]) => void;
-  /** Called as the pointer moves, so a row held over More models can open its submenu. */
-  onOver?: (under: Element[], inFour: boolean) => void;
-  /** The drag is over (let go, or given up), with the elements under its final position. */
-  onEnd?: (under: Element[]) => void;
 }): ModelDrag {
   const [drag, setDrag] = useState<Drag | null>(null);
   // The listeners below live for one press and must read what is current, not what was when it began.
-  const now = useRef({ rows, all, onArrange, onOver, onEnd });
-  now.current = { rows, all, onArrange, onOver, onEnd };
-  const ended = useRef(0);
+  const now = useRef({ rows, all, onArrange });
+  now.current = { rows, all, onArrange };
   const release = useRef<(() => void) | null>(null);
   useEffect(() => () => release.current?.(), []); // the menu closed under a press
 
@@ -111,7 +102,6 @@ export function useModelDrag({ rows, all, onArrange, onOver, onEnd }: {
         const els = under(x, y);
         cur = { ...cur!, x, y, onto: dropAt(els) };
         setDrag(cur);
-        now.current.onOver?.(els, now.current.rows.some((m) => m.key === model.key));
       };
       // Near the top or bottom edge of a list that scrolls, it scrolls, and what is under the pointer is read again.
       const scroll = () => {
@@ -143,15 +133,12 @@ export function useModelDrag({ rows, all, onArrange, onOver, onEnd }: {
       const finish = (keep: boolean) => {
         release.current?.();
         if (!cur) return;
-        const { rows: four, all: list, onArrange: save, onEnd: done } = now.current;
+        const { rows: four, all: list, onArrange: save } = now.current;
         const next = dragModel(four, list, model.key, cur.onto);
-        const els = under(cur.x, cur.y);
         keep &&= !cur.off;
         cur = null;
-        ended.current = performance.now();
         setDrag(null);
         if (keep && next.some((m, i) => m !== four[i])) save(next);
-        done?.(els);
       };
       const up = (ev: PointerEvent) => {
         if (ev.pointerId !== pointer) return;
@@ -200,7 +187,6 @@ export function useModelDrag({ rows, all, onArrange, onOver, onEnd }: {
     dragging: drag && !drag.off ? drag.model.key : null,
     onto: replaced?.key ?? (inFour && more && !rows.some((m) => m.key === more) ? more : null),
     grab,
-    justDragged: () => performance.now() - ended.current < 300,
     // On the page itself, above every menu and dialog. An open menu or dialog switches the pointer off for everything
     // outside it, so the shield switches it back on for itself.
     layer: drag && createPortal(

@@ -34,7 +34,7 @@
 //   run(args, ctx)     the call itself. Resolves to an MCP tool result ({ content, isError? }) and never throws
 //
 // `ctx` is the calling chat, the same for every engine:
-//   cwd, sessionId, engine      which chat is calling ('claude' | 'codex')
+//   cwd, sessionId, engine      which chat is calling (`engine`: an engine id, src/core/engines.mjs)
 //   callId                      this call's id as the window knows its row (Claude's tool_use id, Codex's item id), or null
 //   signal                      aborts when the call is stopped
 //   widgetReport                (callId) => Promise<{ errors } | null>: what the window said about drawing a widget, or null
@@ -51,7 +51,7 @@ export const CANOPY_SERVER = 'canopy';
 
 // Where each tool lives in a Claude chat. Kept here, as plain names, so the Codex adapter can name a relayed tool
 // the way the window knows it without loading the tool itself. defineTool() refuses a definition that disagrees.
-const HOMES = Object.freeze({ look: 'canopy_look', read_chat: 'canopy_chats', show_widget: 'visualize', read_me: 'visualize', remember: 'canopy_memory', recall: 'canopy_memory', forget: 'canopy_memory', task: 'canopy_task' });
+const HOMES = Object.freeze({ look: 'canopy_look', read_chat: 'canopy_chats', show_widget: 'visualize', read_me: 'visualize', remember: 'canopy_memory', recall: 'canopy_memory', forget: 'canopy_memory', task: 'canopy_task', show_file: 'canopy_preview' });
 
 const TYPES = new Set(['string', 'number', 'integer', 'boolean', 'array']);
 const NAME_RE = /^[a-z][a-z0-9_]{0,47}$/;

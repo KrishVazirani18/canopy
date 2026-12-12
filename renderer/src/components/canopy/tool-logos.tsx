@@ -1,20 +1,19 @@
 import { createContext, useContext, useState, useSyncExternalStore } from 'react';
-import { useTheme } from 'next-themes';
-import { PlugIcon } from 'lucide-react';
+import { WorkflowIcon } from 'lucide-react';
 import { StoreContext, type CodeCall, type ToolItem } from '@/lib/store';
 import { brandKey, chooseIcon, type ToolIcon } from '@/lib/tool-branding';
 import { cn } from '@/lib/utils';
 import { isComputerUse } from '@/lib/computer-use';
-import { CODE_TOOL, FORGET_TOOL, GUIDE_TOOL, LOOK_TOOL, READ_CHAT_TOOL, RECALL_TOOL, REMEMBER_TOOL, SHOW_TOOL, TASK_TOOL, canopySkill, mcpInfo } from './tool-details';
+import { CODE_TOOL, FORGET_TOOL, GUIDE_TOOL, LOOK_TOOL, READ_CHAT_TOOL, RECALL_TOOL, REMEMBER_TOOL, SHOW_FILE_TOOL, SHOW_TOOL, TASK_TOOL, canopySkill, mcpInfo } from './tool-details';
 import { SEND_TOOL } from './chat-text';
 import { Logo } from './logo';
 import chromeLogo from './assets/chrome.svg';
 
 type Step = Pick<ToolItem | CodeCall, 'name' | 'input' | 'icons'> & { calls?: CodeCall[] };
-const INTERNAL = new Set([CODE_TOOL, FORGET_TOOL, GUIDE_TOOL, LOOK_TOOL, READ_CHAT_TOOL, RECALL_TOOL, REMEMBER_TOOL, SHOW_TOOL, TASK_TOOL]);
+const INTERNAL = new Set([CODE_TOOL, FORGET_TOOL, GUIDE_TOOL, LOOK_TOOL, READ_CHAT_TOOL, RECALL_TOOL, REMEMBER_TOOL, SHOW_FILE_TOOL, SHOW_TOOL, TASK_TOOL]);
 // Canopy's own tools and skills carry the Canopy mark. Not a Code Mode script (its row shows the apps it called) and
 // not a widget (drawn in place, no row).
-const CANOPY_TOOLS = new Set([FORGET_TOOL, GUIDE_TOOL, LOOK_TOOL, READ_CHAT_TOOL, RECALL_TOOL, REMEMBER_TOOL, SEND_TOOL]);
+const CANOPY_TOOLS = new Set([FORGET_TOOL, GUIDE_TOOL, LOOK_TOOL, READ_CHAT_TOOL, RECALL_TOOL, REMEMBER_TOOL, SEND_TOOL, SHOW_FILE_TOOL]);
 const isCanopy = (t: Step) => CANOPY_TOOLS.has(t.name) || (t.name === 'Skill' && !!canopySkill(t.input));
 const CANOPY = 'Canopy';
 // Canopy's background Chrome: the Chrome mark and the Canopy mark side by side, as the row reads "Canopy Chrome".
@@ -30,13 +29,13 @@ function Mark({ icons, app }: { icons: ToolIcon[]; app: string }) {
 }
 
 function AppMark({ icons, app }: { icons: ToolIcon[]; app: string }) {
-  const { resolvedTheme } = useTheme();
   const [failed, setFailed] = useState<string[]>([]);
-  const src = chooseIcon(icons, resolvedTheme === 'dark', failed);
+  // Always the light drawing: the mark sits on a white tile in every theme.
+  const src = chooseIcon(icons, false, failed);
   return <span title={app} className="flex size-3.5 shrink-0 items-center justify-center" data-tool-logo={app}>
     {src ? <img src={src} alt="" aria-hidden draggable={false} referrerPolicy="no-referrer"
       className="size-full rounded-[3px] bg-white p-px object-contain" onError={() => setFailed((old) => old.includes(src) ? old : [...old, src])} />
-      : <PlugIcon aria-hidden className="size-3.5 text-faint" />}
+      : <WorkflowIcon aria-hidden className="size-3.5 text-faint" />}
   </span>;
 }
 

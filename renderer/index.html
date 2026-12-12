@@ -9,6 +9,7 @@
     <style>
       html[data-paper]:not([data-vibrancy]), html[data-paper]:not([data-vibrancy]) body { background: var(--background, #f9f7f1); }
       html[data-paper=dark]:not([data-vibrancy]), html[data-paper=dark]:not([data-vibrancy]) body { background: var(--background, #181818); }
+      html[data-monkeytype] #boot svg { color: var(--monkeytype-main); }
       /* The new look's intro draws its own logo on the loading screen (components/canopy/new-look.tsx). */
       html[data-new-look] #boot { visibility: hidden; }
     </style>
@@ -18,6 +19,22 @@
       const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
       const supportsReveal = !!document.startViewTransition && CSS.supports('selector(:active-view-transition-type(canopy-theme))');
       const root = document.documentElement;
+      const monkeytypeColors = ['bg', 'ink', 'main', 'onAccent', 'muted', 'subAlt'];
+      const hexColor = /^#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i;
+      let lastTheme, lastMonkeytype = null;
+      window.__getMonkeytypeAppearance = () => {
+        const saved = localStorage.getItem('canopy.theme');
+        if (saved === lastTheme) return lastMonkeytype;
+        lastTheme = saved;
+        lastMonkeytype = null;
+        if (!saved?.startsWith('{')) return null;
+        try {
+          const p = JSON.parse(saved);
+          if (p?.source === 'monkeytype' && typeof p.id === 'string' && /^[a-z0-9_]+$/.test(p.id) && typeof p.dark === 'boolean'
+            && [...monkeytypeColors, 'text', 'sub'].every(key => typeof p[key] === 'string' && hexColor.test(p[key]))) lastMonkeytype = p;
+        } catch { /* invalid saved theme falls back to Light */ }
+        return lastMonkeytype;
+      };
       // Themes: System, Light (paper) and Dark (paper-dark). The older Light and Dark looks are gone; a saved choice
       // of one of them reads as the new one. The new look (0.1.5): someone who used Canopy before it opens once in
       // the old look, then Canopy shows them the new one (components/canopy/new-look.tsx). main passes newLook=1 when
@@ -28,29 +45,39 @@
         const old = saved === 'light' || saved === 'dark' ? saved : 'system';
         if (asked === 'force') { root.dataset.newLook = old; return; }
         if (localStorage.getItem('canopy.newLook')) return;
-        if (asked !== '1' || saved === 'paper' || saved === 'paper-dark') localStorage.setItem('canopy.newLook', 'seen');
+        if (asked !== '1' || saved === 'paper' || saved === 'paper-dark' || window.__getMonkeytypeAppearance()) localStorage.setItem('canopy.newLook', 'seen');
         else root.dataset.newLook = old;
       })();
       window.__getThemePreference = () => {
         const saved = localStorage.getItem('canopy.theme');
-        return saved === 'light' ? 'paper' : saved === 'dark' ? 'paper-dark' : ['system', 'paper', 'paper-dark'].includes(saved) ? saved : 'paper';
+        return window.__getMonkeytypeAppearance() ? 'monkeytype' : saved === 'light' ? 'paper' : saved === 'dark' ? 'paper-dark' : ['system', 'paper', 'paper-dark'].includes(saved) ? saved : 'paper';
       };
       function readAppearance() {
         // Before the new look's intro: the old look (no paper), as it was.
         const old = root.dataset.newLook;
         const pref = old ? 'old' : root.dataset.themePreview || window.__getThemePreference();
-        const paper = pref === 'paper' ? 'light' : pref === 'paper-dark' ? 'dark' : pref === 'system' ? (mq.matches ? 'dark' : 'light') : null;
-        const palette = paper === 'dark' ? root.dataset.previewPaperPalette || localStorage.getItem('canopy.paperPalette') || 'Graphite' : null;
+        const monkeytype = pref === 'monkeytype' ? window.__getMonkeytypeAppearance() : null;
+        const paper = monkeytype ? (monkeytype.dark ? 'dark' : 'light') : pref === 'paper' ? 'light' : pref === 'paper-dark' ? 'dark' : pref === 'system' ? (mq.matches ? 'dark' : 'light') : null;
+        const palette = paper === 'dark' && !monkeytype ? root.dataset.previewPaperPalette || localStorage.getItem('canopy.paperPalette') || 'Graphite' : null;
         const mode = pref === 'system' ? 'system' : paper || (old === 'light' || old === 'dark' ? old : 'system');
-        return { paper, palette, mode, dark: mode === 'dark' || (mode === 'system' && mq.matches) };
+        return { paper, palette, monkeytype, mode, dark: mode === 'dark' || (mode === 'system' && mq.matches) };
       }
       let nativeMode;
       let heldVibrancy = false;
-      function applyAppearance({ paper, palette, mode, dark }) {
+      function applyAppearance({ paper, palette, monkeytype, mode, dark }) {
         // The see-through sidebar comes back with the new look (held while the intro shows the old one, below).
         if (heldVibrancy && !root.dataset.newLook) { heldVibrancy = false; root.dataset.vibrancy = ''; }
         if (paper) root.dataset.paper = paper; else delete root.dataset.paper;
         if (palette) root.dataset.paperPalette = palette; else delete root.dataset.paperPalette;
+        if (monkeytype) {
+          root.dataset.monkeytype = monkeytype.id;
+          root.dataset.monkeytypeDark = String(monkeytype.dark);
+          for (const key of monkeytypeColors) root.style.setProperty('--monkeytype-' + key, monkeytype[key]);
+        } else if (root.dataset.monkeytype) {
+          delete root.dataset.monkeytype;
+          delete root.dataset.monkeytypeDark;
+          for (const key of monkeytypeColors) root.style.removeProperty('--monkeytype-' + key);
+        }
         root.classList.toggle('dark', dark);
         if (mode !== nativeMode) {
           nativeMode = mode;
@@ -68,7 +95,8 @@
         if (instant) { activeReveal?.skipTransition(); revealOrigin = null; applyAppearance(next); return; }
         const changed = next.dark !== root.classList.contains('dark')
           || next.paper !== (root.dataset.paper || null)
-          || next.palette !== (root.dataset.paperPalette || null);
+          || next.palette !== (root.dataset.paperPalette || null)
+          || (next.monkeytype?.id ?? null) !== (root.dataset.monkeytype || null);
         if (!changed || !supportsReveal || reducedMotion.matches || document.hidden || document.readyState !== 'complete' || activeReveal) {
           // A second choice during the reveal takes effect immediately.
           if (changed) activeReveal?.skipTransition();
@@ -113,6 +141,6 @@
   </head>
   <body>
     <div id="root"><div id="boot" aria-hidden="true"><svg class="grow" viewBox="468 203 600 600" fill="currentColor"><path d="M610 383H928Q942 383 940 368C925 300 860 256 785 256H750C676 256 612 300 598 368Q596 383 610 383Z"/><path d="M510 552H548Q556 552 562 546C580 528 605 515 638 515H898C931 515 956 528 974 546Q980 552 988 552H1028Q1040 552 1040 540C1040 470 975 411 902 411H634C561 411 497 470 497 540Q497 552 510 552Z"/><path d="M571 632H704C725 632 741 648 741 670V740Q741 751 752 751H784Q795 751 795 740V670C795 648 811 632 833 632H962Q977 632 976 616C970 575 932 542 897 542H640C602 542 565 575 559 616Q557 632 571 632Z"/></svg></div></div>
-    <script type="module" src="/src/main.tsx"></script>
+    <script type="module" src="/src/entry.ts"></script>
   </body>
 </html>

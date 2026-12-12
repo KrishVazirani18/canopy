@@ -143,9 +143,11 @@ export class FakeRun {
   rewindFiles(id, opts) { return this.control('rewindFiles', [id, opts], () => ({ canRewind: true, filesChanged: [], insertions: 0, deletions: 0 })); }
   reconnectMcpServer(name) { return this.control('reconnectMcpServer', [name], () => {}); }
   toggleMcpServer(name, on) { return this.control('toggleMcpServer', [name, on], () => {}); }
+  mcpAuthenticate(name) { return this.control('mcpAuthenticate', [name], () => ({ requiresUserAction: false })); }
   setMcpServers(servers) { return this.control('setMcpServers', [servers], () => ({ added: Object.keys(servers ?? {}), removed: [], errors: {} })); }
   renameSession(title, sessionId) { return this.control('renameSession', [title, sessionId], () => {}); }
   stopTask(id) { return this.control('stopTask', [id], () => {}); }
+  enableRemoteControl(on, name) { return this.control('enableRemoteControl', [on, name], () => (on ? { session_url: 'https://claude.ai/code/session_x', bridge_session_id: 'session_x' } : {})); }
   backgroundTasks(id) { return this.control('backgroundTasks', [id], () => true); }
   reloadPlugins(o) { return this.control('reloadPlugins', [o], () => ({ commands: [], agents: [], plugins: [], mcpServers: [] })); }
   reloadSkills() { return this.control('reloadSkills', [], () => ({ commands: [] })); }

@@ -23,6 +23,21 @@ async function host(focused, onScreen = focused) {
   return { h, sessions, sent, notes, state, done: () => sent.filter(([c]) => c === 'chats:done') };
 }
 
+test('the sidebar gets the last send time before the chat replies', async () => {
+  const { h, sent } = await host(true);
+  const { sid, session } = await h.open('/p/a', 'S0');
+  const row = () => h.statusList().find((c) => c.sid === sid);
+  h.noteSentTo(sid, 'A refused send', false);
+  assert.equal(row().lastSentAt, undefined);
+
+  h.noteSent('Continue the chat');
+  const at = row().lastSentAt;
+  assert.ok(Number.isFinite(at));
+  assert.equal(sent.filter(([channel]) => channel === 'chats:status').at(-1)[1].find((c) => c.sid === sid).lastSentAt, at);
+  session.emit('event', { kind: 'turn-end', text: 'Done.' });
+  assert.equal(row().lastSentAt, at);
+});
+
 test('an agent finishing in the background cannot replace the chat preview', async () => {
   const { h, sessions } = await host(true);
   sessions[0].emit('event', { kind: 'turn-end', text: 'The report is ready.' });

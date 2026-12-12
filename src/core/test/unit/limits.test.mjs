@@ -111,3 +111,48 @@ test('nothing here throws on input that cannot be read', () => {
   assert.deepEqual(L.limitsFromCodex(hostile), []);
   assert.equal(L.when('not a time'), '');
 });
+
+// ---------- Antigravity ----------
+
+// `agy usage --json`, in the shape agy 1.5 prints it.
+const AGY = { status: 'SUCCESS', command: { name: 'usage', data: { groups: [
+  { name: 'Gemini Models', buckets: [
+    { id: 'gemini-5h', name: 'Gemini 5h', window: '5h', remaining_fraction: 0.655, reset_time: '2026-12-11T20:00:00Z' },
+    { id: 'gemini-weekly', window: 'weekly', remaining_fraction: 1, reset_time: '1970-01-01T00:00:00Z' },
+  ] },
+  { name: 'Claude and GPT models', buckets: [
+    { id: '3p-5h', window: '5h', remaining_fraction: 0.1, reset_time: 1797000000 },
+    { id: '3p-weekly', window: 'weekly', remaining_fraction: 0.4, reset_time: 1797000000123 },
+    { id: '3p-5h-again', window: '5h', remaining_fraction: 0 },
+    { id: 'no-number', window: 'weekly', remaining_fraction: '0.5' },
+  ] },
+] } } };
+
+test('Antigravity: each window of each group of models becomes a limit; one not started has no reset time', () => {
+  const rows = [
+    { id: 'gemini_5h', name: 'Gemini 5-hour limit', usedPercent: 35, resetsAt: Date.parse('2026-12-11T20:00:00Z') },
+    { id: 'gemini_weekly', name: 'Gemini weekly limit', usedPercent: 0, resetsAt: null },
+    { id: 'other_5h', name: 'Claude and GPT 5-hour limit', usedPercent: 90, resetsAt: 1797000000 * 1000 },
+    { id: 'other_weekly', name: 'Claude and GPT weekly limit', usedPercent: 60, resetsAt: 1797000000123 },
+  ];
+  assert.deepEqual(L.limitsFromAgy(AGY), rows);
+  assert.deepEqual(L.limitsFromAgy(AGY.command.data), rows, 'the command’s data');
+  assert.deepEqual(L.limitsFromAgy({ ok: true, usage: AGY.command.data, limits: [] }), rows, 'AgyService.usage()’s answer');
+  assert.equal(L.agyGroup('gemini_5h'), 'Gemini models');
+  assert.equal(L.agyGroup('other_weekly'), 'Claude and GPT models');
+  for (const id of ['vertex_5h', '', null, 7]) assert.equal(L.agyGroup(id), null);
+  // A group Canopy has no name for keeps agy's.
+  assert.deepEqual(L.limitsFromAgy({ groups: [{ name: 'Imagen Models', buckets: [{ window: '1d', remaining_fraction: 0.5 }] }] }), [
+    { id: 'imagen_models_daily', name: 'Imagen Models daily limit', usedPercent: 50, resetsAt: null },
+  ]);
+  for (const nothing of [null, undefined, 'x', {}, { groups: 'x' }, { groups: [null, { buckets: 'x' }] }, { status: 'ERROR' }]) assert.deepEqual(L.limitsFromAgy(nothing), []);
+  assert.equal(L.limitLine(rows[2], 1797000000 * 1000 - 3600_000).startsWith('Claude and GPT 5-hour limit · 90% used · resets '), true);
+});
+
+test('Antigravity: the rows a chat gets from agy-host.mjs are these same rows', async () => {
+  const H = await import('../../agy-host.mjs').catch((err) => ({ __missing: String(err?.message ?? err) }));
+  if (H.__missing) return;
+  for (const doc of [AGY, { command: { data: { groups: [AGY.command.data.groups[1]] } } }, { command: { data: { groups: [] } } }]) {
+    assert.deepEqual(L.limitsFromAgy(doc), H.agyLimits(doc.command.data));
+  }
+});

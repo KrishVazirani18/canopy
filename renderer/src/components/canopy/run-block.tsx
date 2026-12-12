@@ -3,6 +3,7 @@
 // card under the command, where you can type if it asks something. When it ends by itself, what it printed goes to Claude (lib/runs.ts).
 import { createContext, useEffect, useRef, useState } from 'react';
 import { useIsCodeFenceIncomplete } from 'streamdown';
+import { useStickToBottomContext } from 'use-stick-to-bottom';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
@@ -17,11 +18,13 @@ export const RunnableReplies = createContext(false);
 export const SHELL_LANGS = new Set(['bash', 'sh', 'shell', 'zsh']);
 
 const ROWS = 10;
+const INTERACTIVE_ROWS = 28;
 
 /** A command block: the command as a terminal line ("$ …"), with Copy and a Run button in the block itself. Run opens
  *  a terminal under the command, in the same card. `command` is what runs (a plain block's "$ " prompts taken off). */
 export function RunnableCode({ command }: { code?: string; command: string; language?: string; startLine?: number }) {
   const store = useStore();
+  const { stopScroll } = useStickToBottomContext();
   const incomplete = useIsCodeFenceIncomplete();
   const key = runKey(store, command);
   const run = useRun(key);
@@ -38,7 +41,13 @@ export function RunnableCode({ command }: { code?: string; command: string; lang
           <CopyCommand text={command} />
           {runnable && (
             <button type="button" data-run-button aria-label={running ? 'Stop' : 'Run in Canopy'}
-              onClick={() => { if (running) stopRun(key); else { setOpen(true); setNonce((n) => n + 1); } }}
+              onClick={() => {
+                if (running) { stopRun(key); return; }
+                // Opening the terminal should keep this command on screen, even in an older reply.
+                stopScroll();
+                setOpen(true);
+                setNonce((n) => n + 1);
+              }}
               className="flex h-7 w-[92px] shrink-0 items-center justify-center gap-1.5 rounded-md border px-2 text-small font-medium whitespace-nowrap hover:bg-accent">
               {running ? <SquareIcon aria-hidden className="size-2.5 fill-current" /> : <PlayIcon aria-hidden className="size-3.5" />}
               {running ? 'Stop' : run ? 'Run again' : 'Run'}
@@ -82,9 +91,10 @@ function CopyCommand({ text }: { text: string }) {
 
 function RunPanel({ runKey: key, code, nonce, onHide }: { runKey: string; code: string; nonce: number; onHide: () => void }) {
   const store = useStore();
+  const { scrollRef, stopScroll } = useStickToBottomContext();
   const run = useRun(key);
   const host = useRef<HTMLDivElement>(null);
-  const termRef = useRef<{ term: Terminal; fit: FitAddon } | null>(null);
+  const termRef = useRef<{ term: Terminal; reveal: () => void } | null>(null);
   const started = useRef(0); // the last click on Run this panel has acted on
 
   // The terminal: made once for the panel, fed what the run printed so far and everything after.
@@ -100,18 +110,60 @@ function RunPanel({ runKey: key, code, nonce, onHide }: { runKey: string; code: 
       const fit = new FitAddon();
       term.loadAddon(fit);
       term.open(el);
-      const fitCols = () => { try { const d = fit.proposeDimensions(); if (d?.cols) term.resize(d.cols, ROWS); } catch { /* not laid out yet */ } };
-      fitCols();
-      termRef.current = { term, fit };
+      // Full-screen menus only draw as many rows as the PTY reports. Give them the
+      // available chat height, leaving room for the command, status and edge fades.
+      const viewport = scrollRef.current;
+      const fitGrid = () => {
+        if (!el.clientWidth) return;
+        const size = fit.proposeDimensions();
+        if (!size?.cols) return;
+        let rows = ROWS;
+        if (term.buffer.active.type === 'alternate' && viewport && el.clientHeight) {
+          const line = el.clientHeight / term.rows;
+          rows = Math.max(ROWS, Math.min(INTERACTIVE_ROWS, Math.floor((viewport.clientHeight - 112) / line)));
+        }
+        if (term.cols !== size.cols || term.rows !== rows) term.resize(size.cols, rows);
+      };
+      // Keep the grid in view even when more of the reply follows the command.
+      // xterm still sends the original key (including Shift+arrows) to the program.
+      const reveal = (up = true) => {
+        if (!viewport || document.activeElement !== term.textarea) return;
+        const view = viewport.getBoundingClientRect();
+        const grid = el.getBoundingClientRect();
+        const above = Math.round(grid.top - view.top - 20);
+        const below = Math.round(grid.bottom - view.bottom + 40);
+        // In a very short pane only one edge may fit. Follow the requested direction.
+        const offset = above < below
+          ? (up ? above : below)
+          : Math.min(0, above) + Math.max(0, below);
+        if (offset) {
+          stopScroll();
+          viewport.scrollTop += offset;
+        }
+      };
+      fitGrid();
+      let frame = 0;
+      term.buffer.onBufferChange(() => {
+        cancelAnimationFrame(frame);
+        frame = requestAnimationFrame(() => {
+          fitGrid();
+          if (term.buffer.active.type === 'alternate') reveal();
+        });
+      });
+      term.onKey(({ domEvent }) => {
+        if (domEvent.key === 'ArrowUp' || domEvent.key === 'ArrowDown') reveal(domEvent.key === 'ArrowUp');
+      });
+      termRef.current = { term, reveal };
       const mo = new MutationObserver(() => { term.options.theme = termTheme(el); });
       mo.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
-      const ro = new ResizeObserver(fitCols);
+      const ro = new ResizeObserver(fitGrid);
       ro.observe(el);
+      if (viewport) ro.observe(viewport);
       term.onData((d) => typeInto(key, d));
       term.onResize(({ cols, rows }) => resizeRun(key, cols, rows));
       const watch = watchOutput(key, (d) => term.write(d));
       if (watch.sofar) term.write(watch.sofar);
-      cleanup = () => { watch.stop(); ro.disconnect(); mo.disconnect(); term.dispose(); termRef.current = null; };
+      cleanup = () => { cancelAnimationFrame(frame); watch.stop(); ro.disconnect(); mo.disconnect(); term.dispose(); termRef.current = null; };
       start();
     })();
     return () => { cancelled = true; cleanup(); };
@@ -123,7 +175,11 @@ function RunPanel({ runKey: key, code, nonce, onHide }: { runKey: string; code: 
     if (!t || nonce === started.current) return;
     started.current = nonce;
     t.term.reset();
-    void startRun(store, code, { cols: t.term.cols, rows: t.term.rows }).then(() => t.term.focus());
+    void startRun(store, code, { cols: t.term.cols, rows: t.term.rows }).then(() => {
+      if (termRef.current !== t) return;
+      t.term.focus();
+      t.reveal();
+    });
   }
   useEffect(start, [nonce]); // eslint-disable-line react-hooks/exhaustive-deps
   // Ended: nothing to type into, so no cursor. A run started again brings it back.

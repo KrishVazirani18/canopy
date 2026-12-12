@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { dayActivity, dayKey, spendByDay, SLOT } from '../../../day-activity.mjs';
 import { codexActivity } from '../../../codex-activity.mjs';
+import { AgyActivity } from '../../../agy-activity.mjs';
 
 const MIN = 60_000;
 const since = new Date(2026, 10, 16).getTime(); // a local midnight
@@ -277,3 +278,43 @@ test('spendByDay: days that are over, each reply on the local day it landed, wit
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+
+test('Home counts Antigravity turns from Canopy’s ledger: working time, priced tokens and chats, overlapping other engines once', async () => {
+  const { dir, proj } = setup();
+  try {
+    const ledger = new AgyActivity({ file: () => null, now: () => since + 30 * MIN });
+    const ms = (m) => since + m * MIN;
+    const use = { inputTokens: 1_000_000, outputTokens: 1_000_000, thinkingTokens: 500_000 };
+    ledger.record({ chat: 'agy-1', model: 'gemini-4-neon', from: ms(20), to: ms(25), usage: use, turn: 't1' }); // $3 + $15
+    ledger.record({ chat: 'agy-2', model: 'claude-opus-5-5', from: ms(23), to: ms(27), usage: use, turn: 't2' }); // no price: counted as no dollars
+    ledger.record({ chat: 'agy-old', model: 'gemini-4-neon', from: ms(-300), to: ms(-295), usage: use, turn: 't0' }); // yesterday
+    writeFileSync(path.join(proj, 'a.jsonl'), lines([you(21), claude(24, 'end_turn', 'm1', { input_tokens: 0, output_tokens: 0 })]));
+    const d = await dayActivity({ since, now: since + 30 * MIN, configDir: dir, codexHome: path.join(dir, 'none'), agy: ledger });
+    assert.equal(d.cost, 18);
+    assert.equal(d.chats, 3, 'a Claude chat and two Antigravity chats');
+    assert.equal(d.busy, 7 * MIN, '20 to 27: the Claude chat’s 21 to 24 lies inside it, so it adds nothing');
+    assert.equal(d.slots[1].busy, 7 * MIN);
+    const without = await dayActivity({ since, now: since + 30 * MIN, configDir: dir, codexHome: path.join(dir, 'none') });
+    assert.deepEqual([without.cost, without.chats, without.busy], [0, 1, 3 * MIN], 'with no ledger, today is what it was');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('cached Codex activity picks up a newly available rate without another file write', async () => {
+  const { dir } = setup();
+  try {
+    const { configureCodexPrices } = await import('../../codex-prices.mjs');
+    const day = path.join(dir, 'sessions', '2026', '11', '16');
+    const thread = '01a24a3d-ca20-7112-b564-1d2fe7e50ce1';
+    mkdirSync(day, { recursive: true });
+    writeFileSync(path.join(day, `rollout-old-${thread}.jsonl`), lines([
+      { timestamp: at(1), type: 'session_meta', payload: { id: thread } },
+      { timestamp: at(2), type: 'turn_context', payload: { model: 'gpt-7-test', service_tier: 'priority' } },
+      { timestamp: at(3), type: 'token_usage_record', payload: { response_id: 'r', usage: { input_tokens: 1000000, cache_write_input_tokens: 500000 } } },
+    ]));
+    const cost = async () => (await codexActivity(dir, { thread })).costs[0].usd;
+    assert.equal(await cost(), null);
+    const rates = { input: 4, cached: 0.2, write: 5, output: 20 };
+    configureCodexPrices({ now: () => since, cached: { version: 1, at: since, rows: [{ model: 'gpt-7-test', tier: 'priority', from: 0, rates }] } });
+    assert.equal(await cost(), 4.5);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

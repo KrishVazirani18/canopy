@@ -4,14 +4,15 @@
 // Notifications are batched to one per animation frame so streaming is smooth.
 import { createContext, useContext, useSyncExternalStore } from 'react';
 import type { BackgroundFinish } from './chats';
-import { api, type Answer, type CanopyEvent, type EarlierReply, type EditPreview, type EditReply, type EditRequest, type Engine, type ImageAttachment, type QueueReply } from './api';
+import { api, type Answer, type CanopyEvent, type EarlierReply, type EditPreview, type EditReply, type EditRequest, type Engine, type ImageAttachment, type QueueReply, type RemoteControlReply } from './api';
 import { signInNotice, type NoticeAction } from './account-rules';
 import { cutItems, isBoundary, passesCut, toolsIn, turnsIn } from './edit';
 import { planEventRule, type PlanItem } from './plan';
 import { OUTPUT_CAP, appendOutput } from './tail';
 import { feature } from './telemetry';
 import { applyModelFixups } from './upkeep';
-import { claudeRows, openaiRows } from './engines';
+import { claudeRows, googleRows, openaiRows } from './engines';
+import { isEngine } from './engine-registry';
 import { modelName } from './model-name';
 import { brandKey, catalogBrands, toolIcons, type ToolBrand, type ToolBrands, type ToolIcon } from './tool-branding';
 
@@ -37,7 +38,7 @@ export type UserItem = Base & {
   /** Its send failed, so it never reached Claude Code. */
   unsent?: boolean;
 };
-export type AssistantItem = Base & { t: 'assistant'; text: string; model?: string; streaming: boolean; streamed?: boolean };
+export type AssistantItem = Base & { t: 'assistant'; text: string; model?: string; streaming: boolean; streamed?: boolean; streamSeq?: number };
 export type ThinkingItem = Base & { t: 'thinking'; text: string; streaming: boolean };
 export type ToolStatus = 'running' | 'approval' | 'done' | 'error';
 /** One call a Code Mode script made (an MCP tool, or its own read/glob/grep), as the engine reports it live. */
@@ -91,9 +92,11 @@ type Dist<T> = T extends any ? Omit<T, 'key' | 'rev' | 'parent' | 'at'> : never;
 
 export type Meta = {
   busy: boolean; sessionId: string | null; mode: string | null; model: string | null;
-  /** The Claude model this chat was told to run (a picker row's value); null: Claude Code's own default. Each chat
+  /** The model this chat was told to run (a picker row's value), or null for the provider default. Each chat
    *  has its own: picking a model in one chat never relabels or switches another. */
   pick: string | null;
+  effortPref?: string | null;
+  ultracode?: boolean;
   /** Which engine runs this chat: from the open reply, and from the chat's own `init` and `meta` when they say.
    *  It decides whose models, effort levels and Fast the composer shows; it is never named on screen. */
   engine: Engine;
@@ -183,7 +186,7 @@ export class Store {
   cwd: string | null = null;
   /** A pane's store talks only to its own chat: while that chat opens, calls wait for it instead of reaching the
    *  main screen's chat (a message typed into a pane that is still opening goes to that pane's chat). */
-  private readonly pane: boolean;
+  readonly pane: boolean;
   private opened: Promise<void> = Promise.resolve();
   private markOpened: (() => void) | null = null;
   constructor(sid: string | null = null, cwd: string | null = null, pane = false) { this.sid = sid; this.cwd = cwd; this.pane = pane; }
@@ -219,6 +222,10 @@ export class Store {
     return this.via((sid) => api.pane!.requeue?.(sid, id, to) ?? Promise.resolve(none), () => api.requeue?.(id, to) ?? Promise.resolve(none), none);
   }
   context() { return this.via((sid) => api.pane!.context(sid), () => api.context(), null); }
+  remoteControl(on: boolean, name?: string): Promise<RemoteControlReply> {
+    const none: RemoteControlReply = { ok: false, code: 'no-session' };
+    return this.via((sid) => api.pane?.remoteControl?.(sid, on, name) ?? Promise.resolve(none), () => api.remoteControl?.(on, name) ?? Promise.resolve(none), none);
+  }
   stopTask(taskId: string) { return this.via((sid) => api.pane!.stopTask(sid, taskId), () => api.stopTask?.(taskId) ?? Promise.resolve({ ok: false }), { ok: false }); }
   /** Context usage after a turn (or once it's available after a start: retry briefly). */
   fetchContext(tries = 0) {
@@ -255,6 +262,7 @@ export class Store {
   private taskRows = new Map<string, { text: string }>(); // background-task line per task, updated in place
   private perms = new Map<number, PermissionItem>();
   private live: AssistantItem | null = null;
+  private replayedReply: string | null = null;
   private liveThinking: ThinkingItem | null = null;
   private listeners = new Set<() => void>();
   private scheduled = false;
@@ -269,7 +277,7 @@ export class Store {
   /** An edit is on its way to the engine: no other message can be edited until it has landed. */
   get cutPending() { return this.cutting !== null; }
   /** Counts the chats this store has shown: an answer that arrives for a chat no longer on screen changes nothing here. */
-  private shown = 0;
+  shown = 0;
   /** An edit that didn't go through: what you had written, for that message's editor to open with again. The chat is
    *  read again after it, and that can give the message another id (an OpenAI chat's messages carry Canopy's id when
    *  sent and Codex's own when read back). So its place is kept too: which chat, which of your messages (`nth`, 0 for
@@ -310,16 +318,26 @@ export class Store {
   private ranModel: string | null = null;            // the model the last top-level reply ran
   private modelLabel(id: string): string {
     const engine = this.meta.engine;
-    if (!id) return engine === 'codex' ? '' : modelName('claude', 'default', { claude: claudeRows(this.meta) });
-    return modelName(engine, id, { claude: claudeRows(this.meta), openai: openaiRows() });
+    if (!id) return engine === 'claude' ? modelName('claude', 'default', { claude: claudeRows(this.meta) }) : '';
+    return modelName(engine, id, { claude: claudeRows(this.meta), openai: openaiRows(), google: googleRows() });
   }
   /** The model id a picked value runs: a row's own, the default row's for '', else the value itself. */
   private resolves(v: string): string {
-    if (this.meta.engine === 'codex') return v;
+    if (this.meta.engine !== 'claude') return v; // only Claude Code's rows are names for another id
     const rows = claudeRows(this.meta);
     return rows.find((m) => m.value === (v || 'default'))?.resolvedModel ?? v;
   }
   private switchedTo(id: string) { const name = this.modelLabel(id); return name ? `Switched to ${name}` : 'Switched to the default model'; }
+
+  /** The chat changed maker and nothing has replied since: its "Canopy switched from … → …" line already names the model. */
+  private switchedMakerSinceReply() {
+    for (let i = this.items.length - 1; i >= 0; i--) {
+      const it = this.items[i];
+      if (it.t === 'handoff') return true;
+      if (it.t === 'assistant') return false;
+    }
+    return false;
+  }
 
   private saidSinceYou(text: string) {
     for (let i = this.items.length - 1; i >= 0; i--) {
@@ -372,11 +390,12 @@ export class Store {
   /** The chat has started: it is saved, working, or has something in it. Picking the other maker's model in a
    *  started chat opens a new chat; in one that has not started, the chat itself changes maker. */
   get started() { return !!this.meta.sessionId || this.meta.busy || this.items.some(isContent); }
-  /** Which engine runs this chat, as the open reply said. An OpenAI chat has none of Claude Code's slash commands,
-   *  so the ones kept from the chat before it go now rather than when its own (empty) list arrives. */
+  /** Which engine runs this chat, as the open reply said (nothing said: Claude Code). A chat on another engine has
+   *  none of Claude Code's slash commands, so the ones kept from the chat before it go now rather than when its own
+   *  (empty) list arrives. */
   setEngine(engine: Engine | undefined) {
-    const next: Engine = engine === 'codex' ? 'codex' : 'claude';
-    this.setMeta(next === 'codex' ? { engine: next, commands: [] } : { engine: next });
+    const next: Engine = isEngine(engine) ? engine : 'claude';
+    this.setMeta(next === 'claude' ? { engine: next } : { engine: next, commands: [] });
   }
   /** Upkeep learned something new about the models: offer the picker again with it. */
   refreshModels() { if (this.rawModels) this.setMeta({ models: applyModelFixups(this.rawModels) }); }
@@ -385,6 +404,7 @@ export class Store {
     this.items = []; this.tools.clear(); this.peerUuids.clear(); this.perms.clear(); this.taskRows.clear();
     this.brands = Object.create(null); this.brandVersion++;
     this.live = null; this.liveThinking = null;
+    this.replayedReply = null;
     this.toldModel = undefined; this.ranModel = null;
     this.wall = 0; this.cutting = null; this.shown++;
     // The queue belongs to the chat and lives in main: a chat that is still live hands it back (setQueue) when it opens.
@@ -538,23 +558,52 @@ export class Store {
   }
   addError(message: string, stderr?: string) { this.push({ t: 'error', message, stderr }); }
 
-  private endLive() {
-    if (this.live) { this.live.streaming = false; this.touch(this.live); this.live = null; }
+  private endLive(keepReply = false) {
+    if (this.live && !keepReply) { this.live.streaming = false; this.touch(this.live); this.live = null; }
     if (this.liveThinking) { this.liveThinking.streaming = false; this.touch(this.liveThinking); this.liveThinking = null; }
   }
 
-  /** Replay a saved conversation in one batch. */
-  loadHistory(events: CanopyEvent[]) {
+  /** Replay a saved conversation in one batch. A Codex turn can be listed in
+   * history before its unfinished message is included in that list. */
+  loadHistory(events: CanopyEvent[], turn?: CanopyEvent[]) {
+    const resume = this.meta.engine === 'codex' && this.meta.busy && !!turn;
     this.replaying = true;
     this.items = [...this.items]; // push() appends to this copy in place; the array already rendered is left alone
-    try { for (const ev of events) this.handle(ev, { history: true }); }
+    try {
+      for (const ev of events) this.handle(ev, { history: true });
+      if (resume && !this.live) this.restoreDraft(turn, events);
+    }
     finally {
       this.replaying = false;
       for (const parent of this.replayParents) this.touch(parent);
       this.replayParents.clear();
-      this.endLive();
+      this.endLive(resume);
       this.notify();
     }
+  }
+
+  private restoreDraft(turn: CanopyEvent[], history: CanopyEvent[]) {
+    // Only the still-open message belongs here. Completed commentary, old
+    // attempts and agents' replies must never become the next reply's prefix.
+    const draft: CanopyEvent[] = [];
+    for (const ev of turn) {
+      if (ev.parent || ev.agentId) continue;
+      if (ev.kind === 'text-delta') {
+        if (draft.length && draft[0].messageId !== ev.messageId) draft.length = 0;
+        draft.push(ev);
+      } else if (ev.kind === 'assistant-text' || ev.kind === 'tool-start' || ev.kind === 'turn-end'
+        || (ev.kind === 'status' && ev.status === 'retrying')) draft.length = 0;
+    }
+    const id = draft[0]?.messageId;
+    if (!id) return;
+    // Completion can race the history read. The queued tail and completion
+    // for this same ID are already covered by the saved answer.
+    if (history.some(e => e.messageId === id && e.kind === 'assistant-text')) {
+      this.replayedReply = id;
+      return;
+    }
+    if (history.some(e => e.messageId === id && e.kind === 'text-delta')) return;
+    for (const ev of draft) this.handle(ev, { history: true });
   }
 
   // ---- Show earlier: the older part of a very long chat, a page at a time ----
@@ -642,23 +691,28 @@ export class Store {
         if (it.t === 'turn') { it.backgroundFinish = ev.backgroundFinish; this.touch(it); break; }
       }
     }
+    // A chat that switched maker replays the whole thread, the other maker's part included: what that part says about
+    // its engine, model and effort was true of it, not of this chat (the open reply already set those).
+    const fromOtherMaker = !!opts.history && isEngine(ev.engine) && ev.engine !== m.engine;
     switch (ev.kind) {
       case 'fork-origin':
         this.setMeta({ fork: { from: ev.from, title: ev.title, cwd: ev.cwd, draftId: ev.draftId } });
         break;
       case 'init':
         this.learnBrands(catalogBrands(ev.mcp));
+        if (fromOtherMaker) break;
         this.setMeta({
           sessionId: ev.sessionId, mode: ev.permissionMode ?? m.mode, model: ev.model ?? m.model,
           fastState: ev.fastState ?? m.fastState, fastReason: ev.fastReason ?? m.fastReason,
           commands: m.commands.length ? m.commands : (ev.slash ?? []).map((n: string) => ({ name: n })),
-          // Only an OpenAI chat says which engine it is, and what effort it runs with.
-          ...(ev.engine === 'codex' && { engine: 'codex' as const, effort: ev.effort ?? m.effort }),
+          // Only a chat on another engine than Claude Code (OpenAI's) says which engine it is, and what effort it runs with.
+          ...(isEngine(ev.engine) && ev.engine !== 'claude' && { engine: ev.engine, effort: ev.effort ?? m.effort }),
         });
         break;
       case 'meta':
         this.learnBrands(catalogBrands(ev.mcp));
         if (Array.isArray(ev.mcp)) for (const row of ev.mcp) this.learnBrands(catalogBrands(row.tools, row.name));
+        if (fromOtherMaker) break;
         this.setMeta({
           commands: Array.isArray(ev.commands) ? ev.commands : m.commands,
           models: Array.isArray(ev.models) ? applyModelFixups(this.rawModels = ev.models) : m.models,
@@ -668,8 +722,8 @@ export class Store {
           codeBlocked: ev.codeBlocked === undefined ? m.codeBlocked : ev.codeBlocked,
           // The chat moved to another account (one nobody had used yet, when another account was chosen).
           ...('accountId' in ev && { accountId: typeof ev.accountId === 'string' ? ev.accountId : null }),
-          // An OpenAI chat reports the model and effort it runs with here too (a Claude chat's come with `init`).
-          ...(ev.engine === 'codex' && { engine: 'codex' as const, model: ev.model ?? m.model, effort: ev.effort ?? m.effort }),
+          // Such a chat reports the model and effort it runs with here too (a Claude chat's come with `init`).
+          ...(isEngine(ev.engine) && ev.engine !== 'claude' && { engine: ev.engine, model: ev.model ?? m.model, effort: ev.effort ?? m.effort }),
         });
         break;
       case 'busy':
@@ -686,6 +740,10 @@ export class Store {
         this.setQueue(ev.queue, ev.v);
         break;
       case 'status':
+        if (m.engine === 'codex' && ev.status === 'retrying' && !ev.parent && !ev.agentId && this.live) {
+          this.items = this.items.filter(item => item !== this.live);
+          this.live = null;
+        }
         this.setMeta({
           status: ev.status === 'compacting' ? COMPACTING_STATUS : ev.status === 'reviewing' ? 'Reviewing' : '',
           mode: ev.permissionMode ?? m.mode,
@@ -699,7 +757,7 @@ export class Store {
           // Only a change in a chat that has a conversation. Until the chat has confirmed one model (a chat just reopened,
           // or picked up running), a model is news only if it is not the one its last reply ran.
           const news = this.toldModel !== undefined ? v !== this.toldModel : this.resolves(v) !== this.ranModel;
-          if (!opts.history && news && this.items.some(isContent)) {
+          if (!opts.history && news && this.items.some(isContent) && !this.switchedMakerSinceReply()) {
             const text = this.switchedTo(v);
             if (!this.saidSinceYou(text)) this.push({ t: 'notice', text, tone: 'info' });
           }
@@ -707,6 +765,8 @@ export class Store {
           this.setMeta({ pick: v || null });
         }
         // Claude Code confirmed Fast: show it (a new chat starts with the display reset, so this is what lights the ⚡).
+        if (ev.key === 'effort') this.setMeta({ effortPref: ev.value || null, effort: ev.value || null });
+        if (ev.key === 'ultracode') this.setMeta({ ultracode: !!ev.value });
         if (ev.key === 'fast') this.setMeta({ fastPref: !!ev.value });
         if (ev.key === 'codeMode') this.setMeta({ codePref: !!ev.value });
         break;
@@ -714,14 +774,24 @@ export class Store {
         this.setMeta({
           settingFailed: { key: ev.key, value: ev.value, n: (m.settingFailed?.n ?? 0) + 1 }, mode: ev.key === 'permissionMode' ? ev.value : m.mode,
           codePref: ev.key === 'codeMode' ? !!ev.value : m.codePref,
+          ...(ev.key === 'effort' && { effortPref: ev.value || null, effort: ev.value || null }),
+          ...(ev.key === 'fast' && { fastPref: ev.value ?? null }),
+          ...(ev.key === 'ultracode' && { ultracode: !!ev.value }),
           // A model the chat turned down: it keeps the one it had.
           pick: ev.key === 'model' ? (typeof ev.value === 'string' && ev.value ? ev.value : null) : m.pick,
         });
         break;
-      case 'message-start': break;
+      case 'message-start': this.replayedReply = null; break;
       case 'text-delta':
         if (ev.parent || ev.agentId) break; // agent rows receive the complete block under their tool
+        if (this.replayedReply && ev.messageId === this.replayedReply) break;
         if (!this.live) this.live = this.push({ t: 'assistant', text: '', streaming: true, streamed: true });
+        // History is fetched after the snapshot. It can already contain chunks
+        // queued for delivery to the newly opened chat.
+        if (m.engine === 'codex' && typeof ev.seq === 'number') {
+          if (this.live.streamSeq !== undefined && ev.seq <= this.live.streamSeq) break;
+          this.live.streamSeq = ev.seq;
+        }
         this.live.text += ev.text; this.touch(this.live);
         break;
       case 'thinking-delta':
@@ -735,6 +805,7 @@ export class Store {
         } else this.push({ t: 'thinking', text: ev.text, streaming: false }, ev.parent);
         break;
       case 'assistant-text':
+        if (this.replayedReply && !ev.parent && ev.messageId === this.replayedReply) break;
         if (this.planEvent(ev, opts)) break;
         if (!ev.parent && typeof ev.model === 'string' && ev.model && ev.model !== '<synthetic>') {
           if (opts.history && this.ranModel && ev.model !== this.ranModel) {
@@ -855,6 +926,9 @@ export class Store {
       case 'tasks': this.setMeta({ tasks: Array.isArray(ev.tasks) ? ev.tasks as TaskInfo[] : [] }); break;
       case 'commands-changed': if (Array.isArray(ev.commands)) this.setMeta({ commands: ev.commands }); break;
       case 'notice': {
+        // A live turn can still replay a billing notice from an older main process.
+        if (m.engine === 'codex' && ev.code === 'api-key-billing') break;
+        if (m.engine === 'antigravity' && ev.code === 'account' && ev.text === 'This chat uses Google Cloud.') break;
         if (ev.code === 'compacted' || ev.text === 'Conversation compacted') {
           this.recordCompaction(undefined, ev.uuid ?? ev.at);
           break;

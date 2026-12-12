@@ -1,15 +1,17 @@
 // Message box with the session controls in its bottom row.
 // Enter sends, Shift+Enter newline, Esc stops, Esc Esc steers, Shift+Tab cycles permission mode, Tab accepts the suggestion,
 // "/" commands and skills, "@" files, paste or drop images and files (a PDF… shows as a card, sent as an @mention).
+import { SideQuestion, requestSideQuestion, type SideRequest } from './side-question';
 import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import { CornerDownRightIcon, ArrowUpIcon, GripVerticalIcon, PlusIcon, SquareIcon, XIcon } from 'lucide-react';
+import { CornerDownRightIcon, ArrowUpIcon, ChevronDownIcon, GripVerticalIcon, ListOrderedIcon, PencilIcon, PlusIcon, SquareIcon, XIcon } from 'lucide-react';
 import { toast } from 'sonner';
 import { Kbd } from '@/components/ui/kbd';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { api, type ImageAttachment } from '@/lib/api';
 import { runCommand } from '@/lib/commands';
+import { ENGINES } from '@/lib/engine-registry';
 import { openForkChat } from '@/lib/fork-chat';
 import { drafts, draftFiles } from '@/lib/composer-drafts';
 import { draftAttachments } from '@/lib/draft-attachments';
@@ -26,6 +28,7 @@ import { cn } from '@/lib/utils';
 import { AccountBlocker } from './account-prompt';
 import { ContextRing, Controls, MODES, setMode } from './controls';
 import { PermissionCard } from './permission-card';
+import { slideRows } from './slide-rows';
 import { Reveal } from './reveal';
 import { ImageViewer } from './message-images';
 import { AgentsDrawer } from './agents-drawer';
@@ -92,26 +95,29 @@ const editQueued = (q: QueuedMessage, store: Store) => {
   store.unqueue(q.id).then((was) => { if (was) window.dispatchEvent(new CustomEvent<QueuedMessage>('canopy:edit-queued', { detail: q })); });
 };
 
-/** `grab`: with two or more waiting, the row's arrow turns into a grip under the pointer, and dragging it puts the
+const imageCount = (q: QueuedMessage) => `${q.images.length} image${q.images.length === 1 ? '' : 's'}`;
+
+/** `grab`: with two or more waiting, the row's number turns into a grip under the pointer, and dragging it puts the
  *  messages in the order they go out. `dragging`: this is the row being moved. */
-function QueuedRow({ q, busy, grab, dragging }: { q: QueuedMessage; busy: boolean; grab?: (e: React.PointerEvent) => void; dragging?: boolean }) {
+function QueuedRow({ q, position, busy, grab, dragging }: { q: QueuedMessage; position: number; busy: boolean; grab?: (e: React.PointerEvent) => void; dragging?: boolean }) {
   const store = useStore();
-  const imgs = `${q.images.length} image${q.images.length > 1 ? 's' : ''}`;
+  const imgs = imageCount(q);
   return (
-    <div className={cn('group/q flex h-9 items-center gap-2 border-t border-hairline px-3 text-ui', dragging && 'bg-accent')}>
+    <div className="group/q flex min-h-10 items-center gap-2 rounded-lg border border-hairline bg-card px-2.5 py-1 text-ui">
       {grab ? (
         <span onPointerDown={grab} title="Drag to change the order" aria-label="Drag to change the order"
-          className="flex size-3.5 shrink-0 touch-none cursor-grab items-center justify-center text-faint hover:text-foreground active:cursor-grabbing">
-          <CornerDownRightIcon className={cn('size-3.5', dragging ? 'hidden' : 'group-hover/q:hidden')} />
-          <GripVerticalIcon className={cn('size-3.5', dragging ? 'block' : 'hidden group-hover/q:block')} />
+          className="relative grid size-5 shrink-0 touch-none cursor-grab place-items-center text-small text-faint tabular-nums hover:text-foreground active:cursor-grabbing">
+          <span className={cn('group-hover/q:invisible', dragging && 'invisible')}>{position}</span>
+          <GripVerticalIcon className={cn('absolute size-4', !dragging && 'hidden group-hover/q:block')} />
         </span>
-      ) : <CornerDownRightIcon className="size-3.5 shrink-0 text-faint" />}
+      ) : <span className="grid size-5 shrink-0 place-items-center text-faint"><CornerDownRightIcon className="size-3.5" /></span>}
       <Tooltip>
         <TooltipTrigger asChild>
           <button type="button" onClick={() => editQueued(q, store)}
-            className="flex h-7 min-w-0 flex-1 items-center rounded-md px-1.5 text-left hover:bg-accent">
-            <span className="truncate">{q.text || imgs}</span>
-            {q.images.length > 0 && q.text && <span className="ml-1.5 shrink-0 text-small text-muted-foreground">+{imgs}</span>}
+            className="group/edit flex min-w-0 flex-1 items-center gap-2 py-1.5 text-left [overflow-wrap:anywhere]">
+            <span className="line-clamp-3 min-w-0 whitespace-pre-wrap">{q.text || imgs}</span>
+            {q.images.length > 0 && q.text && <span className="shrink-0 text-small text-muted-foreground">+{imgs}</span>}
+            <PencilIcon aria-hidden className="size-3 shrink-0 text-faint opacity-0 group-hover/edit:opacity-100 group-focus-visible/edit:opacity-100" />
           </button>
         </TooltipTrigger>
         <TooltipContent>Edit in the message box</TooltipContent>
@@ -120,7 +126,7 @@ function QueuedRow({ q, busy, grab, dragging }: { q: QueuedMessage; busy: boolea
         <Tooltip>
           <TooltipTrigger asChild>
             <button type="button" onClick={() => store.steerQueued(q.id)}
-              className="chip flex h-6 shrink-0 items-center gap-1 rounded-full border px-2 text-small text-muted-foreground hover:bg-accent hover:text-foreground">
+              className="flex h-6 shrink-0 items-center gap-1 rounded-md bg-secondary px-2 text-small font-medium text-foreground hover:bg-foreground/10">
               <ArrowUpIcon className="size-3" />Steer
             </button>
           </TooltipTrigger>
@@ -128,7 +134,7 @@ function QueuedRow({ q, busy, grab, dragging }: { q: QueuedMessage; busy: boolea
         </Tooltip>
       )}
       <button type="button" aria-label="Remove from queue" onClick={() => store.unqueue(q.id)}
-        className="flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground">
+        className="-ml-1 flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground">
         <XIcon className="size-3.5" />
       </button>
     </div>
@@ -157,25 +163,13 @@ function AskTray({ pending }: { pending: PermissionItem[] }) {
   );
 }
 
-/** Animate from the rows' current screen positions, including a slide already in progress. */
-function slideQueueRows(rows: HTMLElement[], change: () => void, held?: HTMLElement) {
-  if (matchMedia('(prefers-reduced-motion: reduce)').matches) { change(); return; }
-  const moving = rows.filter((row) => row !== held);
-  const tops = moving.map((row) => row.getBoundingClientRect().top);
-  for (const row of moving) row.getAnimations().forEach((a) => a.cancel());
-  change();
-  moving.forEach((row, i) => {
-    const dy = tops[i] - row.getBoundingClientRect().top;
-    if (dy) row.animate([{ transform: `translateY(${dy}px)` }, { transform: 'none' }], { duration: 160, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' });
-  });
-}
-
 /** Messages waiting for the turn to end, docked on the composer's top edge. The tray and its rows fold in and out
  *  (Reveal animates real height), so queuing and draining never jump the transcript. */
 const QueueTray = memo(function QueueTray() {
   const store = useStore();
   const { queue, busy } = store.meta;
   const open = queue.length > 0;
+  const [collapsed, setCollapsed] = useState(false);
   // While the tray folds away it keeps the rows it held last: they ride out with it.
   const held = useRef(queue);
   if (open) held.current = queue;
@@ -207,7 +201,8 @@ const QueueTray = memo(function QueueTray() {
     const { pointerId, clientY: startY } = e;
     const startTop = row.offsetTop;
     const scroll = list.scrollTop;
-    const tops = slots.map((slot) => slot.offsetTop);
+    // Rows wrap to different heights. Moving down displaces the held row's full height.
+    const tops = slots.map((slot, i) => slot.offsetTop + (i > from ? slot.offsetHeight - row.offsetHeight : 0));
     const bounds = { min: tops[0], max: tops[tops.length - 1] };
     let to = from;
     let pointerY = startY;
@@ -230,12 +225,12 @@ const QueueTray = memo(function QueueTray() {
       const next = tops.reduce((nearest, y, i) => Math.abs(y - top) < Math.abs(tops[nearest] - top) ? i : nearest, from);
       if (next !== to) {
         to = next;
-        slideQueueRows(slots, () => flushSync(() => setDrag({ id, to })), row);
+        slideRows(slots, () => flushSync(() => setDrag({ id, to })), row);
       }
       row.style.transform = `translateY(${top - row.offsetTop}px)`;
     };
     const finish = (save: boolean) => {
-      slideQueueRows(slots, () => flushSync(() => {
+      slideRows(slots, () => flushSync(() => {
         cleanup();
         if (save && to !== from && store.meta.queue === queue) void store.moveQueued(id, to);
       }));
@@ -258,25 +253,39 @@ const QueueTray = memo(function QueueTray() {
   useEffect(() => {
     if (seen === queue) return; // just mounted: nothing has left yet
     setSeen(rows);
-    const t = setTimeout(() => { if (!queue.length) held.current = queue; setSeen(queue); }, 260);
+    const t = setTimeout(() => { if (!queue.length) { held.current = queue; setCollapsed(false); } setSeen(queue); }, 260);
     return () => clearTimeout(t);
   }, [queue]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <Reveal show={open} from="bottom" duration={200}>
-      <div inert={!open} className="mx-4 -mb-px overflow-hidden rounded-t-xl border border-b-0 bg-muted">
-        <div className="flex h-7 items-center px-3 text-small text-muted-foreground">
-          {busy ? 'Sends when Canopy finishes' : 'Sending next'}
-        </div>
-        <div ref={listRef} className={cn('relative isolate max-h-[30vh] overflow-y-auto [overflow-anchor:none]', drag && 'cursor-grabbing select-none')}>
-          {rows.map((q) => (
-            // A row that joins an open tray folds in; the rows a tray opens with arrive with the tray itself.
-            <div key={q.id} data-queued={live.includes(q) || undefined} className={cn('relative transition-none', drag?.id === q.id && 'z-10 bg-muted shadow-sm')}>
-              <Reveal show={live.includes(q)} from="bottom" duration={200} appear={seen.length > 0 && !seen.some((s) => s.id === q.id)}>
-                <QueuedRow q={q} busy={busy} grab={queue.length > 1 && live.includes(q) ? grab(q.id) : undefined} dragging={drag?.id === q.id} />
-              </Reveal>
-            </div>
-          ))}
-        </div>
+      <div inert={!open} className="mx-3 overflow-hidden rounded-t-2xl border border-b-0 border-hairline bg-muted px-2">
+        <button type="button" aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)}
+          className="flex h-8 w-full items-center gap-2 px-1.5 text-small text-muted-foreground hover:text-foreground">
+          <span className="grid size-5 shrink-0 place-items-center"><ListOrderedIcon className="size-3.5" /></span>
+          <span className="shrink-0 font-medium text-foreground">Message queue</span>
+          {live.length > 1 && <span className="-ml-0.5 text-faint tabular-nums">({live.length})</span>}
+          {collapsed && live[0]
+            ? <span className="min-w-0 flex-1 truncate pl-1 text-left">{live[0].text || imageCount(live[0])}</span>
+            : <span className="ml-auto truncate text-faint">{busy ? 'Sends when Canopy finishes' : 'Sending next'}</span>}
+          <ChevronDownIcon className={cn('size-3.5 shrink-0 transition-transform', collapsed && '-rotate-90')} />
+        </button>
+        <Reveal show={!collapsed} from="bottom" duration={180}>
+          <div ref={listRef} inert={collapsed} className={cn('relative isolate max-h-[32vh] overflow-y-auto pb-0.5 [overflow-anchor:none]', drag && 'cursor-grabbing select-none')}>
+            {rows.map((q) => {
+              const index = live.indexOf(q);
+              const dragging = drag?.id === q.id;
+              return (
+                <div key={q.id} data-queued={index >= 0 || undefined} className={cn('relative transition-none', dragging && 'z-10')}>
+                  <Reveal show={index >= 0} from="bottom" duration={200} appear={seen.length > 0 && !seen.some((s) => s.id === q.id)}>
+                    <div className="pb-1.5">
+                      <QueuedRow q={q} position={index + 1} busy={busy} grab={queue.length > 1 && index >= 0 ? grab(q.id) : undefined} dragging={dragging} />
+                    </div>
+                  </Reveal>
+                </div>
+              );
+            })}
+          </div>
+        </Reveal>
       </div>
     </Reveal>
   );
@@ -285,6 +294,7 @@ const QueueTray = memo(function QueueTray() {
 type AcItem = { label: string; desc: string; insert: string };
 // Canopy's own commands (lib/commands.ts), listed in the "/" menu beside the chat's own (Claude Code's, or the ones
 // an OpenAI chat reports: /compact, /review, /goal). Code Mode is Claude Code's, so only a Claude chat lists it.
+const BTW = { name: 'btw', description: 'Ask a side question about this chat', argumentHint: '[question]' };
 const OWN_COMMANDS = [{ name: 'codemode', description: 'Turn Code Mode on or off for new chats: many tool calls from one script', argumentHint: '[on|off]' }];
 type Ac = { items: AcItem[]; sel: number; start: number; end: number };
 const MENU_MAX = 288; // the menu's tallest, in px (was max-h-72)
@@ -487,7 +497,14 @@ export function Composer({ files, hero = false, placeholder, cwd }: { files: str
   focusedRef.current = pane.focused;
   // Each chat keeps its own draft (and it survives restarts): switching chats swaps what's in the box.
   const draftId = meta.fork?.draftId ?? meta.sessionId;
-  const draftKey = draftId ? `s:${draftId}` : `new:${cwd ?? ''}`;
+  const draftKey = draftId ? `s:${draftId}` : `new:${pane.draftCwd ?? cwd ?? ''}`;
+  const sideKey = JSON.stringify([meta.engine, store.sid, meta.sessionId, draftKey]);
+  // The side question panel (/btw): `n` opens it afresh, `poke` counts each /btw sent to it while open, and `shown`
+  // is the last opening that has already folded out (it comes back with its chat without folding out again).
+  const [side, setSide] = useState<{ key: string; n: number; open: boolean; poke: number; ask?: SideRequest } | null>(null);
+  const sideShown = useRef(0);
+  const sideSeq = useRef(0);
+  useEffect(() => { if (side?.open && side.key === sideKey) sideShown.current = side.n; });
   const [text, setText] = useState(() => drafts.get(draftKey));
   const [pastes, setPastes] = useState<Paste[]>(() => draftPastes.get(draftKey));
   const [reading, setReading] = useState<Paste | null>(null);
@@ -497,6 +514,7 @@ export function Composer({ files, hero = false, placeholder, cwd }: { files: str
   useEffect(() => { draftFiles.set(keyRef.current, fileCards); }, [fileCards]); // eslint-disable-line react-hooks/exhaustive-deps
   const attachFiles = (paths: string[]) => { if (paths.length) setFileCards((cur) => [...cur, ...paths.filter((p) => !cur.includes(p))]); };
   const keyRef = useRef(draftKey);
+  const prevShown = useRef(store.shown);
   // Attached images are part of the draft too, kept in IndexedDB (they can be megabytes). They load async, so a
   // key's images are only saved once its load has landed (loadedKey): saving the empty box first would wipe them.
   // Each load gets a number; a newer load, a chat switch or a send makes a late one stale, so it never lands on top
@@ -516,13 +534,19 @@ export function Composer({ files, hero = false, placeholder, cwd }: { files: str
   }, []);
   useEffect(() => { loadImages(keyRef.current, keyRef.current); }, [loadImages]);
   useEffect(() => {
-    if (keyRef.current === draftKey) return;
-    // A new chat that just got its id keeps what's typed and attached (it's the same chat); anything else loads its own draft.
     const prev = keyRef.current;
-    const sameChat = prev.startsWith('new:') && draftKey.startsWith('s:');
+    const wasShown = prevShown.current;
+    prevShown.current = store.shown;
+    if (prev === draftKey) {
+      if (wasShown !== store.shown) { setAc(null); hist.current = null; }
+      return;
+    }
+    // A new chat that just got its id keeps what's typed and attached (same store.shown); switching chats loads that chat's own draft.
+    const sameChat = prev.startsWith('new:') && draftKey.startsWith('s:') && wasShown === store.shown;
     keyRef.current = draftKey;
     if (sameChat) {
       drafts.set(draftKey, text);
+      drafts.set(prev, '');
       draftPastes.set(draftKey, pastes);
       draftPastes.set(prev, []);
       draftFiles.set(draftKey, fileCards);
@@ -534,6 +558,8 @@ export function Composer({ files, hero = false, placeholder, cwd }: { files: str
         void draftAttachments.delete(prev);
       } else loadImages(prev, draftKey);
     } else {
+      setAc(null);
+      hist.current = null;
       setText(drafts.get(draftKey));
       setPastes(draftPastes.get(draftKey));
       setFileCards(draftFiles.get(draftKey));
@@ -542,7 +568,7 @@ export function Composer({ files, hero = false, placeholder, cwd }: { files: str
       loadedKey.current = null;
       loadImages(draftKey, draftKey);
     }
-  }, [draftKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [draftKey, store.shown]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { drafts.set(keyRef.current, text); }, [text]);
   useEffect(() => {
     if (loadedKey.current === keyRef.current) void draftAttachments.set(keyRef.current, images);
@@ -575,7 +601,7 @@ export function Composer({ files, hero = false, placeholder, cwd }: { files: str
   const under = useRef<HTMLDivElement>(null); // draws the text when a command at the start is shown in bold
   // The command the message starts with, if it is one Canopy or Claude Code knows (shown in bold).
   const cmdMatch = /^\/([\w:-]+)/.exec(text);
-  const cmd = cmdMatch && [...meta.commands, ...OWN_COMMANDS].some((c) => c.name.toLowerCase() === cmdMatch[1].toLowerCase()) ? cmdMatch[0] : null;
+  const cmd = cmdMatch && [BTW, ...meta.commands, ...OWN_COMMANDS].some((c) => c.name.toLowerCase() === cmdMatch[1].toLowerCase()) ? cmdMatch[0] : null;
   const hist = useRef<{ list: string[]; at: number; draft: string } | null>(null);
   const box = useRef<HTMLDivElement>(null);
   const depth = useRef(0); // dragenter/dragleave fire for every child; count them so the outline doesn't flicker
@@ -662,6 +688,16 @@ export function Composer({ files, hero = false, placeholder, cwd }: { files: str
   function send(steer = false) {
     if (!hasContent) return;
     if (held) return; // what you typed stays, and goes once the account works again
+    const btw = /^\/btw(?:\s+([\s\S]*))?$/i.exec(text.trim());
+    if (btw) {
+      const question = btw[1]?.trim();
+      const ask = question ? requestSideQuestion({ sid: store.sid, sessionId: meta.sessionId, engine: meta.engine }, 'ask', question) : undefined;
+      // Already open here: the question goes into that panel. Otherwise it opens.
+      setSide(prev => prev?.open && prev.key === sideKey ? { ...prev, poke: prev.poke + 1, ask }
+        : { key: sideKey, n: ++sideSeq.current, open: true, poke: 0, ask });
+      setText(''); setAc(null); hist.current = null;
+      return;
+    }
     rememberPrompt(text);
     hist.current = null;
     // Interactive Claude Code commands (/model, /config…) are handled natively instead of being sent.
@@ -700,8 +736,8 @@ export function Composer({ files, hero = false, placeholder, cwd }: { files: str
     let start = 0;
     if (slash) {
       const q = slash[1].toLowerCase();
-      // The chat's own commands, whichever maker runs it. Canopy's own are Claude Code features so far: an OpenAI chat lists none of them.
-      list = [...meta.commands, ...(meta.engine === 'codex' ? [] : OWN_COMMANDS.filter((c) => !meta.commands.some((m) => m.name === c.name)))]
+      // The chat's own commands, whichever maker runs it. Canopy's own are Code Mode's so far: a chat on an engine without it lists none of them.
+      list = [...(meta.sessionId ? [BTW] : []), ...meta.commands.filter(c => c.name.toLowerCase() !== 'btw'), ...(ENGINES[meta.engine].codeMode ? OWN_COMMANDS.filter((c) => !meta.commands.some((m) => m.name === c.name)) : [])]
         .filter((c) => c.name.toLowerCase().includes(q))
         .sort((a, b) => a.name.toLowerCase().indexOf(q) - b.name.toLowerCase().indexOf(q) || a.name.length - b.name.length)
         .slice(0, 60)
@@ -941,7 +977,7 @@ export function Composer({ files, hero = false, placeholder, cwd }: { files: str
                 : hasContent && !held ? 'bg-primary text-primary-foreground hover:bg-primary/90' : 'bg-foreground/[0.06] text-faint')}
             disabled={stopMode ? false : !hasContent || held}
             onClick={() => (stopMode ? store.interrupt() : send())}
-            aria-label={stopMode ? 'Stop' : meta.busy ? 'Send after this turn' : 'Send'}>
+            aria-label={stopMode ? 'Stop' : /^\/btw(?:\s|$)/i.test(text.trim()) ? 'Ask side question' : meta.busy ? 'Send after this turn' : 'Send'}>
             <span key={stopMode ? 's' : 'a'} className="swap-in">
               {stopMode ? <SquareIcon className="size-3 fill-current" /> : <ArrowUpIcon className="size-4" />}
             </span>
@@ -959,6 +995,10 @@ export function Composer({ files, hero = false, placeholder, cwd }: { files: str
       {/* Approvals first, so the queue always sits directly on the composer it is docked to. */}
       <AskTray pending={pending.filter((p) => !isPlan(p))} />
       <QueueTray />
+      {side?.key === sideKey && <SideQuestion key={side.n} sid={store.sid} sessionId={meta.sessionId} engine={meta.engine}
+        open={side.open} appear={sideShown.current !== side.n} poke={side.poke} ask={side.ask} focused={pane.focused}
+        onClose={() => { setSide(s => s && { ...s, open: false }); ta.current?.focus({ preventScroll: true }); }}
+        onClosed={() => setSide(s => (s && !s.open ? null : s))} />}
       <AccountBlocker />
       <ModeNotice mode={meta.mode} />
       <div
@@ -1001,7 +1041,8 @@ export function Composer({ files, hero = false, placeholder, cwd }: { files: str
               {addButton}
               <Controls part="mode" />
               <div className="flex-1" />
-              <ContextRing pct={meta.ctx} used={meta.ctxTokens} max={meta.ctxMax} />
+              {/* A chat that has not started has no context worth reading yet. */}
+              {!hero && <ContextRing pct={meta.ctx} used={meta.ctxTokens} max={meta.ctxMax} />}
               <Controls part="model" />
               {sendButton}
             </div>

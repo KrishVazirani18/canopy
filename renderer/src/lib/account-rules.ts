@@ -34,14 +34,16 @@
 //   showsSignIn(...)       whether that button still belongs on a notice
 //   authFrom(...)          Claude Code's sign-in as the accounts list has it now, for what only knows the launch's answer
 //
-// Nothing here reads the window or throws, and the only import is a type: a plain node test runs this file as it
-// is (src/core/test/unit/account-rules.test.mjs, account-folders-rules.test.mjs and account-trouble.test.mjs).
+// Nothing here reads the window or throws, and the one run-time import (the engine registry) is written with its
+// `.ts` ending: a plain node test runs this file as it is (src/core/test/unit/account-rules.test.mjs,
+// account-folders-rules.test.mjs and account-trouble.test.mjs).
 import type { Account, AccountsState, Engine } from './api';
+import { ENGINES, ENGINE_IDS, toolName } from './engine-registry.ts';
 
 // ---------- an account's row in Settings ----------
 
 /** The part of an account these rules look at (see `Account` in api.ts). */
-export type RowAccount = { engine: 'claude' | 'codex'; kind: string; state: string; found: boolean; via?: string | null };
+export type RowAccount = { engine: Engine; kind: string; state: string; found: boolean; via?: string | null };
 export type RowMenuItem = 'rename' | 'replace-key' | 'remove';
 export type RowOffer = {
   /** "Use": make this the account new chats start on. */
@@ -163,20 +165,26 @@ export const ADDED_NOTE = 'Connectors you signed in to need signing in once more
 
 // ---------- the paste sheet ----------
 
+// Each maker's keys: the sentence under the sheet's title, the field's hint, and where a key is deleted for good.
+// An OpenAI key says what it leaves alone: pasting one into Codex itself would replace Codex's login, and here it
+// does not. Google's are for when Antigravity takes keys: nothing shows them yet.
+const KEYS: Record<Engine, { line: string; placeholder: string; home: string }> = {
+  claude: { line: 'An Anthropic API key from the Claude Console. Chats on it are billed per use.', placeholder: 'sk-ant-api…', home: 'in the Claude Console' },
+  codex: { line: 'An OpenAI API key from the OpenAI Platform. Chats on it are billed per use, and Codex’s own login stays as it is.', placeholder: 'sk-…', home: 'on the OpenAI Platform' },
+  antigravity: { line: 'A Gemini API key from Google AI Studio. Chats on it are billed per use, and Antigravity’s own login stays as it is.', placeholder: 'AIza…', home: 'in Google AI Studio' },
+};
+
 /**
  * What the sheet says for a maker's key: its title, the one sentence under it, the field's hint and the quiet line
- * below. `replace`: the sheet gives an account another key. An OpenAI key says what it leaves alone: pasting one
- * into Codex itself would replace Codex's login, and here it does not.
+ * below. `replace`: the sheet gives an account another key.
  */
 export function keySheetWords(engine: Engine, replace?: { label: string } | null): { title: string; line: string; placeholder: string; note: string } {
-  const codex = engine === 'codex';
-  const maker = codex ? 'OpenAI' : 'Anthropic';
+  const maker = (ENGINES[engine] ?? ENGINES.claude).company;
+  const words = KEYS[engine] ?? KEYS.claude;
   return {
     title: replace ? 'Replace key' : 'Paste an API key',
-    line: replace ? `Paste another ${maker} API key for ${replace.label}. The one it has now stays until the new one checks out.`
-      : codex ? 'An OpenAI API key from the OpenAI Platform. Chats on it are billed per use, and Codex’s own login stays as it is.'
-      : 'An Anthropic API key from the Claude Console. Chats on it are billed per use.',
-    placeholder: codex ? 'sk-…' : 'sk-ant-api…',
+    line: replace ? `Paste another ${maker} API key for ${replace.label}. The one it has now stays until the new one checks out.` : words.line,
+    placeholder: words.placeholder,
     note: `Canopy checks it with ${maker}, then keeps it in your Keychain. Only its last four characters are shown.`,
   };
 }
@@ -191,9 +199,9 @@ export function removeKeyQuestion(a: Pick<Account, 'engine' | 'label'>, inUse: b
     title: `Remove “${a.label}”?`,
     body: [
       'Canopy forgets this key.',
-      inUse ? `New chats go back to the login ${codex ? 'Codex' : 'Claude Code'} has.` : '',
+      inUse ? `New chats go back to the login ${toolName(a.engine)} has.` : '',
       codex ? 'Chats that began on it stop when they next restart, and carry on only with another key in use.' : 'Chats that are open on it stop when they next restart.',
-      `The key itself keeps working elsewhere until you delete it ${codex ? 'on the OpenAI Platform' : 'in the Claude Console'}.`,
+      `The key itself keeps working elsewhere until you delete it ${(KEYS[a.engine] ?? KEYS.claude).home}.`,
     ].filter(Boolean).join(' '),
   };
 }
@@ -224,7 +232,6 @@ export function refusal(r: { ok?: boolean; message?: string; error?: string } | 
  * (codex-login-rules.ts). A Codex chat on a key pasted into Canopy does wait for that key (`holds`).
  */
 export const HOLDS_CHATS: readonly Engine[] = ['claude'];
-const ENGINES: readonly Engine[] = ['claude', 'codex'];
 /**
  * Does a chat on this account wait while the account needs you? Every Claude chat, and a Codex chat on a pasted
  * key: what is said about such a key is its maker's own word on it (or the Keychain's), main will not start a chat
@@ -232,7 +239,7 @@ const ENGINES: readonly Engine[] = ['claude', 'codex'];
  */
 const holds = (a: Pick<Account, 'engine' | 'kind' | 'found'>) => HOLDS_CHATS.includes(a.engine) || isPastedKey(a);
 /** What a maker's accounts are called on screen: in the Usage tab (usage-rules.ts), the prompts and a chat's notices. */
-export const MAKER: Record<Engine, string> = { claude: 'Claude', codex: 'Codex' };
+export const MAKER = Object.fromEntries(ENGINE_IDS.map((e) => [e, ENGINES[e].short])) as Record<Engine, string>;
 
 // The states signing in again fixes.
 const SIGN_IN_FIXES = new Set<Account['state']>(['signed-out', 'expired', 'mismatch']);
@@ -297,7 +304,7 @@ export function troubleFor(state: AccountsState | null | undefined, engine: Engi
 
 /** Every maker whose new chats are held up, Claude first. */
 export function troubles(state: AccountsState | null | undefined): Trouble[] {
-  return ENGINES.map((engine) => troubleFor(state, engine)).filter((t): t is Trouble => t !== null);
+  return ENGINE_IDS.map((engine) => troubleFor(state, engine)).filter((t): t is Trouble => t !== null);
 }
 
 /** The prompt at launch: a title, one sentence, and its buttons (`use` only when another account works). */

@@ -59,6 +59,44 @@ function running() {
   return s;
 }
 
+test('reopening during a table restores the unsaved prefix and continues the same row', () => {
+  const prefix = { kind: 'text-delta', messageId: 'a', text: '# Plan\n\n| Cur', seq: 8 };
+  const tail = { ...prefix, text: 'ated | Detailed |', seq: 9 };
+  for (const history of [[], [prefix], [{ ...prefix, text: prefix.text + tail.text, seq: 9 }]]) {
+    const s = running();
+    s.loadHistory(history, [prefix]);
+    assert.equal(s.items.at(-1).streaming, true);
+    s.handle(tail);
+    assert.equal(s.items.at(-1).text, prefix.text + tail.text);
+    s.handle({ kind: 'assistant-text', messageId: 'a', text: prefix.text + tail.text });
+    assert.equal(s.items.filter(i => i.t === 'assistant').length, 1);
+    assert.equal(s.items.at(-1).streaming, false);
+  }
+});
+
+test('a retry clears only the unfinished draft, including on reattach', () => {
+  const done = { kind: 'assistant-text', messageId: 'comment', text: 'Checking' };
+  const draft = { kind: 'text-delta', messageId: 'a', text: 'Old' };
+  const retry = { kind: 'status', status: 'retrying' };
+  const next = { kind: 'text-delta', messageId: 'b', text: 'New' };
+  for (const reopen of [true, false]) {
+    const s = running();
+    if (reopen) s.loadHistory([done], [done, draft, retry, next]);
+    else for (const ev of [done, draft, retry, next]) s.handle(ev);
+    assert.deepEqual(s.items.filter(i => i.t === 'assistant').map(i => i.text), ['Checking', 'New']);
+  }
+});
+
+test('a completed message in history supersedes its partial snapshot', () => {
+  const s = running();
+  s.loadHistory([{ kind: 'assistant-text', messageId: 'a', text: 'Finished' }], [{ kind: 'text-delta', messageId: 'a', text: 'Fin' }]);
+  s.handle({ kind: 'text-delta', messageId: 'a', text: 'ished' });
+  s.handle({ kind: 'assistant-text', messageId: 'a', text: 'Finished' });
+  assert.equal(s.items.filter(i => i.t === 'assistant').length, 1);
+  assert.equal(s.items.at(-1).text, 'Finished');
+  assert.equal(s.items.at(-1).streaming, false);
+});
+
 // ---------- live output ----------
 
 test('tool-output grows the running step\'s output, in order, and the step is redrawn each time', () => {

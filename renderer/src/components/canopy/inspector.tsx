@@ -1,22 +1,18 @@
-// Right panel: Stats (the basics), Changes (what this chat edited, with the branch it's on), Usage (the account in
-// use: its plan's limits, or what it has spent; usage-panel.tsx) and Terminal. Everything else lives where you already look: model, effort and mode on the composer chips; context,
-// cost and the chat ID in the chat menu (click the title); connectors in Settings.
+// Right panel: chat Stats, Changes and Terminal. Account usage opens from the toolbar.
 import { memo, useEffect, useMemo, useState } from 'react';
-import { BarChart3Icon, ChevronRightIcon, FileDiffIcon, GaugeIcon, GitBranchIcon, SquareTerminalIcon, XIcon } from 'lucide-react';
+import { ChevronRightIcon, GitBranchIcon, SquareTerminalIcon, XIcon } from 'lucide-react';
 import { Reveal } from './reveal';
 import { Kbd } from '@/components/ui/kbd';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { api, type EnvInfo } from '@/lib/api';
-import { useAccounts } from '@/lib/accounts';
-import { planLimitLines } from '@/lib/limits';
 import { useEngine, useStore, type Item, type ToolItem } from '@/lib/store';
 import { ui, useUi, type InspectorTab } from '@/lib/ui';
 import { cn } from '@/lib/utils';
 import { TerminalPane } from './terminal-view';
-import { UsagePanel } from './usage-panel';
 import { ContextMeter, chatFacts, useChatTotals } from './chat-vitals';
 import { structuredPatch } from 'diff';
 import { EDIT_TOOLS, editStats } from './tool-details';
+import { ENGINES } from '@/lib/engine-registry';
 import { diffRows } from '@/lib/engine-rules';
 
 /** Edits that landed, at any depth (subagents included). Running, waiting-for-approval and failed
@@ -66,7 +62,6 @@ function Stats() {
   const totals = useChatTotals();
   const facts = chatFacts(totals, items.filter((i) => i.t === 'user').length, { n: files.length, add, del });
   const hasCtx = meta.ctxTokens != null && !!meta.ctxMax;
-  const limits = planLimitLines(meta, useAccounts());
   return (
     <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
       <ContextMeter />
@@ -75,14 +70,7 @@ function Stats() {
           {facts.map((f) => <li key={f.key}>{f.text}</li>)}
         </ul>
       )}
-      {limits.length > 0 && (
-        <section aria-label="Plan usage" className={cn((hasCtx || facts.length > 0) && 'mt-6')}>
-          <h3 className="text-ui font-medium text-foreground">Plan usage</h3>
-          <p className="mt-1 text-small text-muted-foreground">Only account-wide totals are available.</p>
-          {limits.map((l) => <p key={l.id} className="mt-1 text-small text-muted-foreground tabular-nums">{l.text}</p>)}
-        </section>
-      )}
-      {!hasCtx && !facts.length && !limits.length && <p className="text-ui text-faint">Nothing yet. This fills in as Canopy works.</p>}
+      {!hasCtx && !facts.length && <p className="text-ui text-faint">Nothing yet. This fills in as Canopy works.</p>}
     </div>
   );
 }
@@ -190,17 +178,15 @@ const CompactDiff = memo(function CompactDiff({ name, input }: { name: string; i
   );
 });
 
-// Three tabs, words only. The terminal isn't a tab: the button next to the chat title (⌘J) opens it here on its own.
-const TABS: { id: InspectorTab; label: string; icon: typeof XIcon }[] = [
-  { id: 'stats', label: 'Stats', icon: BarChart3Icon }, { id: 'changes', label: 'Changes', icon: FileDiffIcon }, { id: 'usage', label: 'Usage', icon: GaugeIcon },
-];
+// The terminal opens in place of the tab strip.
+const TABS = [{ id: 'stats', label: 'Stats' }, { id: 'changes', label: 'Changes' }] as const;
 const tabId = (id: InspectorTab) => `inspector-tab-${id}`;
 const PANEL_ID = 'inspector-panel';
 
 export function Inspector({ cwd, onTerminalDone }: { cwd: string; env?: EnvInfo | null; onTerminalDone: (sessionId: string | null) => void }) {
   const { tab: saved } = useUi();
-  // The terminal belongs to Claude Code. Switching to a Codex chat from it opens Stats.
-  const noTerminal = useEngine() === 'codex';
+  // The terminal belongs to Claude Code. Switching to a chat on an engine without one (Codex's) from it opens Stats.
+  const noTerminal = !ENGINES[useEngine()].terminal;
   const tab = saved === 'terminal' && noTerminal ? 'stats' : saved;
   // One tab stop for the strip: the arrow keys (and Home / End) move between tabs and select as they go.
   const onTabKey = (e: React.KeyboardEvent<HTMLDivElement>) => {
@@ -242,7 +228,6 @@ export function Inspector({ cwd, onTerminalDone }: { cwd: string; env?: EnvInfo 
       <div role="tabpanel" id={PANEL_ID} aria-labelledby={tabId(tab)} className="flex min-h-0 flex-1 flex-col">
         {tab === 'stats' && <Stats />}
         {tab === 'changes' && <Changes cwd={cwd} />}
-        {tab === 'usage' && <UsagePanel />}
         {tab === 'terminal' && <TerminalPane onDone={onTerminalDone} />}
       </div>
     </aside>

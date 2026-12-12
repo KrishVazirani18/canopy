@@ -6,7 +6,8 @@ import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { CheckIcon, ChevronDownIcon, ChevronRightIcon, ClockIcon, SquareIcon, XIcon } from 'lucide-react';
 import { MessageResponse } from '@/components/ai-elements/message';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
-import { api } from '@/lib/api';
+import { api, type AgentActivity } from '@/lib/api';
+import { AgentActivityCard } from './agent-activity-card';
 import { reportStop } from '@/lib/stop-feedback';
 import { UPDATE_PROMPT } from '@/lib/request-updates';
 import { StoreContext, useStore, type Item, type TaskInfo } from '@/lib/store';
@@ -129,7 +130,7 @@ export function AgentsDrawer() {
   const seen = useRef(new Map<string, number>());
   const last = useRef(now);
   const away = !document.hasFocus() || document.hidden;
-  const holding = open || hover || away;
+  const holding = open || agentOpen !== null || hover || away;
   const dt = now - last.current; last.current = now;
   for (const t of meta.tasks) {
     if (RUNNING.has(t.status)) { seen.current.delete(t.taskId); continue; }
@@ -153,6 +154,12 @@ export function AgentsDrawer() {
 
   const agents = shown.filter((t) => !isCommand(t));
   const commands = shown.filter(isCommand);
+  const singleAgent = !open && shown.length === 1 && kindOf(shown[0]) === 'agent' ? shown[0] : null;
+  const opener = useRef<HTMLElement | null>(null);
+  const inspect = (id: string, trigger: HTMLElement) => {
+    opener.current = trigger;
+    setAgentOpen(id);
+  };
   const focus = runningList.length === 1 ? runningList[0] : undefined;
   const focusNote = useSteady(focus && !isCommand(focus) ? noteOf(focus) : '', 5000);
   const names = runningList.length > 1 ? runningList.map(nameOf).join(', ') : '';
@@ -166,7 +173,8 @@ export function AgentsDrawer() {
       <div onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)} className="mx-4 -mt-3 overflow-hidden rounded-b-[14px] border border-t-0 border-black/[0.06] bg-card/70 pt-3 text-small in-data-pane:mx-0 dark:border-white/[0.07] dark:bg-[oklch(0.235_0_0)]">
         {/* the edge: one line, always */}
         <div className="relative flex min-w-0 items-center gap-0.5 pr-1.5">
-        <button type="button" onClick={() => setOpen(!open)} aria-expanded={open}
+        <button type="button" onClick={e => singleAgent ? inspect(singleAgent.taskId, e.currentTarget) : setOpen(!open)}
+          aria-haspopup={singleAgent ? 'dialog' : undefined} aria-expanded={singleAgent ? agentOpen === singleAgent.taskId : open}
           className={cn('flex h-8 min-w-0 flex-1 items-center gap-2 pl-3.5 text-left text-muted-foreground hover:text-foreground', asking ? 'pr-3' : 'pr-2')}>
           {live ? <Spin /> : <span className="shrink-0 text-good">✓</span>}
           {(() => {
@@ -198,7 +206,7 @@ export function AgentsDrawer() {
           {commands.length > 0 && !(focusTimer && !open) && (
             <span className="flex shrink-0 items-center gap-1.5 text-faint">
               {agents.length > 0 && <span>·</span>}
-              {agents.length > 0 && <span className={cn('size-1.5 rounded-full', commands.some((c) => RUNNING.has(c.status)) ? 'bg-good' : 'bg-muted-foreground/40')} />}
+              {agents.length > 0 && <span className={cn('size-1.5 rounded-full', commands.some((c) => RUNNING.has(c.status)) ? 'bg-(--work-accent)' : 'bg-muted-foreground/40')} />}
               <span className={cn(!agents.length && 'text-foreground/85')}>{commands.length === 1 ? (agents.length ? 'a command' : '1 command') : `${commands.length} commands`}</span>
             </span>
           )}
@@ -207,7 +215,7 @@ export function AgentsDrawer() {
         </button>
         {asking && <RequestUpdate onAsk={requestUpdate} />}
         {asking && (
-          <button type="button" onClick={() => setOpen(!open)} aria-label={open ? 'Hide agents' : 'Show agents'}
+          <button type="button" onClick={e => singleAgent ? inspect(singleAgent.taskId, e.currentTarget) : setOpen(!open)} aria-haspopup={singleAgent ? 'dialog' : undefined} aria-label={singleAgent ? 'Open agent activity' : open ? 'Hide agents' : 'Show agents'}
             className="flex size-6 shrink-0 items-center justify-center rounded-md text-faint hover:text-foreground">
             <ChevronDownIcon className={cn('size-3.5 transition-transform duration-200', open && 'rotate-180')} />
           </button>
@@ -228,14 +236,14 @@ export function AgentsDrawer() {
                 // An agent opens its card (like a workflow): click anywhere on the row but its buttons.
                 <div key={t.taskId} className={cn('relative border-b border-hairline px-3.5 py-2 last:border-b-0', !isCommand(t) && 'cursor-pointer hover:bg-accent/30')}
                   role={!isCommand(t) ? 'button' : undefined} tabIndex={!isCommand(t) ? 0 : undefined} title={!isCommand(t) ? 'Open agent' : undefined}
-                  onClick={!isCommand(t) ? (e) => { if (!(e.target as HTMLElement).closest('button')) setAgentOpen(t.taskId); } : undefined}
+                  onClick={!isCommand(t) ? (e) => { if (!(e.target as HTMLElement).closest('button')) inspect(t.taskId, e.currentTarget); } : undefined}
                   onKeyDown={!isCommand(t) ? (e) => {
-                    if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); setAgentOpen(t.taskId); }
+                    if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); inspect(t.taskId, e.currentTarget); }
                   } : undefined}>
                   {!running && live && <Drain left={left(t)} />}
                   <div className="flex min-w-0 items-center gap-2">
                     <span className="flex w-3 shrink-0 justify-center">
-                      {running ? (isCommand(t) ? <span className="size-1.5 rounded-full bg-good" /> : <Spin />) : failed ? <span className="text-destructive">✕</span> : t.status === 'stopped' ? <span className="text-faint">■</span> : <span className="text-good">✓</span>}
+                      {running ? (isCommand(t) ? <span className="size-1.5 rounded-full bg-(--work-accent)" /> : <Spin />) : failed ? <span className="text-destructive">✕</span> : t.status === 'stopped' ? <span className="text-faint">■</span> : <span className="text-good">✓</span>}
                     </span>
                     {kindOf(t) !== 'agent' && kindOf(t) !== 'command' && (
                       <span className="shrink-0 rounded border border-hairline px-1 text-micro text-muted-foreground">{kindOf(t)}{t.workflow ? ` · ${t.workflow}` : ''}</span>
@@ -268,7 +276,7 @@ export function AgentsDrawer() {
         </Reveal>
       </div>
       <AgentReport task={reading} onClose={() => setReading(null)} />
-      {(() => { const a = meta.tasks.find((x) => x.taskId === agentOpen); return a ? <AgentDetail key={`${meta.sessionId}/${a.taskId}`} t={a} now={now} onClose={() => setAgentOpen(null)} /> : null; })()}
+      {(() => { const a = meta.tasks.find((x) => x.taskId === agentOpen); return a ? <AgentDetail key={`${meta.sessionId}/${a.taskId}`} t={a} now={now} onClose={() => { setAgentOpen(null); opener.current?.focus({ preventScroll: true }); }} /> : null; })()}
     </Reveal>
   );
 }
@@ -569,102 +577,48 @@ function WorkflowDetail({ t, team, now, open, onClose }: { t: TaskInfo; team: Re
   );
 }
 
-/** An agent's full report, in a proper reading view over the chat. */
-/** A background agent's steps in words, refreshed every 2s while it runs (the agent's id is its task's id). */
-function useAgentSteps(agentId: string, running: boolean) {
-  const store = useContext(StoreContext);
-  const { cwd, meta: { sessionId } } = store;
-  const [data, setData] = useState<Awaited<ReturnType<NonNullable<typeof api.agentSteps>>>>(null);
-  useEffect(() => {
-    let alive = true;
-    if (!sessionId) return;
-    const load = () => api.agentSteps?.(cwd, sessionId, agentId).then((r) => { if (alive) setData(r ?? null); }).catch(() => {});
-    load();
-    if (!running) return () => { alive = false; };
-    const id = setInterval(load, 2000);
-    return () => { alive = false; clearInterval(id); };
-  }, [cwd, sessionId, agentId, running]);
-  return data;
-}
-const ago = (at: number | null, now: number) => { if (!at) return ''; const s = Math.max(0, Math.round((now - at) / 1000)); return s < 60 ? `${s}s ago` : s < 3600 ? `${Math.floor(s / 60)}m ago` : `${Math.floor(s / 3600)}h ago`; };
-
-/** An agent, simple first: what it's doing now and its last few steps in words; "Show all steps" widens it to every
- *  step and its report. Stop while it runs; Read the report once it's done. */
+/** Read only while the card is open. Changing the selection requests just that call's input and output. */
 function AgentDetail({ t, now, onClose }: { t: TaskInfo; now: number; onClose: () => void }) {
   const store = useStore();
+  const { cwd, meta: { sessionId, engine } } = store;
+  const [open, setOpen] = useState(true);
+  const [selected, select] = useState<string | null>(null);
+  const [data, setData] = useState<AgentActivity | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [unavailable, setUnavailable] = useState(false);
   const running = RUNNING.has(t.status);
-  const data = useAgentSteps(t.taskId, running);
-  const [full, setFull] = useState(false);
-  const steps = data?.total ?? t.usage?.tool_uses ?? 0;
-  const took = elapsed(t, now);
-  const report = !running ? (t.summary && t.summary.trim() !== nameOf(t) ? t.summary : data?.result ?? null) : null;
-  const recent = [...(data?.steps ?? [])].reverse();
-  const iconBtn = 'flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground';
-  const head = running ? null : t.status === 'failed' ? (t.error || 'It hit a problem and stopped.') : t.status === 'stopped' ? 'Stopped' : `Done · ${steps} step${steps === 1 ? '' : 's'} in ${fmt(took)}`;
-  return (
-    <Dialog open onOpenChange={(o) => { if (!o) onClose(); }}>
-      <DialogContent showCloseButton={false} style={OVER_CHAT}
-        className={cn('flex max-h-[82vh] max-w-none flex-col gap-0 overflow-hidden p-0 transition-[width] duration-300 sm:max-w-none',
-          full ? 'w-[min(760px,calc(100vw-var(--canopy-sidebar,0px)-48px))]' : 'w-[min(540px,calc(100vw-var(--canopy-sidebar,0px)-48px))]')}>
-        <div className="flex items-start gap-3 px-6 pt-5">
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-1.5 text-small text-muted-foreground">
-              <span>Agent</span><span className="text-faint">·</span>
-              <span className="flex items-center gap-1 tabular-nums"><ClockIcon className="size-3" />{fmt(took)}</span>
-            </div>
-            <DialogTitle className="mt-1 truncate text-body font-medium leading-snug">{nameOf(t)}</DialogTitle>
-            <DialogDescription className="sr-only">{running ? noteOf(t) : head}</DialogDescription>
-          </div>
-          <button type="button" onClick={onClose} aria-label="Close" className={iconBtn}><XIcon className="size-4" /></button>
-        </div>
-
-        <div className="px-6 pt-4 pb-1">
-          {running ? (
-            <p className="text-ui"><span className="working-line font-medium">Now: {noteOf(t)}</span><span className="ml-2 text-small text-faint tabular-nums">{steps ? `${steps} step${steps === 1 ? '' : 's'} · ` : ''}{fmt(took)}</span></p>
-          ) : <p className={cn('text-ui', t.status === 'failed' ? 'text-destructive/90' : 'text-foreground')}>{head}</p>}
-
-          {!full && recent.length > 0 && (
-            <ol className="mt-3 flex flex-col">
-              {recent.slice(0, 5).map((x, i) => (
-                <li key={i} className="flex min-w-0 items-baseline gap-3 border-b border-hairline py-1.5 text-small last:border-b-0">
-                  <span className="min-w-0 flex-1 truncate text-muted-foreground" title={x.text}>{x.text}</span>
-                  <span className="shrink-0 tabular-nums text-faint">{ago(x.at, now)}</span>
-                </li>
-              ))}
-            </ol>
-          )}
-          {!full && !data && <p className="mt-3 text-small text-faint">Reading its steps…</p>}
-
-          <div className="mt-4 mb-4 flex items-center gap-2">
-            {(recent.length > 5 || report) && (
-              <button type="button" onClick={() => setFull(!full)} aria-expanded={full}
-                className="flex h-8 items-center gap-1 rounded-lg px-2.5 text-ui text-muted-foreground hover:bg-accent hover:text-foreground">
-                {full ? 'Show less' : 'Show all steps'}<ChevronDownIcon className={cn('size-3.5 transition-transform', full && 'rotate-180')} />
-              </button>
-            )}
-            {running && <button type="button" onClick={() => reportStop(store.stopTask(t.taskId), 'Couldn’t stop the task')} className="ml-auto flex h-8 items-center rounded-lg border border-hairline px-3 text-ui hover:bg-accent">Stop</button>}
-            {report && !full && <button type="button" onClick={() => setFull(true)} className="ml-auto flex h-8 items-center rounded-lg bg-foreground px-3 text-ui font-medium text-background hover:opacity-90">Read the report</button>}
-          </div>
-        </div>
-
-        {full && (
-          <div className="min-h-0 flex-1 overflow-y-auto border-t border-hairline px-6 py-5">
-            {report && <div className="prose-reply prose-compact mb-6 text-muted-foreground"><MessageResponse>{report}</MessageResponse></div>}
-            <div className="mb-2 text-label text-muted-foreground">{recent.length < steps ? `Latest ${recent.length} of ${steps} steps` : `All steps · ${steps}`}</div>
-            <ol className="flex flex-col">
-              {recent.map((x, i) => (
-                <li key={i} className="flex min-w-0 items-baseline gap-3 py-1 text-small">
-                  <span className="w-8 shrink-0 text-right tabular-nums text-faint">{recent.length - i}.</span>
-                  <span className="min-w-0 flex-1 break-words text-muted-foreground">{x.text}</span>
-                  <span className="shrink-0 tabular-nums text-faint">{ago(x.at, now)}</span>
-                </li>
-              ))}
-            </ol>
-          </div>
-        )}
-      </DialogContent>
-    </Dialog>
-  );
+  useEffect(() => {
+    if (!open) return;
+    let alive = true;
+    let timer: ReturnType<typeof setTimeout>;
+    setLoading(true);
+    async function load() {
+      let next: AgentActivity | null = null;
+      try { next = sessionId && api.agentSteps ? await api.agentSteps(cwd, sessionId, t.taskId, selected ?? undefined) : null; }
+      catch { /* Keep any rows already visible if the transcript is temporarily unavailable. */ }
+      if (!alive) return;
+      if (next) setData(next);
+      setUnavailable(!next);
+      setLoading(false);
+      if (running) timer = setTimeout(load, engine === 'claude' ? 2000 : 4000); // another engine's steps are read less often
+    }
+    void load();
+    return () => { alive = false; clearTimeout(timer); };
+  }, [open, cwd, sessionId, engine, t.taskId, running, selected]);
+  const start = data?.startedAt != null ? Math.min(t.startedAt ?? data.startedAt, data.startedAt) : t.startedAt ?? null;
+  const end = running ? now : t.endedAt ?? data?.lastAt;
+  const duration = start != null && end != null ? end - start : t.usage?.duration_ms ?? null;
+  const report = !running ? (t.summary && t.summary.trim() !== nameOf(t) ? t.summary : data?.result) : null;
+  const status = running ? 'Working' : t.status === 'failed' ? 'Failed' : t.status === 'stopped' ? 'Stopped' : 'Done';
+  const summary = running ? noteOf(t) : t.error || report?.split('\n').find(line => line.trim()) || status;
+  const steps = useMemo(() => (data?.steps ?? []).map((s, i) => s.id ? s : { ...s, id: `legacy-${i}` }).reverse(), [data]);
+  return <Dialog open={open} onOpenChange={setOpen}>
+    <AgentActivityCard overChat title={nameOf(t)} summary={summary} status={status} duration={duration} startedAt={start}
+      steps={steps} total={data?.total ?? t.usage?.tool_uses ?? 0} selected={selected} select={select}
+      detail={data?.detail} loading={loading} unavailable={unavailable} report={report} onClosed={onClose}
+      action={running && <button type="button" className="h-7 rounded-md border border-hairline px-2.5 hover:bg-accent"
+        onClick={() => reportStop(store.stopTask(t.taskId), 'Couldn’t stop the task')}>Stop</button>} />
+  </Dialog>;
 }
 
 function AgentReport({ task, onClose }: { task: TaskInfo | null; onClose: () => void }) {

@@ -15,18 +15,19 @@
 //   restartChatsOn(sessions, account, engine)    a replaced key reaches the chats on its account
 //   chatAccountLine(deps)            what a chat says about its account when it starts: "This chat uses Max."
 //
-// An Anthropic key is an account for Claude's chats, an OpenAI key one for Codex's, each checked with its own
-// maker. Neither is ever made a login of the tool's: a Codex key rides in its own process's environment (see
-// core/accounts-codex.mjs), and nothing is written into Codex's folder. Nothing here signs anyone in or out of
-// anything.
+// An Anthropic key is an account for Claude's chats, an OpenAI key one for Codex's, a Gemini key one for
+// Antigravity's, each checked with its own maker. None is ever made a login of the tool's: a Codex or Gemini key
+// rides in its own process's environment (see core/accounts-codex.mjs, core/accounts-agy.mjs), and nothing is
+// written into Codex's or agy's folder. Nothing here signs anyone in or out of anything.
 import { randomUUID } from 'node:crypto';
 import { checkKey, keyShape } from './core/account-keys.mjs';
 import { ENGINES } from './core/accounts.mjs';
+import { engineFrom } from './core/engines.mjs';
 import { redact } from './core/redact.mjs';
 
 const fail = (code, message) => ({ ok: false, code, message });
-/** Which engine runs a chat: a Codex session says so, a Claude one says nothing (as src/chats.mjs reads it). */
-const engineOf = (session) => (session?.engine === 'codex' ? 'codex' : 'claude');
+/** Which engine runs a chat: another engine's session says so, a Claude one says nothing (as src/chats.mjs reads it). */
+const engineOf = (session) => engineFrom(session?.engine);
 const NOT_HERE = () => fail('account-missing', 'That account is not in Canopy.');
 const NO_KEYCHAIN = () => fail('no-keychain', 'Canopy can’t keep a key safely right now: the Keychain isn’t available.');
 const NOT_KEPT = () => fail('not-kept', 'Canopy couldn’t save the key on this Mac. Nothing was changed.');
@@ -75,7 +76,7 @@ export function accountActions({ accounts, secrets, fetch, outranked, onSwitch, 
     catch (err) { say(`${what} failed: ${err?.message ?? err}`, pasted); return fail('failed', 'That didn’t work. Try again.'); }
   };
 
-  // The window names the engine: only the two there are get as far as the registry.
+  // The window names the engine: only the ones with accounts get as far as the registry.
   const rows = (engine) => (ENGINES.includes(engine) ? accounts.view().list.filter((a) => a.engine === engine) : []);
   const keyRow = (engine, id) => (typeof id === 'string' ? rows(engine).find((a) => a.id === id && a.kind === 'key' && !a.found) ?? null : null);
   const keyIds = () => accounts.view().list.filter((a) => a.kind === 'key' && !a.found).map((a) => a.id);
@@ -282,7 +283,7 @@ export function recheckModels(upkeep) {
  * (Session.moveAccount decides; a chat with a conversation keeps the account it started on, always).
  * @param {Iterable<object>} sessions every open chat
  * @param {string | null} account where new chats start now (the registry's `pin`)
- * @param {'claude' | 'codex'} [engine] whose account changed: only that maker's chats are looked at
+ * @param {import('./core/engines.mjs').EngineId} [engine] whose account changed: only that maker's chats are looked at
  * @returns {number} how many moved
  */
 export function moveUnusedChats(sessions, account, engine = 'claude') {
@@ -299,7 +300,7 @@ export function moveUnusedChats(sessions, account, engine = 'claude') {
  * after the turn when working, so none goes on holding the key that was replaced. They stay on their account.
  * @param {Iterable<object>} sessions every open chat
  * @param {string} account the account whose key changed
- * @param {'claude' | 'codex'} [engine] whose account it is
+ * @param {import('./core/engines.mjs').EngineId} [engine] whose account it is
  * @returns {number} how many were told
  */
 export function restartChatsOn(sessions, account, engine = 'claude') {
@@ -325,7 +326,7 @@ export function restartChatsOn(sessions, account, engine = 'claude') {
  * its process was launched on): for a key Codex holds itself, its session still says the old line.
  *
  * @param {{
- *   accounts: { named(engine: string, account: string | null): { id: string, label: string, kind: string } | null },
+ *   accounts: { named(engine: string, account: string | null): { id: string, label: string, kind: string, via?: string } | null },
  *   load: () => Record<string, string> | null | undefined,     the account the last chat started on, by engine (state.json)
  *   save: (last: Record<string, string>) => unknown,
  * }} deps
@@ -347,6 +348,7 @@ export function chatAccountLine({ accounts, load, save } = {}) {
       const last = typeof all[engine] === 'string' ? all[engine] : null;
       if (last === a.id) return null;
       try { save?.({ ...all, [engine]: a.id }); } catch { /* said again next time, at worst */ }
+      if (engine === 'antigravity' && a.via === 'cloud') return null;
       const quietFirst = engine === 'codex' ? !reported?.provider : a.kind !== 'key' && a.kind !== 'external';
       if (last === null && quietFirst) return null;
       return `This chat uses ${a.label}.`;

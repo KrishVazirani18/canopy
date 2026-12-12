@@ -2,10 +2,10 @@
 // pages (groups set apart by space, not labels); on the right the page. Everything applies at once; there's no Save.
 //
 // Every page is made of the same pieces (settings/kit.tsx): it draws its own header through <Page> (‹ back on a page
-// opened from a list, the title, its actions, close), an optional toolbar, then sections of rows. Advanced
-// is set apart at the bottom; Privacy, the model menu and shortcuts open from a row.
+// opened from a list, the title, its actions, close), an optional toolbar, then sections of rows. Advanced is set
+// apart at the bottom; Privacy, the model menu and shortcuts open from a row.
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
-import { BookmarkIcon, CircleUserRoundIcon, LayersIcon, MessageSquareIcon, PaletteIcon, SearchIcon, SlidersHorizontalIcon, WrenchIcon } from 'lucide-react';
+import { BookmarkIcon, CircleUserRoundIcon, GaugeIcon, LayersIcon, MessageSquareIcon, PaletteIcon, SearchIcon, SlidersHorizontalIcon, WrenchIcon } from 'lucide-react';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import type { EnvInfo } from '@/lib/api';
 import { prefetchTools } from '@/lib/customize';
@@ -18,18 +18,20 @@ import { SettingsNav } from './settings/kit';
 import { MemoryPage } from './settings/memory-page';
 import { ImportChats } from './settings/import-chats';
 import { Privacy } from './settings/privacy-page';
+import { UsagePage } from './settings/usage-page';
 
 type Icon = (p: { className?: string }) => React.ReactNode;
 
 // `id`s are also how a page is counted (lib/telemetry-rules.ts lists them). `words` are what the search finds a page
 // by: everything that is on it, including the parts that open from it.
-type Section = 'you' | 'memory' | 'chats' | 'appearance' | 'accounts' | 'tools' | 'advanced';
+type Section = 'you' | 'memory' | 'chats' | 'appearance' | 'accounts' | 'usage' | 'tools' | 'advanced';
 const PAGES: { id: Section; label: string; icon: Icon; group: number; words: string }[] = [
-  { id: 'you', label: 'You', icon: CircleUserRoundIcon, group: 0, words: 'canopy account profile google sign in sign out log out delete email name photo privacy usage stats statistics analytics telemetry tracking data sharing share sent' },
+  { id: 'you', label: 'You', icon: CircleUserRoundIcon, group: 0, words: 'canopy account profile google sign in sign out log out email name photo privacy usage stats statistics analytics telemetry tracking data sharing share sent' },
+  { id: 'chats', label: 'Chats', icon: MessageSquareIcon, group: 0, words: 'open files with file types extensions markdown .md editor application macos default import past chats recents history date new chats default model effort fast mode permissions mode ask accept edits plan auto full access bypass sound notifications chime bell tick' },
+  { id: 'appearance', label: 'Appearance', icon: PaletteIcon, group: 0, words: 'theme dark light system paper palette graphite colors additional themes monkeytype' },
   { id: 'memory', label: 'Memory', icon: BookmarkIcon, group: 0, words: 'memory remember remembers notes preferences forget saved learned share claude code codex' },
-  { id: 'chats', label: 'Chats', icon: MessageSquareIcon, group: 0, words: 'import past chats recents history date new chats default model effort fast mode permissions mode ask accept edits plan auto full access bypass sound notifications chime bell tick' },
-  { id: 'appearance', label: 'Appearance', icon: PaletteIcon, group: 0, words: 'theme dark light system paper palette graphite colors' },
-  { id: 'accounts', label: 'Accounts', icon: LayersIcon, group: 0, words: 'claude code codex openai chatgpt anthropic account accounts api key login sign in plan max pro plus console usage update updates version computer use accessibility screen recording automation permissions' },
+  { id: 'accounts', label: 'Accounts', icon: LayersIcon, group: 0, words: 'claude code codex openai chatgpt anthropic antigravity agy google gemini account accounts api key login sign in plan max pro plus console usage update updates version install computer use accessibility screen recording automation permissions' },
+  { id: 'usage', label: 'Usage', icon: GaugeIcon, group: 0, words: 'tokens cost spend limits cache dashboard history insights' },
   { id: 'tools', label: 'Tools', icon: WrenchIcon, group: 0, words: 'connectors mcp servers integrations apps skills commands slash plugins marketplace marketplaces extensions install' },
   { id: 'advanced', label: 'Advanced', icon: SlidersHorizontalIcon, group: 1, words: 'model menu models order keyboard shortcuts keys hotkeys code mode canopy kit install path config folder settings file terminal versions version about log affiliated' },
 ];
@@ -38,7 +40,9 @@ const PAGES: { id: Section; label: string; icon: Icon; group: number; words: str
 type Opened = 'privacy' | 'models' | 'shortcuts' | 'import';
 const OPENS: Record<string, { page: Section; open?: Opened; tab?: ToolTab }> = {
   you: { page: 'you' }, chats: { page: 'chats' }, accounts: { page: 'accounts' }, tools: { page: 'tools' }, advanced: { page: 'advanced' },
-  general: { page: 'chats' }, appearance: { page: 'appearance' }, claude: { page: 'accounts' }, codex: { page: 'accounts' }, about: { page: 'advanced' },
+  general: { page: 'chats' }, appearance: { page: 'appearance' }, claude: { page: 'accounts' }, codex: { page: 'accounts' }, antigravity: { page: 'accounts' }, about: { page: 'advanced' },
+  monkeytype: { page: 'appearance' },
+  usage: { page: 'usage' },
   privacy: { page: 'you', open: 'privacy' }, memory: { page: 'memory' }, models: { page: 'advanced', open: 'models' }, shortcuts: { page: 'advanced', open: 'shortcuts' },
   connectors: { page: 'tools', tab: 'connectors' }, skills: { page: 'tools', tab: 'skills' }, plugins: { page: 'tools', tab: 'plugins' },
 };
@@ -93,7 +97,9 @@ export function SettingsDialog({ open, onOpenChange, env, initial }: { open: boo
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent showCloseButton={false} onOpenAutoFocus={focusOpened} className="flex h-[min(720px,88vh)] w-[min(1080px,94vw)] max-w-none gap-0 overflow-hidden rounded-2xl p-0 sm:max-w-none">
+      <DialogContent showCloseButton={false} onOpenAutoFocus={focusOpened}
+        onEscapeKeyDown={e => { if (e.target instanceof HTMLInputElement && e.target.type === 'search' && e.target.value) e.preventDefault(); }}
+        className="flex h-[min(720px,88vh)] w-[min(1080px,94vw)] max-w-none gap-0 overflow-hidden rounded-2xl p-0 sm:max-w-none">
         <DialogTitle className="sr-only">Settings</DialogTitle>
         <DialogDescription className="sr-only">Canopy settings</DialogDescription>
         <SettingsNav.Provider value={{ close }}>
@@ -101,7 +107,7 @@ export function SettingsDialog({ open, onOpenChange, env, initial }: { open: boo
             <div className="px-3 pt-3.5 pb-3">
               <label className="relative block">
                 <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-faint" />
-                <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search" aria-label="Search settings"
+                <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search" aria-label="Search settings"
                   onKeyDown={(e) => { if (e.key === 'Escape' && query) { e.stopPropagation(); setQuery(''); } }}
                   className="h-8 w-full rounded-lg border border-hairline bg-background/70 pr-2.5 pl-8 text-ui outline-none placeholder:text-faint focus:border-foreground/25 focus:bg-background" />
               </label>
@@ -132,6 +138,7 @@ export function SettingsDialog({ open, onOpenChange, env, initial }: { open: boo
             {!opened && section === 'chats' && <ChatsPage env={env} importChats={() => setOpened('import')} />}
             {!opened && section === 'appearance' && <Appearance />}
             {!opened && section === 'accounts' && <AccountsPage env={env} close={close} />}
+            {!opened && section === 'usage' && <UsagePage />}
             {!opened && section === 'tools' && <ToolsPage tab={tab} setTab={setTab} close={close} />}
             {!opened && section === 'advanced' && <AdvancedPage env={env} close={close} go={setOpened} />}
           </div>

@@ -50,7 +50,7 @@ const until = async (cond, ms = 3000, label = 'condition') => {
   while (!cond()) { if (Date.now() > end) assert.fail(`timed out waiting for ${label}`); await sleep(5); }
 };
 const idle = (w, from = 0) => w.waitFor((e) => e.kind === 'busy' && e.busy === false, { ms: 4000, from, label: 'busy:false' });
-const notices = (w, from = 0) => w.of('notice', from).filter((e) => e.code !== 'api-key-billing').map((e) => e.text);
+const notices = (w, from = 0) => w.of('notice', from).map((e) => e.text);
 const kinds = (w, from = 0) => w.events.slice(from).map((e) => e.kind);
 /** Send and wait for the chat to be free again. */
 async function say(s, w, text) {
@@ -63,10 +63,12 @@ async function say(s, w, text) {
 
 // ---- wording ----
 
-test('an API key is said in the words a Claude chat uses, with the plan\'s own name', async () => {
+test('a Codex API-key login does not add a billing notice to the chat', async () => {
   const { s, w } = make();
   await s.warm();
-  assert.equal(w.find((e) => e.code === 'api-key-billing').text, 'This conversation is billed to an API key, not your ChatGPT plan.');
+  assert.equal(w.find('meta').account.type, 'apiKey');
+  await say(s, w, 'Hello');
+  assert.equal(w.find((e) => e.code === 'api-key-billing'), null);
 });
 
 test('a start that takes long says so after the same wait as a Claude chat, in the same words', async () => {

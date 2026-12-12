@@ -46,3 +46,17 @@ test('a turn’s cost: input, cached input, cache writes and output each at thei
   // A long chat with Fast on, nearly all of it read from the cache.
   assert.equal(+codexCost('gpt-6.1-sol', 'priority', [4_000, 17_656_211, 625_432, 75_615], NOV).toFixed(2), 8.19);
 });
+
+test('Astra 6.3 is priced offline at Standard and Fast, including its snapshots', () => {
+  const standard = { input: 8, cached: 0.4, write: 10, output: 40 };
+  assert.deepEqual(codexRates('gpt-6.3-astra', null), standard);
+  assert.deepEqual(codexRates('gpt-6.3-astra-2026-12-11', 'default'), standard);
+  assert.deepEqual(codexRates('gpt-6.3-astra', 'priority'), { input: 16, cached: 0.8, write: 20, output: 80 });
+  assert.equal(codexCost('gpt-6.3-astra', 'priority', [M, M, M, M]), 116.8);
+  for (const tier of ['flex', 'ultrafast', 'batch']) assert.equal(codexRates('gpt-6.3-astra', tier), null);
+});
+
+test('5.6 Sol retains the old promotion for earlier usage', () => {
+  assert.equal(codexRates('gpt-5.6-sol', 'priority', NOV).output, 40);
+  assert.deepEqual(codexRates('gpt-5.6-sol', null, Date.UTC(2026, 11, 12)), { input: 5, cached: 0.5, write: 6.25, output: 30 });
+});

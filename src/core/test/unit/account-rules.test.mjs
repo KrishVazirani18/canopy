@@ -90,7 +90,7 @@ test('an offer near a plan’s limit names only accounts billed per use, never a
 });
 
 test('a maker has one name on screen, in Settings and in the Usage tab alike', () => {
-  assert.deepEqual(R.MAKER, { claude: 'Claude', codex: 'Codex' });
+  assert.deepEqual(R.MAKER, { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity' });
   assert.deepEqual(R.MAKER, USAGE_MAKER);
 });
 

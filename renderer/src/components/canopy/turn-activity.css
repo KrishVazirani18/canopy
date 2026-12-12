@@ -1,0 +1,381 @@
+/* Neutral ink follows the theme's lightness, including Additional themes with colored foregrounds. */
+.turn-activity-mark {
+  --line-ink: color-mix(in oklab, oklch(from var(--foreground) l 0 0) 73%, oklch(from var(--muted-foreground) l 0 0));
+  --line-strong: oklch(from var(--foreground) l 0 0);
+  --line-paper: oklch(from var(--background) l 0 0);
+  color: var(--line-ink);
+}
+.turn-activity-mark .line-shade { fill: var(--line-wash); }
+.turn-activity-mark .line-surface { fill: var(--line-paper); }
+.turn-activity-mark .line-detail {
+  stroke-opacity: .76;
+  stroke-width: .65;
+}
+.turn-activity-mark .line-accent { stroke: var(--line-strong); stroke-width: .98; }
+.turn-activity-mark .line-point { stroke: var(--line-strong); stroke-width: 1.26; }
+.turn-activity-mark .line-pencil {
+  stroke-opacity: .72;
+  stroke-width: .46;
+}
+.turn-activity-mark .line-grain {
+  stroke: var(--line-paper);
+  stroke-width: .29;
+  opacity: .58;
+}
+.dark .turn-activity-mark .line-kettle-ink { filter: invert(1); }
+.turn-activity-mark:not([data-sketch]) .line-pencil:not([class*="motion-"]) { opacity: .68; }
+
+@media (prefers-reduced-motion: no-preference) {
+  :where(.turn-activity-mark[data-live]) * {
+    --line-motion: none;
+    animation: var(--line-motion);
+  }
+  .working-line-study:not([data-nearby]) .turn-activity-mark[data-live] * { animation-play-state: paused; }
+}
+
+/* Each object leads with one action. Related parts can move together and settle into the same pose. */
+.motion-kettle-steam { opacity: 0; stroke-dasharray: 1; --line-motion: line-kettle-steam 3.8s ease-out infinite; }
+@keyframes line-kettle-steam {
+  0%, 6% { transform: none; opacity: 0; stroke-dashoffset: 1; }
+  15% { opacity: .92; }
+  34% { transform: translateY(-.7px); opacity: 1; stroke-dashoffset: 0; }
+  61%, 100% { transform: translate(1px, -6px); opacity: 0; stroke-dashoffset: -.12; }
+}
+.motion-sand {
+  stroke-dasharray: .85 1.55;
+  --line-motion: line-sand 1.45s linear infinite;
+}
+@keyframes line-sand { to { stroke-dashoffset: -4.8; } }
+
+.motion-fan { transform-origin: 16px 13.5px; --line-motion: line-fan-spin 2.8s linear infinite; }
+@keyframes line-fan-spin {
+  0% { transform: rotate(0); }
+  20% { transform: rotate(78deg); }
+  68% { transform: rotate(550deg); }
+  100% { transform: rotate(720deg); }
+}
+.motion-clock { transform-origin: 16px 16px; --line-motion: line-spin 12s steps(12) infinite; }
+.motion-wheel-one { transform-origin: 7.2px 21.6px; --line-motion: line-spin 1.2s linear infinite; }
+.motion-wheel-two { transform-origin: 24.8px 21.6px; --line-motion: line-spin 1.2s -.16s linear infinite; }
+.motion-pedal { transform-origin: 15.7px 21.6px; --line-motion: line-spin 1.2s linear infinite; }
+@keyframes line-spin { to { transform: rotate(1turn); } }
+
+.motion-pager { --line-motion: line-rattle 2s steps(1) infinite; }
+@keyframes line-rattle {
+  0%, 70%, 95%, 100% { transform: none; }
+  73%, 81%, 89% { transform: translate(-1px, -1px); }
+  77%, 85%, 93% { transform: translate(1px, -1px); }
+}
+.motion-lamp { --line-motion: line-signal 2.6s ease-in-out infinite; }
+.motion-walkie-wave { --line-motion: line-signal 1.45s ease-in-out infinite; }
+.motion-power-led { --line-motion: line-power-light 2.05s ease-out infinite; }
+.motion-reader { --line-motion: line-reader 2.2s ease-out infinite; }
+@keyframes line-signal {
+  0%, 14%, 84%, 100% { opacity: .25; }
+  38%, 65% { opacity: 1; }
+}
+@keyframes line-reader {
+  0%, 29%, 85%, 100% { opacity: .22; }
+  38%, 69% { opacity: 1; }
+}
+
+.motion-beads-top { --line-motion: line-beads 2s ease-in-out infinite; --travel: 6px; }
+@keyframes line-beads {
+  0%, 22%, 100% { transform: none; }
+  40%, 75% { transform: translateX(var(--travel)); }
+}
+.motion-puzzle { --line-motion: line-fit 2.55s ease-in-out infinite; }
+@keyframes line-fit {
+  0%, 100% { transform: translate(4px, -.8px); }
+  27% { transform: translate(3px, 0); }
+  50%, 79% { transform: none; }
+}
+.motion-balance, .motion-pan-left, .motion-pan-right {
+  transform-origin: 16px 10px;
+  --line-motion: line-balance 2.4s ease-in-out infinite;
+}
+.motion-balance {
+  --left: rotate(-9deg);
+  --right: rotate(8deg);
+  --back: rotate(-4deg);
+  --rest: rotate(2deg);
+}
+.motion-pan-left {
+  --left: translateY(1.25px);
+  --right: translateY(-1.12px);
+  --back: translateY(.56px);
+  --rest: translateY(-.28px);
+}
+.motion-pan-right {
+  --left: translateY(-1.25px);
+  --right: translateY(1.12px);
+  --back: translateY(-.56px);
+  --rest: translateY(.28px);
+}
+@keyframes line-balance {
+  0%, 100% { transform: var(--left); }
+  24%, 32% { transform: var(--right); }
+  52% { transform: var(--back); }
+  69%, 83% { transform: var(--rest); }
+}
+.motion-drawer { --line-motion: line-drawer 2.2s ease-in-out infinite; }
+@keyframes line-drawer {
+  0%, 16%, 100% { transform: translate(1.4px, -.8px); }
+  42%, 78% { transform: translate(-1.5px, .5px); }
+}
+.motion-flashlight { transform-origin: 6px 25px; --line-motion: line-sweep 1.8s ease-in-out infinite; }
+@keyframes line-sweep {
+  0%, 100% { transform: rotate(-7deg); }
+  55%, 66% { transform: rotate(8deg); }
+}
+.motion-tuner { --line-motion: line-tune 2.25s ease-in-out infinite; }
+@keyframes line-tune {
+  0%, 100% { transform: none; }
+  30% { transform: translateX(12px); }
+  52%, 79% { transform: translateX(7px); }
+}
+.motion-page { transform-origin: 16px 18px; --line-motion: line-page 2.85s ease-in-out infinite; }
+@keyframes line-page {
+  0%, 18% { transform: scaleX(1); }
+  49% { transform: scaleX(.1) skewY(-15deg); }
+  66%, 72% { opacity: 1; transform: scaleX(-1); }
+  83%, 98% { opacity: 0; transform: scaleX(-1); }
+  99% { opacity: 0; transform: scaleX(1); }
+  100% { opacity: 1; transform: scaleX(1); }
+}
+.motion-carriage { --line-motion: line-carriage 2.1s steps(1) infinite; }
+@keyframes line-carriage {
+  0% { transform: translate(2px, 1px); }
+  16% { transform: translate(1px, 1px); }
+  30% { transform: translateY(1px); }
+  46% { transform: translate(-1px, 1px); }
+  66% { transform: translate(-2px, 1px); }
+  81% { transform: translate(-3px, 1px); }
+  89%, 100% { transform: translate(2px, 0); }
+}
+.motion-key-left { --line-motion: line-blink .58s steps(1) infinite; }
+.motion-key-right { --line-motion: line-blink .74s -.23s steps(1) infinite; }
+@keyframes line-blink { 0%, 100% { opacity: 1; } 54% { opacity: .22; } }
+
+.motion-needle { --line-motion: line-needle .58s ease-in-out infinite; }
+@keyframes line-needle {
+  0%, 16%, 100% { transform: none; }
+  45%, 63% { transform: translateY(2.3px); }
+}
+.motion-fabric { --line-motion: line-fabric 1.74s -.18s steps(1) infinite; }
+@keyframes line-fabric {
+  0% { transform: none; }
+  33% { transform: translateX(1px); }
+  66%, 99% { transform: translateX(2px); }
+}
+.motion-scissors-up, .motion-scissors-down { transform-origin: 16px 16px; --line-motion: line-snips 1.36s ease-in-out infinite; }
+.motion-scissors-up { --angle: -23deg; }
+.motion-scissors-down { --angle: 23deg; }
+@keyframes line-snips {
+  0%, 15%, 100% { transform: none; }
+  44%, 60% { transform: rotate(var(--angle)); }
+}
+.motion-offcut { --line-motion: line-offcut 1.36s ease-in-out infinite; }
+@keyframes line-offcut {
+  0%, 42% { opacity: 1; }
+  83%, 100% { transform: translate(-2px, 4px); opacity: 0; }
+}
+.motion-whisk { transform-origin: 12px 16px; --line-motion: line-whisk .64s ease-in-out infinite; }
+@keyframes line-whisk { 50% { transform: scaleX(.38) translateY(1px); } }
+.motion-calc-screen { --line-motion: line-display 1.86s -.4s ease-in-out infinite; }
+@keyframes line-display {
+  0%, 100% { clip-path: inset(0 67% 0 0) fill-box; }
+  54%, 75% { clip-path: inset(0) fill-box; }
+}
+.motion-check-one { --line-motion: line-check 2.65s ease-in-out infinite; }
+.motion-check-two { --line-motion: line-check 2.65s .21s ease-in-out infinite; }
+.motion-check-three { --line-motion: line-check 2.65s .42s ease-in-out infinite; }
+@keyframes line-check {
+  0%, 12% { opacity: 0; transform: translateY(1px); }
+  23%, 87% { opacity: 1; transform: none; }
+  100% { opacity: 0; }
+}
+
+.motion-shutter { transform-origin: 16px 18.5px; --line-motion: line-shutter 2s ease-in-out infinite; }
+@keyframes line-shutter {
+  0%, 20%, 57%, 100% { transform: none; }
+  34%, 42% { transform: scale(.38); }
+}
+.motion-chime { opacity: 0; --line-motion: line-chime 2.4s ease-out infinite; }
+@keyframes line-chime {
+  0%, 37%, 79%, 100% { opacity: 0; }
+  45%, 56% { opacity: .8; }
+}
+.motion-recipe { --line-motion: line-rise 2.45s ease-in-out infinite; }
+@keyframes line-rise {
+  0%, 100% { transform: translateY(3px); }
+  46%, 73% { transform: translateY(-1px); }
+}
+.motion-picture-glint { --line-motion: line-glint 2.7s ease-in-out infinite; }
+@keyframes line-glint {
+  0%, 19% { opacity: 0; }
+  30% { opacity: .85; }
+  79%, 100% { transform: translate(15px, 7px); opacity: 0; }
+}
+.motion-brush {
+  transform-origin: 6px 23px;
+  --line-motion: line-brush 2.6s ease-in-out infinite;
+}
+@keyframes line-brush {
+  0%, 100% { transform: translateY(-2px) rotate(4deg); }
+  20% { transform: translateY(1px); }
+  61% { transform: translate(7.3px, 2px) rotate(-12deg); }
+  77% { transform: translate(7.3px, 1px) rotate(-8deg); }
+}
+.motion-paint {
+  --line-motion: line-paint 2.6s ease-in-out infinite;
+}
+@keyframes line-paint {
+  0%, 20% { stroke-dasharray: 1; stroke-dashoffset: 1; }
+  61%, 81% { stroke-dasharray: 1; stroke-dashoffset: 0; opacity: 1; }
+  100% { opacity: 0; }
+}
+.motion-block { --line-motion: line-stack 1.9s ease-in-out infinite; }
+@keyframes line-stack {
+  0%, 100% { transform: translateY(-3px); }
+  36% { transform: translateY(4px); }
+  49% { transform: translateY(1px); }
+  58%, 80% { transform: translateY(4px); }
+}
+.motion-chat { --line-motion: line-chat 2.2s ease-in-out infinite; }
+@keyframes line-chat {
+  0%, 100% { transform: translate(-3px, 1px) scale(.9); opacity: .55; }
+  36%, 81% { transform: none; opacity: 1; }
+}
+.motion-plug { --line-motion: line-insert 2.25s ease-in-out infinite; --travel: 3px; }
+.motion-keycard { --line-motion: line-insert 2.2s ease-in-out infinite; --travel: 4px; }
+@keyframes line-insert {
+  0%, 16%, 100% { transform: none; }
+  34%, 73% { transform: translateX(var(--travel)); }
+}
+.motion-jar-lid {
+  transform-origin: 22px 7px;
+  --line-motion: line-cap 2.7s ease-in-out infinite;
+}
+@keyframes line-cap {
+  0%, 12%, 91%, 100% { transform: none; }
+  32%, 68% { transform: translate(3px, -2.5px) rotate(21deg); }
+}
+.motion-suitcase { --line-motion: line-lid 2.25s ease-in-out infinite; }
+@keyframes line-lid {
+  0%, 100% { transform: translateY(-3px); }
+  53%, 78% { transform: none; }
+}
+.motion-jar-piece { --line-motion: line-drop 2.7s ease-in infinite; }
+@keyframes line-drop {
+  0%, 39% { transform: translateY(-10px); opacity: 0; }
+  42% { transform: translateY(-9px); opacity: 1; }
+  62%, 85% { transform: translateY(7.1px); opacity: 1; }
+  100% { opacity: 0; }
+}
+.motion-keys { transform-origin: 11px 10px; --line-motion: line-keys 1.6s ease-in-out infinite; }
+@keyframes line-keys {
+  0%, 100% { transform: rotate(-9deg); }
+  33% { transform: rotate(12deg); }
+  64% { transform: rotate(-5deg); }
+  83% { transform: rotate(3deg); }
+}
+.motion-tape { --line-motion: line-tape 2s ease-in-out infinite; }
+@keyframes line-tape {
+  0%, 14%, 100% { transform: translateX(-9.5px); }
+  49%, 74% { transform: none; }
+}
+
+.motion-shackle { --line-motion: line-shackle 2.4s ease-in-out infinite; }
+@keyframes line-shackle {
+  0%, 28%, 88%, 100% { transform: none; }
+  40%, 65% { transform: translateY(-2px); }
+}
+.motion-doorbell { transform-origin: 16px 20px; --line-motion: line-button 2.4s ease-in-out infinite; }
+.motion-power { transform-origin: 16px 17px; --line-motion: line-power-switch 2.05s ease-in-out infinite; }
+@keyframes line-button {
+  0%, 22%, 73%, 100% { transform: none; }
+  36%, 64% { transform: scaleY(.55) translateY(2px); }
+}
+@keyframes line-power-switch {
+  0%, 24%, 90%, 100% { transform: none; }
+  31%, 79% { transform: translateY(2px) scaleY(.69); }
+}
+@keyframes line-power-light {
+  0%, 29%, 91%, 100% { opacity: .8; }
+  34%, 87% { opacity: .08; }
+}
+.motion-scanline { --line-motion: line-scan 1.8s ease-in-out infinite; --travel: 6px; }
+.motion-barcode { --line-motion: line-scan 1.26s ease-in-out infinite; --travel: -4px; }
+@keyframes line-scan {
+  0%, 100% { opacity: .25; }
+  20%, 64% { opacity: 1; }
+  80%, 100% { transform: translateY(var(--travel)); }
+}
+.motion-album-tab { --line-motion: line-album-tab 2s ease-in-out infinite; }
+.motion-shelf-book { --line-motion: line-album-tab 2.36s ease-in-out infinite; }
+@keyframes line-album-tab { 38%, 61% { transform: translate(1.5px, -1.5px); } }
+.motion-envelope { --line-motion: line-envelope 2.2s ease-in-out infinite; }
+@keyframes line-envelope {
+  0%, 18%, 100% { transform: translateY(8px); }
+  50%, 76% { transform: none; }
+}
+.motion-eraser { --line-motion: line-eraser 2.3s ease-in-out infinite; }
+@keyframes line-eraser {
+  0%, 100% { transform: translateY(-2px); }
+  25% { transform: translate(-2px, 3px); }
+  41% { transform: translate(-8px, 4px); }
+  60% { transform: translate(-5px, 3px); }
+  80% { transform: translate(-10px, 4px); }
+}
+.motion-pencil-marks { --line-motion: line-disappear 2.3s ease-in-out infinite; }
+@keyframes line-disappear {
+  0%, 22% { clip-path: inset(0) fill-box; }
+  80%, 100% { clip-path: inset(0 88% 0 0) fill-box; }
+}
+.motion-crumbs { --line-motion: line-crumbs 2.3s ease-in-out infinite; }
+@keyframes line-crumbs {
+  0%, 48% { opacity: 0; }
+  61% { opacity: 1; }
+  90%, 100% { transform: translate(-2px, 1px); opacity: 0; }
+}
+.motion-pencil { --line-motion: line-pencil 1.8s ease-in-out infinite; }
+@keyframes line-pencil {
+  0%, 100% { transform: translate(-3px, -1px); }
+  33% { transform: translate(-5px, 3px); }
+  60% { transform: translate(1px, 1px); }
+}
+.motion-notebook-ink { --line-motion: line-display 1.8s ease-in-out infinite; }
+.motion-wrench { transform-origin: 23.6px 24.9px; --line-motion: line-tighten 1.95s ease-in-out infinite; }
+.motion-nut { transform-origin: 23.6px 24.9px; --line-motion: line-tighten 1.95s -.1s ease-in-out infinite; }
+@keyframes line-tighten {
+  0%, 100% { transform: rotate(-9deg); }
+  35%, 70% { transform: rotate(14deg); }
+}
+.motion-toolbox-lid { --line-motion: line-toolbox 2.25s ease-in-out infinite; }
+@keyframes line-toolbox {
+  0%, 100% { transform: none; }
+  37%, 64% { transform: translateY(-3px); }
+}
+.motion-receipt { --line-motion: line-feed 1.95s ease-in-out infinite; }
+@keyframes line-feed {
+  0%, 100% { clip-path: inset(0 0 71% 0) fill-box; transform: translateY(-1px); }
+  66%, 89% { clip-path: inset(0) fill-box; transform: none; }
+}
+.motion-oven-rise { transform-origin: 14px 23px; --line-motion: line-bake 2.8s ease-in-out infinite; }
+@keyframes line-bake { 0%, 100% { transform: scaleY(.45); } 67%, 92% { transform: none; } }
+.motion-parcel { --line-motion: line-convey 2.45s ease-in-out infinite; }
+.motion-conveyor { --line-motion: line-rollers .6s ease-in-out infinite; }
+@keyframes line-convey {
+  0% { transform: translateX(-4px); opacity: 0; }
+  12% { opacity: 1; }
+  77% { opacity: 1; }
+  100% { transform: translateX(12px); opacity: 0; }
+}
+@keyframes line-rollers { to { transform: translateX(4px); } }
+.motion-rail { --line-motion: line-rail 2.4s ease-in-out infinite; }
+@keyframes line-rail {
+  0%, 12% { clip-path: inset(0 80% 0 0) fill-box; }
+  73%, 89% { clip-path: inset(0) fill-box; }
+  100% { opacity: 0; }
+}

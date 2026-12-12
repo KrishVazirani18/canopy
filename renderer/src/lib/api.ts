@@ -1,14 +1,22 @@
 // Typed access to the bridge exposed by src/preload.cjs. The UI talks to
 // nothing else.
+import type { Engine, Maker } from './engine-registry';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type CanopyEvent = { kind: string; [key: string]: any };
 
-/** Which engine runs a chat: Claude Code, or Codex for OpenAI's models. Fixed for the chat's life, never named in the UI. */
-export type Engine = 'claude' | 'codex';
+export type AgentStep = { id: string; text: string; at: number | null };
+export type AgentStepDetail = { id: string; tool: string; input?: Record<string, unknown>; inputPreview?: string; result?: string; failed?: boolean };
+export type AgentActivity = { steps: AgentStep[]; total: number; startedAt: number | null; lastAt: number | null; result: string | null; detail?: AgentStepDetail | null };
+
+/** Which engine runs a chat: Claude Code, Codex for OpenAI's models, Antigravity for Google's (lib/engine-registry.ts).
+ *  Fixed for the chat's life, never named in the UI. */
+export type { Engine, Maker } from './engine-registry';
+/** Per engine, as main sends it: only the engines main knows about have a key (no main sends Antigravity's yet). */
+export type ByEngine<T> = Partial<Record<Engine, T>>;
 /** `named` false: `title` is still the first message, not a name yet (missing from an older main, and on Codex rows: treat as named).
- *  `engine` is only on chats that run on Codex; Claude's rows have none. */
-export type SessionSummary = { id: string; title: string; updated: number; branch: string | null; cwd: string | null; preview?: string | null; named?: boolean; engine?: 'codex';
+ *  `engine` is only on chats that run on an engine other than Claude Code; Claude's rows have none. */
+export type SessionSummary = { id: string; title: string; updated: number; branch: string | null; cwd: string | null; preview?: string | null; named?: boolean; engine?: Exclude<Engine, 'claude'>;
   /** A chat from the Codex app that belongs to no project. It is listed under Chats (`cwd` is Canopy's own no-project folder); main runs it in its own folder. */
   loose?: boolean; imported?: boolean };
 /** What an open can ask for. `engine` only counts for a new chat (a saved one keeps the engine it started on).
@@ -24,11 +32,19 @@ export type OpenOpts = {
 };
 /** A model picker row, as Claude Code lists them. `supportsFastMode` is true on the models that have Fast and unset on the rest. */
 export type ClaudeModel = { value: string; displayName?: string; description?: string; resolvedModel?: string; supportsFastMode?: boolean };
-/** A model picker row for an OpenAI model, read live from Codex. The id goes over the wire as it is. */
-export type CodexModel = {
-  value: string; displayName: string; description: string; engine: 'codex'; maker: 'openai';
+/** A model picker row an engine other than Claude Code lists itself, read live from that tool. The id goes over the
+ *  wire as it is, always with the engine. */
+export type ListedModel = {
+  value: string; displayName: string; description: string; engine: Exclude<Engine, 'claude'>; maker: Exclude<Maker, 'claude'>;
   supportsEffort: boolean; supportedEffortLevels: string[]; defaultEffort: string | null; supportsFastMode: boolean; isDefault: boolean;
 };
+/** A model picker row for an OpenAI model, read live from Codex. */
+export type CodexModel = ListedModel & { engine: 'codex'; maker: 'openai' };
+/** A model picker row Antigravity lists (`models:list` `google`): Gemini's, and the
+ *  Claude and GPT models a Google plan offers through Antigravity, all run by Antigravity. Its effort levels are agy's
+ *  thinking levels; it has no faster tier. `effortsKnown` false: agy has not said which levels the model has (it says
+ *  only for a model a chat runs), so its levels are empty and the menu offers none until agy says. */
+export type AgyModel = ListedModel & { engine: 'antigravity'; maker: 'google'; effortsKnown?: boolean };
 /** What main knows about Codex itself: is it on this Mac, is it signed in (null: it has not said), and how
  *  (`method`: `apiKey`, `chatgpt`; null when signed out or not known). Settings > Models shows it as OpenAI's status line. */
 export type CodexInfo = {
@@ -36,8 +52,12 @@ export type CodexInfo = {
   /** The model list file the user's Codex settings point to (model_catalog_json): Codex lists only its models. */
   fixedList?: string | null;
 };
-/** The picker's rows by maker. `openai` is empty when Codex is missing, signed out or not answering. */
-export type ModelGroups = { claude: ClaudeModel[]; openai: CodexModel[]; codex?: CodexInfo };
+/** What main knows about Antigravity itself, as `CodexInfo` for Codex: on this Mac, signed in (null: it has not
+ *  said), its version, and the plan it is signed in with ("Google AI Pro"; never an address). */
+export type AgyInfo = { installed: boolean; signedIn: boolean | null; version: string | null; method?: string | null; plan?: string | null };
+/** The picker's rows by maker. `openai` is empty when Codex is missing, signed out or not answering; `google` is
+ *  missing or empty unless Antigravity is on this Mac and signed in. */
+export type ModelGroups = { claude: ClaudeModel[]; openai: CodexModel[]; codex?: CodexInfo; google?: AgyModel[]; antigravity?: AgyInfo };
 /** How an account is paid for and where it comes from: a plan, a Console sign-in, an API key, or whatever the environment supplies. */
 export type AccountKind = 'plan' | 'console' | 'key' | 'external';
 export type AccountState = 'ok' | 'checking' | 'unknown' | 'signed-out' | 'expired' | 'mismatch' | 'missing' | 'locked' | 'invalid-key' | 'blocked';
@@ -46,6 +66,8 @@ export type AccountState = 'ok' | 'checking' | 'unknown' | 'signed-out' | 'expir
 export type Account = {
   id: string; engine: Engine; kind: AccountKind; label: string; email: string | null; org: string | null; plan: string | null;
   via: string | null; keyHint: string | null; state: AccountState; why: string | null; found: boolean;
+  /** Antigravity signed in through a Google Cloud project (`via: 'cloud'`): which project. Billed pay as you go, so no plan and no limits. */
+  project?: string | null;
 };
 /** What a change to the accounts answers: done (with the account's id, when one was added), or why not, in words
  *  a person can read. `error`: main could not handle the call at all. */
@@ -53,13 +75,15 @@ export type AccountReply = { ok?: boolean; id?: string; code?: string; message?:
 /** `active`: the account you chose per engine (null: as the tool finds it). `own`: the login the tool finds on its
  *  own, whatever is chosen (what a chat started with nothing chosen runs on). `inUse`: the one new chats really start
  *  on: `active`, else `own`. */
-export type AccountsState = { active: Record<Engine, string | null>; inUse: Record<Engine, string | null>; own: Record<Engine, string | null>; checking: boolean; list: Account[] };
-/** One window of a plan's limits: how full it is (0 to 100) and when it starts over (ms; null when not known). */
-export type UsageWindow = { key: string; label: string; percent: number; resetsAt: number | null };
+export type AccountsState = { active: ByEngine<string | null>; inUse: ByEngine<string | null>; own: ByEngine<string | null>; checking: boolean; list: Account[] };
+/** One window of a plan's limits: how full it is (0 to 100) and when it starts over (ms; null when not known).
+ *  `group`: which of the account's models the window counts, when it counts only some (Antigravity's "Gemini models",
+ *  "Claude and GPT models"). Windows of the same group are drawn together under its name. */
+export type UsageWindow = { key: string; label: string; percent: number; resetsAt: number | null; group?: string | null };
 /** Canopy's own count for an account billed per use, in dollars for either maker. `since`: when counting began (ms),
  *  while that is later than the first of this month. `chat`: the chat on screen, when it runs on this account.
- *  `unpriced`: tokens no price is known for (Codex, on a model that is not in Canopy's price list), which are shown
- *  as tokens beside the dollars; `models` names them, when they are known. Absent when every token has a price. */
+ *  `unpriced`: tokens excluded from the cost because their models have no known price. `models` names them when
+ *  available. Absent when every token has a price. */
 export type UsageCount = {
   unit: 'usd'; today: number; month: number; since: number | null; chat: number | null;
   unpriced?: { today: number; month: number; chat: number; models: string[] } | null;
@@ -80,6 +104,8 @@ export type UsageSection = {
 };
 /** One section per maker that has an account in use, Claude first. `checking`: the tools are still being asked who is signed in. */
 export type UsageView = { sections: UsageSection[]; checking: boolean };
+export type UsageHistoryRow = { day: string; engine: Engine; model: string; canopy: boolean; cost: number; tokens: number; input: number; cached: number; unpriced: number };
+export type UsageHistory = { rows: UsageHistoryRow[]; asOf: number; days: number };
 /** A sign-in that is open (src/core/signin.mjs): Claude Code's own, in a terminal in the window.
  *  `ready`: waiting for that terminal. `terminal`: handed to the Terminal app. `checking`: Claude Code is being asked
  *  who signed in. `account`: the one being signed in to again (null: a login that is not listed yet).
@@ -90,6 +116,35 @@ export type SignInState = {
   account: string | null; label: string | null; console: boolean; canSwitch: boolean; code: string | null; message: string | null;
   who: { label: string; email: string | null } | null;
 };
+/** Signing in to Antigravity: agy's own sign-in (`agy login`), as main runs it (src/agy-signin.mjs). `phase` is the
+ *  sheet, as Codex's: idle is no sheet; starting, waiting and checking are a sign-in under way; done and failed say how
+ *  it ended (`message`, and agy's own line in `detail` when it is fit to show). `mode`: how the one under way runs,
+ *  'browser' (agy opened Google's page) or 'code' (`agy login --no-browser`: the code Google shows is pasted into agy
+ *  through the sheet); `needsCode`: agy is asking for it now, and `message` then says why a code was not taken.
+ *  `canReopen`: main can open Google's page again (it keeps the page; the window never gets it). `plan`: the plan agy
+ *  is signed in with, once it is done. Never an address, never a token. */
+export type AgyLogin = {
+  phase: 'idle' | 'starting' | 'waiting' | 'checking' | 'done' | 'failed'; mode: 'browser' | 'code' | null; needsCode: boolean;
+  canReopen: boolean; message: string | null; detail: string | null;
+  installed: boolean; signedIn: boolean | null; canSignIn: boolean; signingOut: boolean; plan: string | null;
+  /** How agy is signed in: a Google account, or a Google Cloud project (`project`; pay as you go, no plan). */
+  via?: 'google' | 'cloud' | null; project?: string | null;
+};
+export type AgyLoginReply = Partial<AgyLogin> & { rev?: number; ok?: boolean; code?: string; error?: string };
+/** Signing in to Antigravity with a Google Cloud project, as main says it stands (src/agy-cloud-signin.mjs): agy's own
+ *  interactive screen runs in a terminal in the sheet. `phase`: idle is no sheet; starting (agy is asked who is signed
+ *  in), confirm (someone is: the sheet asks before replacing that sign-in), leaving (`agy logout`, as asked), ready
+ *  (the terminal can start agy: `attach`), running (agy's screen is up), checking (agy said signed in) are under way;
+ *  done and failed say how it ended. `current`: how agy is signed in, while confirm. `via`/`project`/`plan`: how it
+ *  is signed in once done (a Google account's plan, if that was picked in agy instead). Never an address. */
+export type AgyCloud = {
+  id: string | null;
+  phase: 'idle' | 'starting' | 'confirm' | 'leaving' | 'ready' | 'running' | 'checking' | 'done' | 'failed';
+  message: string | null;
+  current: { via: 'google' | 'cloud' | null; plan: string | null; project: string | null } | null;
+  via: 'google' | 'cloud' | null; project: string | null; plan: string | null;
+};
+export type AgyCloudReply = Partial<AgyCloud> & { rev?: number; ok?: boolean; code?: string; error?: string };
 /** Signing in to Codex, as main says it stands (src/core/accounts-codex-login.mjs). `phase` is the sheet: idle is no
  *  sheet; starting, waiting and checking are a sign-in under way; done and failed say how it ended (`message`, and
  *  Codex's own words in `detail`). `signedIn` null: Codex has not said. `canSignIn`: Codex is here and has no login
@@ -118,6 +173,16 @@ export type EnvInfo = {
   /** Codex, when it is installed: where, and the version it reported (null until it has answered). */
   codexPath?: string | null;
   codexVersion?: string | null;
+  /** Antigravity (`agy`), the same way: where it is, its version, and whether it is
+   *  signed in (null: it has not said). Missing or empty: Antigravity is not on this Mac (lib/engine-registry.ts
+   *  `presentEngines`), and nothing of it shows but onboarding's offer and Settings' Install. */
+  agyPath?: string | null;
+  agyVersion?: string | null;
+  agySignedIn?: boolean | null;
+  agyVia?: 'google' | 'cloud' | null;
+  agyProject?: string | null;
+  /** The folder Antigravity keeps its setup in (`~/.gemini`), when main says. */
+  agyDir?: string;
   /** Settings: Canopy's version and log file, and the folders Claude Code and Codex keep their setup in. */
   appVersion?: string;
   logFile?: string;
@@ -132,14 +197,17 @@ export type ImageAttachment = { mediaType: string; data: string; name?: string }
 /** What main holds for a chat's message queue (src/chats.mjs), as of `v`. */
 export type QueueState = { queue: { id: number; text: string; images: ImageAttachment[] }[]; v: number };
 export type QueueReply = Partial<QueueState> & { ok?: boolean; removed?: boolean; moved?: boolean; error?: string };
+export type ChatPicks = { model?: string; effort?: string; fast?: boolean; ultracode?: boolean };
 export type LiveSession = {
   /** The chat's id in main, and the engine's event count when this snapshot was taken (events up to it are in the snapshot). */
   sid?: string; seq?: number;
   cwd: string; sessionId: string | null; busy: boolean; engine?: Engine;
   /** The account the chat is on: an account's id, or null for the login its tool finds on its own. */
   accountId?: string | null;
-  settings: { model?: string; permissionMode?: string; effort?: string; fast?: boolean; codeMode?: boolean };
+  settings: ChatPicks & { permissionMode?: string; codeMode?: boolean };
   pending: CanopyEvent[]; history: CanopyEvent[]; meta?: CanopyEvent | null;
+  /** Live events through seq, including text Codex has not saved to history yet. */
+  turn?: CanopyEvent[];
   /** The messages waiting behind the chat's turn, and the version of that queue. */
   queue?: QueueState['queue']; queueV?: number;
 };
@@ -150,6 +218,7 @@ export type EditReply = { ok?: boolean; id?: string; fresh?: boolean; first?: bo
  *  `{ kind: 'earlier', cursor }`: where the next page begins. A chat that is read whole answers no events. */
 export type EarlierReply = { events?: CanopyEvent[]; error?: string } | null;
 /** The files Claude changed since a message (what "also undo" would put back). */
+export type FileAppsResult = { apps: Record<string, string>; canceled?: boolean } | { error: string };
 export type EditPreview = { files: string[]; insertions: number; deletions: number } | null;
 export type Answer =
   | { action: 'allow' | 'always' | 'deny'; message?: string }
@@ -189,8 +258,13 @@ export type UpkeepStatus = {
   note?: { kind: 'updated' | 'repaired'; from: string; to: string } | { kind: 'drift'; label: string } | null;
   /** The same status for the user's Codex, with its own `note` (`engineVersion` there is the oldest Codex Canopy
    *  works with). Null without Codex on this Mac. */
-  codex?: Omit<UpkeepStatus, 'codex'> | null;
+  codex?: Omit<UpkeepStatus, 'codex' | 'antigravity'> | null;
+  /** The same for Antigravity (`agy update`; `engineVersion` is the oldest agy Canopy works with). Null or missing
+   *  without Antigravity on this Mac. */
+  antigravity?: Omit<UpkeepStatus, 'codex' | 'antigravity'> | null;
 };
+/** Which tool's upkeep a call is about, other than Claude Code's (left out). */
+export type UpkeepWhich = 'codex' | 'antigravity';
 
 /** Canopy's own updates, as main keeps them (src/core/app-update.mjs).
  *  `supported` false: this copy never updates itself (`off` says why: run from source, an automated run).
@@ -229,10 +303,24 @@ export type TelemetryEvent = { event: string; ts: number | null; props: Record<s
  *  `replaced` is what the note said before a later save took its place. */
 export type MemoryNote = {
   id: string; title: string; text: string; scope: 'me' | 'project'; project: string | null;
+  basis?: 'standing' | 'explicit' | 'correction' | 'edited' | 'repeated'; trigger?: string;
   source: 'user-said' | 'model-noticed'; engine: Engine | null; created: number; updated: number; replaced?: string | null;
 };
 
+export type SideQuestionView = {
+  version: number;
+  history: { question: string; response: string }[];
+  pending: string | null;
+  error: { question: string; message: string } | null;
+};
+export type SideQuestionTarget = { sid: string | null; sessionId: string; engine: Engine };
+export type SideQuestionAction = 'read' | 'ask' | 'clear' | 'cancel';
+
+export type RemoteControlReply = { ok: boolean; on?: boolean; url?: string | null; code?: string; message?: string };
+
 export interface CanopyApi {
+  sideQuestion?(input: SideQuestionTarget & { action: SideQuestionAction; question?: string }): Promise<SideQuestionView | { error: string }>;
+  onSideQuestion?(listen: (event: { sessionId: string; engine: Engine; view: SideQuestionView }) => void): () => void;
   /** True only when Canopy runs from source: the Playground and ?mock= exist only then. */
   dev?: boolean;
   init(): Promise<EnvInfo>;
@@ -240,38 +328,56 @@ export interface CanopyApi {
   /** Turn on Canopy's notifications (src/main.mjs notifications:enable). Missing in the design harness. */
   enableNotifications?(): Promise<{ ok: true; pending?: boolean } | { error: string; settings?: boolean }>;
   pickFolder(): Promise<string | null>;
-  previewChatImport(day: string, archived: string[]): Promise<{ token: string; counts: { claude: number; codex: number; existing: number }; issues: Engine[] } | { error: string }>;
+  previewChatImport(day: string, archived: string[]): Promise<{ token: string; counts: ByEngine<number> & { existing: number }; issues: Engine[] } | { error: string }>;
   importChats(token: string): Promise<{ added: number } | { error: string }>;
-  listSessions(cwd?: string): Promise<SessionSummary[] | { error: string }>;
+  listSessions(cwd?: string, pinned?: string[]): Promise<SessionSummary[] | { error: string }>;
   listFiles(cwd: string): Promise<string[] | { error: string }>;
   listProjects(): Promise<string[]>;
   pickFiles(cwd?: string): Promise<{ images: ImageAttachment[]; paths: string[] }>;
   /** Where a dropped or pasted file lives on disk (Electron's webUtils), or null when it has none. */
   pathForFile?(file: File): string | null;
+  addProject(dir: string): Promise<string[]>;
   removeProject(dir: string): Promise<string[]>;
   reorderProjects?(dirs: string[]): Promise<string[]>;
   forkChat?(opts: { id: string; cwd: string | null; before?: string; segment?: string }): Promise<{ id: string; cwd: string; draft: { text: string; images: ImageAttachment[] } | null } | { error: string }>;
   rename(id: string, title: string, cwd?: string): Promise<unknown>;
   mcpStatus(): Promise<{ name: string; status: string }[] | { error: string }>;
+  /** A connector's sign-in, started by the running Claude Code; main opens `authUrl` in the browser. */
+  mcpSignIn?(name: string): Promise<{ ok: boolean; authUrl?: string | null; waiting?: boolean; code?: string; message?: string }>;
   gitInfo(cwd: string): Promise<{ branch: string | null; repo?: string | null; remote?: string | null }>;
   reveal(path: string): Promise<unknown>;
   stopTask?(taskId: string): Promise<{ ok: boolean; message?: string }>;
+  /** /rc: Remote Control for this chat. `url` is the chat's page on claude.ai. */
+  remoteControl?(on: boolean, name?: string): Promise<RemoteControlReply>;
   chatTotals?(cwd?: string | null, sessionId?: string | null): Promise<{ cost: number; agentCost?: number; workMs: number; linesAdded: number; linesRemoved: number } | null>;
   /** A background agent's steps in words, from its transcript (the agent's id is its task's id). */
-  agentSteps?(cwd: string | null, sessionId: string | null, agentId: string): Promise<{ steps: { text: string; at: number | null }[]; total: number; startedAt: number | null; lastAt: number | null; result: string | null } | null>;
+  agentSteps?(cwd: string | null, sessionId: string | null, agentId: string, detailId?: string): Promise<AgentActivity | null>;
   workflowAgents?(cwd: string | null, sessionId: string, taskId: string): Promise<{ run: string; phases?: string[]; agents: { key: string; label: string; phase: string | null; done: boolean; agentId?: string; result?: string; steps?: number; tool?: string | null; detail?: string; startedAt?: number | null; lastAt?: number | null }[] } | null>;
+  fileApps?: {
+    list(): Promise<FileAppsResult>;
+    set(extension: string, action: 'choose' | 'reset'): Promise<FileAppsResult>;
+  };
   openPath(path: string, cwd?: string | null, reveal?: boolean): Promise<{ ok: boolean; missing?: string; error?: string; path?: string }>;
   /** A picture on disk that a step looked at (PNG, JPEG, GIF or WebP, by its bytes); `missing` when it is gone or is not one. */
   readImage?(path: string, cwd?: string | null): Promise<{ mediaType: string; data: string } | { missing: true } | { error: string }>;
   /** A file's Quick Look preview as a PNG data URL, or null when it has none (src/main.mjs). */
   fileThumb?(path: string, cwd?: string | null): Promise<string | null>;
+  /** Document preview (src/preview.mjs): the files a chat made, shown beside it. */
+  preview?: {
+    files(list: { path: string; named?: boolean }[], cwd: string | null, since: number): Promise<PreviewFile[] | { error: string }>;
+    versions(file: string): Promise<PreviewVersion[] | { error: string }>;
+    office(file: string): Promise<string | null | { error: string }>;
+    text(file: string): Promise<{ text: string; cut: boolean } | null | { error: string }>;
+    watch(file: string | null): Promise<boolean | { error: string }>;
+    onChanged(fn: (p: { path: string; mtime: number | null }) => void): () => void;
+  };
   attach(permissionMode?: string): Promise<LiveSession | null | { error: string }>;
   /** The chat on screen as the engine has it now (like attach, but nothing is restarted or closed for it). */
   snapshot?(): Promise<LiveSession | null | { error: string }>;
   /** "Show earlier": the turns just older than the ones a very long chat opened with, from where `cursor` says. */
   earlier?(sessionId: string | null, cwd: string | null, cursor: string): Promise<EarlierReply>;
   /** Every reply says which `engine` the chat really runs on: trust it over what was asked for. */
-  open(cwd: string, resume: string | null, opts?: OpenOpts): Promise<{ ok?: boolean; sid?: string; engine?: Engine; accountId?: string | null; reused?: boolean; live?: LiveSession; history?: CanopyEvent[]; defaults?: { mode: string }; error?: string;
+  open(cwd: string, resume: string | null, opts?: OpenOpts): Promise<{ ok?: boolean; sid?: string; engine?: Engine; accountId?: string | null; reused?: boolean; live?: LiveSession; history?: CanopyEvent[]; defaults?: { mode: string; picks?: ChatPicks }; error?: string;
     /** A Codex chat that another app has open: it is shown, and not started here (lib/held). */
     held?: import('./held').Held | null }>;
   /** The model picker's rows by maker; `onModelsChanged` says either list changed, so ask again. */
@@ -300,12 +406,14 @@ export interface CanopyApi {
   onChatDone?(cb: (e: { sid?: string }) => void): Unsub;
   onNewChat?(cb: () => void): Unsub;
   onAppError(cb: (msg: string) => void): Unsub;
+  onDevToggleSidebar?(cb: () => void): Unsub;
   onEngineUpdated?(cb: () => void): Unsub;
   chatsList?(): Promise<unknown[]>;
   /** Codex chats another app has open right now, by chat id (lib/held). */
   heldChats?(): Promise<Record<string, import('./held').Held>>;
   onHeldChats?(cb: (held: Record<string, import('./held').Held>) => void): Unsub;
   searchChats?(query: string): Promise<{ sessionId: string; cwd: string; role: 'you' | 'canopy'; at: number; uuid: string | null; snippet: string; match: { from: number; length: number } }[]>;
+  detachHome?(): Promise<{ ok?: boolean; error?: string }>;
   homeList?(): Promise<unknown[]>;
   homeDay?(): Promise<HomeDay>;
   onHomeStatus?(cb: (list: unknown[]) => void): Unsub;
@@ -365,10 +473,10 @@ export interface CanopyApi {
   };
   upkeep?: {
     status(): Promise<UpkeepStatus | null>;
-    /** `which`: 'codex' for Codex's "Check now" and its switch; left out, Claude Code's. */
-    check(which?: 'codex'): Promise<UpkeepStatus | null>;
-    setAuto(on: boolean, which?: 'codex'): Promise<UpkeepStatus | null>;
-    clearDrift(which?: 'codex'): Promise<UpkeepStatus | null>;
+    /** `which`: 'codex' or 'antigravity' for that tool's "Check Now" and its switch; left out, Claude Code's. */
+    check(which?: UpkeepWhich): Promise<UpkeepStatus | null>;
+    setAuto(on: boolean, which?: UpkeepWhich): Promise<UpkeepStatus | null>;
+    clearDrift(): Promise<UpkeepStatus | null>;
     onStatus(cb: (s: UpkeepStatus) => void): Unsub;
   };
   /** Open Chrome’s setup page for the shared background connector. */
@@ -398,11 +506,14 @@ export interface CanopyApi {
     deleteAccount?(): Promise<CanopyAccountView | { error: string }>;
     onChanged(cb: (v: CanopyAccountView) => void): Unsub;
   };
-  /** Onboarding's Setting Things Up: installs a missing tool with its maker's installer, then checks again. */
+  /** Onboarding's Setting Things Up: installs a missing tool with its maker's installer, then checks again.
+   *  Antigravity is only ever installed from a person's click (onboarding's Choose Other Providers, Settings). */
   setup?: {
     install(engine: Engine): Promise<{ ok: true; env: EnvInfo } | { error: string }>;
-    /** Whether the Claude / ChatGPT desktop apps are installed (never their logins). */
-    apps?(): Promise<{ claude: boolean; chatgpt: boolean } | { error: string }>;
+    /** Whether the Claude / ChatGPT / Antigravity desktop apps are installed (never their logins). */
+    apps?(): Promise<{ claude: boolean; chatgpt: boolean; antigravity?: boolean } | { error: string }>;
+    /** How an install that is running is getting on, for the bar under its row: bytes so far and in all (null: not known). */
+    onProgress?(cb: (p: { engine: Engine; done: number; total: number | null }) => void): Unsub;
   };
   /** Whether the first run (onboarding, then the tour) is behind you. */
   onboarding?: {
@@ -444,6 +555,7 @@ export interface CanopyApi {
    *  went away, so nothing more is read. */
   usage?: {
     get(opts?: { open?: boolean }): Promise<UsageView | { error: string }>;
+    history?(refresh?: boolean, days?: number): Promise<UsageHistory | { error: string }>;
     refresh(engine?: Engine): Promise<UsageView | { error: string }>;
     watch(on: boolean): Promise<unknown>;
     onChanged(cb: (v: UsageView) => void): Unsub;
@@ -476,10 +588,40 @@ export interface CanopyApi {
     signOut(confirmed: true): Promise<{ ok?: boolean; code?: string; message?: string; error?: string }>;
     onChanged(cb: (s: CodexLoginReply) => void): Unsub;
   };
+  /** Signing in to Antigravity: agy's own sign-in, run by main (`agy login`), shown in the sheet (agy-signin.tsx).
+   *  `start('browser')` has agy open Google's page; `start('code')` runs the no-browser sign-in instead (either one
+   *  switches a sign-in under way), and `code(text)` hands agy the code you pasted, written to agy and nowhere else.
+   *  `signOut` is sent only by the window's confirmation. */
+  agyLogin?: {
+    state(): Promise<AgyLoginReply>;
+    start(mode?: 'browser' | 'code'): Promise<AgyLoginReply>;
+    code(text: string): Promise<AgyLoginReply> | AgyLoginReply;
+    cancel(): Promise<AgyLoginReply>;
+    reopen?(): Promise<AgyLoginReply>;
+    dismiss?(): Promise<AgyLoginReply> | AgyLoginReply;
+    signOut(confirmed?: true): Promise<{ ok?: boolean; code?: string; message?: string; error?: string }>;
+    onState?(cb: (s: AgyLoginReply) => void): Unsub;
+    onChanged?(cb: (s: AgyLoginReply) => void): Unsub;
+  };
+  /** Signing in to Antigravity with a Google Cloud project: agy's own interactive screen, run by main in a terminal in
+   *  the sheet. `begin` opens it; `replace` is the sheet's "Continue" over a sign-in agy has now (it signs that one
+   *  out); `attach` starts agy once the terminal is up, and `input`/`resize`/`onData` pass straight between the two. */
+  agyCloud?: {
+    state(): Promise<AgyCloudReply>;
+    begin(): Promise<AgyCloudReply>;
+    replace(): Promise<AgyCloudReply>;
+    attach(id: string, cols: number, rows: number): Promise<{ ok: boolean; code?: string; error?: string }>;
+    input(id: string, data: string): void;
+    resize(id: string, cols: number, rows: number): void;
+    cancel(): Promise<AgyCloudReply>;
+    dismiss(): Promise<AgyCloudReply>;
+    onState(cb: (s: AgyCloudReply) => void): Unsub;
+    onData(cb: (id: string, data: string) => void): Unsub;
+  };
   /** Multi mode: chats in panes, each addressed by its own id (sid) rather than "the chat on screen". */
   pane?: {
     keepAlive?: boolean;
-    open(cwd: string, resume: string | null, opts?: OpenOpts): Promise<{ ok?: boolean; sid?: string; engine?: Engine; accountId?: string | null; reused?: boolean; live?: LiveSession; history?: CanopyEvent[]; defaults?: { mode: string }; error?: string;
+    open(cwd: string, resume: string | null, opts?: OpenOpts): Promise<{ ok?: boolean; sid?: string; engine?: Engine; accountId?: string | null; reused?: boolean; live?: LiveSession; history?: CanopyEvent[]; defaults?: { mode: string; picks?: ChatPicks }; error?: string;
     /** A Codex chat that another app has open: it is shown, and not started here (lib/held). */
     held?: import('./held').Held | null }>;
     shown(sids: string[], cached?: string[]): Promise<unknown>;
@@ -495,6 +637,7 @@ export interface CanopyApi {
     respond(sid: string, id: number, answer: Answer): Promise<unknown>;
     context(sid: string): Promise<{ totalTokens: number; maxTokens: number; percentage: number; limits?: import('./store').Limit[] } | null>;
     stopTask(sid: string, taskId: string): Promise<{ ok: boolean; message?: string }>;
+    remoteControl?(sid: string, on: boolean, name?: string): Promise<RemoteControlReply>;
     onClosed(cb: (x: { sid: string; sessionId: string | null }) => void): Unsub;
   };
   term: {
@@ -504,6 +647,14 @@ export interface CanopyApi {
     close(): Promise<unknown>;
     onData(cb: (d: string) => void): Unsub;
     onExit(cb: (info: { exitCode: number; sessionId: string | null }) => void): Unsub;
+  };
+  projectTerminal?: {
+    start(id: string, cwd: string, cols: number, rows: number): Promise<{ ok?: boolean; error?: string }>;
+    input(id: string, data: string): void;
+    resize(id: string, cols: number, rows: number): void;
+    close(id: string): Promise<unknown>;
+    onData(cb: (event: { id: string; data: string }) => void): Unsub;
+    onExit(cb: (event: { id: string; exitCode: number }) => void): Unsub;
   };
   /** Run in the chat: a shell block from a reply, in a terminal (src/run-ipc.mjs). Missing before a restart. */
   run?: {
@@ -523,3 +674,9 @@ declare global {
 /** `available` false: this copy of Canopy has no account of its own (a copy built from source). Missing from an older main: it has one. */
 export type CanopyAccountView = { available?: boolean; signedIn: boolean; signingIn: boolean; id: string | null; name: string | null; email: string | null; avatar: string | null };
 export const api = window.canopy;
+
+export type PreviewKind = 'pdf' | 'image' | 'office' | 'html' | 'markdown' | 'table' | 'text' | 'video' | 'audio';
+/** A showable file a turn made or changed (src/preview.mjs files()). `fresh`: changed since the turn began; `made`: new since then. */
+export type PreviewFile = { path: string; name: string; kind: PreviewKind; mtime: number; size: number; fresh: boolean; made: boolean };
+/** One kept version of a file, oldest first; the last is the file as it is now. `frame`: its canopy-preview:// address, for a page framed beside the chat. */
+export type PreviewVersion = { mtime: number; file: string; url: string; frame: string };

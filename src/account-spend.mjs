@@ -18,8 +18,13 @@
 // model with no known price is never priced: its tokens are handed back as tokens (`unpriced`). So are the tokens
 // counted before they were kept apart (`tokenDays`, `tokenChats`: one total, which no price fits).
 //
+// Antigravity, the same way, for an account added as a Gemini API key. The tokens are not kept here: Canopy's ledger
+// of agy turns (agy-activity.mjs) already has them, by model and kind, and they are priced when they are read, at
+// Google's list prices (core/agy-prices.mjs). A model with no known price comes back as `unpriced` tokens.
+//
 // The host says where state is kept, which account is the default one, and (for tests) how transcripts are read.
 // Nothing here touches Electron, and nothing exported throws.
+import { agyBillingOf, agyCost } from './core/agy-prices.mjs';
 import { codexCost } from './core/codex-prices.mjs';
 import { dayActivity, dayKey, spendByDay } from './day-activity.mjs';
 
@@ -52,6 +57,13 @@ function buckets(raw) {
     if (Object.keys(kept).length) out[day] = kept;
   }
   return out;
+}
+
+function sameBucket(a, b) {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  const ka = Object.keys(a), kb = Object.keys(b);
+  return ka.length === kb.length && ka.every((k) => a[k] === b[k]);
 }
 
 // A Codex turn's tokens, each counted once: [input, cached input, input written to the cache, output].
@@ -87,17 +99,46 @@ function useDays(raw) {
   return out;
 }
 
+// The dollars in one lot of Antigravity tokens ({ model: [input, cache read, cache write, output, thinking] }), and
+// the tokens no price is known for (thinking is inside the output, so it is not counted twice). Their models go in `models`.
+function priceAgy(byModel, at, models, billing) {
+  let usd = 0, tokens = 0;
+  for (const [model, use] of Object.entries(byModel)) {
+    const counts = use.slice(0, 4);
+    const cost = agyCost(model, counts, at, billing);
+    if (cost !== null) { usd += cost; continue; }
+    tokens += counts.reduce((n, x) => n + amount(x), 0);
+    if (model) models.add(model);
+  }
+  return { usd, tokens };
+}
+
+/** What one turn's usage so far ({ inputTokens, cacheReadInputTokens, cacheCreationInputTokens, outputTokens }) costs
+ *  on an Antigravity model, in dollars: 0 when the model has no known price. */
+export function agyUsageCost(model, usage, at, billing) {
+  if (!isPlain(usage) || typeof model !== 'string' || !model) return 0;
+  const use = [usage.inputTokens, usage.cacheReadInputTokens, usage.cacheCreationInputTokens, usage.outputTokens, usage.thinkingTokens].map((n) => amount(n));
+  return priceAgy({ [model]: use }, at, new Set(), billing).usd;
+}
+
 export class AccountSpend {
   /**
    * @param {{
    *   load?: () => object | null | undefined, save?: (state: object) => unknown,   state.json's `accountSpend`
-   *   defaultAccount?: (engine: 'claude' | 'codex') => string | null,   the account the tool finds on its own
+   *   defaultAccount?: (engine: 'claude' | 'codex' | 'antigravity') => string | null,   the account the tool finds on its own
    *   configDir?: () => string | undefined,     Claude Code's folder (default: the one the shell points it at)
+   *   agyTurns?: () => { chat, account, model, to, use: number[] }[],   Antigravity's ledger of turns (AgyActivity.turns)
+   *   agyBegan?: () => number | null,           when that ledger began counting (ms)
    *   read?: { day: typeof dayActivity, days: typeof spendByDay },   the test seam
    *   now?: () => number, log?: (msg: string) => void,
    * }} deps
    */
-  constructor({ load, save, defaultAccount, configDir, read, now, log } = {}) {
+  #dirty = false;
+  #saveTimer = null;
+
+  constructor({ load, save, defaultAccount, configDir, read, agyTurns, agyBegan, now, log, coalesceMs = 0 } = {}) {
+    this.agyTurnsFn = typeof agyTurns === 'function' ? agyTurns : () => [];
+    this.agyBeganFn = typeof agyBegan === 'function' ? agyBegan : () => null;
     this.saveFn = typeof save === 'function' ? save : () => {};
     this.defaultFn = typeof defaultAccount === 'function' ? defaultAccount : () => null;
     this.configDir = typeof configDir === 'function' ? configDir : () => undefined;
@@ -105,9 +146,9 @@ export class AccountSpend {
     this.now = typeof now === 'function' ? now : Date.now;
     this.logFn = typeof log === 'function' ? log : () => {};
     this.loadFn = typeof load === 'function' ? load : () => null;
+    this.coalesceMs = Number.isFinite(coalesceMs) && coalesceMs > 0 ? coalesceMs : 0;
     this.loaded = null;  // what is kept, read from the host on first use (see `state`)
     this.settling = null;
-    this.saved = null;   // the JSON last handed to the host
   }
 
   // What is kept, read once, on first use, field by field. What cannot be read starts counting from today.
@@ -195,8 +236,10 @@ export class AccountSpend {
     const day = await this.read.day({ since: startOfDay(now), now, configDir: this.configDir(), attribute: this.attribute });
     const today = dayKey(now);
     const counted = buckets({ [today]: day?.byAccount })[today];
+    const prev = this.state.days[today];
     if (counted) this.state.days[today] = counted; else delete this.state.days[today];
-    this.#save();
+    const pruned = this.#prune();
+    if (!sameBucket(prev, counted) || pruned) this.#save();
     return { unit: 'usd', today: this.#of(counted, account, 'claude'), month: this.#month(this.state.days, account, 'claude', now), since: this.#since(now) };
   }
 
@@ -298,6 +341,39 @@ export class AccountSpend {
     return account === this.#found(engine) ? [account, UNNAMED] : [account];
   }
 
+  // ---- Antigravity: dollars, worked out from tokens ----
+
+  /**
+   * What an account has spent on Antigravity, at list prices: { unit: 'usd', today, month, since }, as counted so far
+   * (Canopy's ledger, so chats run in a terminal are not in it). With tokens that have no known price, also
+   * `unpriced: { today, month, models }`. No reading of agy, no waiting.
+   */
+  agy(account) {
+    const now = this.now();
+    const first = startOfMonth(now), today = dayKey(now);
+    const ids = new Set(this.#ids(account, 'antigravity'));
+    const sum = { today: 0, month: 0 }, loose = { today: 0, month: 0 }, models = new Set();
+    for (const t of this.#agyTurns()) {
+      if (t.to < first || !ids.has(t.account)) continue;
+      const p = priceAgy({ [t.model]: t.use }, t.to, models, agyBillingOf(t.account, t.billing, t.model));
+      sum.month += p.usd; loose.month += p.tokens;
+      if (dayKey(t.to) === today) { sum.today += p.usd; loose.today += p.tokens; }
+    }
+    const began = amount(this.agyBeganFn());
+    return { unit: 'usd', ...sum, since: began > first ? began : null, ...(loose.month > 0 && { unpriced: { ...loose, models: [...models].sort() } }) };
+  }
+
+  /** One Antigravity chat, as counted so far: { amount, unpriced }, or null when nothing has been. */
+  agyChat(chatId) {
+    const mine = this.#agyTurns().filter((t) => t.chat === chatId && t.use.some(Boolean));
+    if (!mine.length) return null;
+    let usd = 0, tokens = 0;
+    for (const t of mine) { const p = priceAgy({ [t.model]: t.use }, t.to, new Set(), agyBillingOf(t.account, t.billing, t.model)); usd += p.usd; tokens += p.tokens; }
+    return { amount: usd, unpriced: tokens };
+  }
+
+  #agyTurns() { try { const l = this.agyTurnsFn(); return Array.isArray(l) ? l : []; } catch { return []; } }
+
   // ---- internals ----
 
   #found(engine) { try { return name(this.defaultFn(engine)) || null; } catch { return null; } }
@@ -320,28 +396,55 @@ export class AccountSpend {
     return s && s > dayKey(startOfMonth(now)) ? dayStart(s) : null;
   }
 
+  /** Coalesce bursty saves across `ms` milliseconds (`0`: write synchronously on each change). */
+  coalesce(ms) {
+    this.coalesceMs = Number.isFinite(ms) && ms > 0 ? ms : 0;
+    return this;
+  }
+
+  /** Flush any pending coalesced save immediately (e.g. before app quit). */
+  flush() {
+    if (this.#saveTimer) { clearTimeout(this.#saveTimer); this.#saveTimer = null; }
+    if (!this.#dirty) return;
+    this.#dirty = false;
+    this.#write();
+  }
+
+  #prune() {
+    const st = this.state;
+    const oldest = dayKey(addDays(startOfDay(this.now()), -KEEP_DAYS));
+    let changed = false;
+    for (const field of ['days', 'tokenDays', 'codexDays']) {
+      for (const day of Object.keys(st[field])) if (day < oldest) { delete st[field][day]; changed = true; }
+    }
+    // A chat not opened in Canopy for that long has no reply in any day still kept.
+    for (const [id, c] of Object.entries(st.chats)) if (c.seen < oldest) { delete st.chats[id]; changed = true; }
+    // Past the cap, the ones unused the longest go first.
+    const drop = (map, max, age) => {
+      const ids = Object.keys(map);
+      if (ids.length <= max) return;
+      const oldestFirst = ids.sort((a, b) => { const x = age(map[a]), y = age(map[b]); return x < y ? -1 : x > y ? 1 : 0; });
+      for (const id of oldestFirst.slice(0, ids.length - max)) { delete map[id]; changed = true; }
+    };
+    drop(st.chats, MAX_CHATS, (c) => c.seen);
+    drop(st.tokenChats, MAX_TOKEN_CHATS, (c) => c.at);
+    drop(st.codexChats, MAX_TOKEN_CHATS, (c) => c.at);
+    return changed;
+  }
+
   #save() {
+    this.#dirty = true;
+    if (!(this.coalesceMs > 0)) { this.flush(); return; }
+    if (this.#saveTimer) return;
+    this.#saveTimer = setTimeout(() => this.flush(), this.coalesceMs);
+    this.#saveTimer.unref?.();
+  }
+
+  #write() {
     try {
-      const st = this.state;
-      const oldest = dayKey(addDays(startOfDay(this.now()), -KEEP_DAYS));
-      for (const field of ['days', 'tokenDays', 'codexDays']) for (const day of Object.keys(st[field])) if (day < oldest) delete st[field][day];
-      // A chat not opened in Canopy for that long has no reply in any day still kept.
-      for (const [id, c] of Object.entries(st.chats)) if (c.seen < oldest) delete st.chats[id];
-      // Past the cap, the ones unused the longest go first.
-      const drop = (map, max, age) => {
-        const ids = Object.keys(map);
-        if (ids.length <= max) return;
-        const oldestFirst = ids.sort((a, b) => { const x = age(map[a]), y = age(map[b]); return x < y ? -1 : x > y ? 1 : 0; });
-        for (const id of oldestFirst.slice(0, ids.length - max)) delete map[id];
-      };
-      drop(st.chats, MAX_CHATS, (c) => c.seen);
-      drop(st.tokenChats, MAX_TOKEN_CHATS, (c) => c.at);
-      drop(st.codexChats, MAX_TOKEN_CHATS, (c) => c.at);
-      const json = JSON.stringify(st);
-      if (json === this.saved) return; // counted again and nothing moved: nothing to write
-      this.saved = json;
+      this.#prune();
       // A copy: the host keeps what it is handed, and this object goes on changing.
-      Promise.resolve(this.saveFn(JSON.parse(json))).catch((err) => this.log(`save failed: ${err?.message ?? err}`));
+      Promise.resolve(this.saveFn(structuredClone(this.state))).catch((err) => this.log(`save failed: ${err?.message ?? err}`));
     } catch (err) { this.log(`save failed: ${err?.message ?? err}`); }
   }
 }

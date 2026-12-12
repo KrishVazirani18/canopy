@@ -12,7 +12,7 @@
 //
 // What the window sees is chosen in the address, so one server shows every state:
 //
-//   ?chat=claude|codex       which maker the chat on screen runs on (default claude)
+//   ?chat=claude|codex|antigravity   which maker the chat on screen runs on (default claude)
 //   &started=1               the chat has a conversation in it (the other maker's rows then open a new chat)
 //   &codex=ok|missing|signedout|silent    is Codex there (default ok). ok lists the OpenAI models recorded from a
 //                            real Codex (src/core/test/fixtures/codex-meta.jsonl); the others list none
@@ -52,11 +52,32 @@
 //                            began. unpriced: the same some days on, with a Codex model Canopy has no price for.
 //                            plan: a Claude Max plan, 34% into its week (Home's Today line then says that, not dollars).
 //                            mixed: that plan beside an OpenAI API key billed per use
+//   &agy=signedin|signedout|missing|update|old   Antigravity (agy) on this Mac (left out: not there, and nothing of it
+//                            shows but onboarding's offer and Settings' Install). signedin lists sample Antigravity models
+//                            (Gemini's, and Claude's through a Google plan); signedout lists none and its login says so;
+//                            missing is the same as leaving it out; update and old are signedin with Canopy updating agy,
+//                            or agy older than Canopy needs. &agyLogin=waiting|code|failed|done opens its sign-in sheet in
+//                            that state; a sign-in started from the window waits 2.4 s in the browser, then is done
+//                            (&agyLogin=hold: it waits until __harness.agyLogin({ phase: 'done' })); in the code sign-in
+//                            a code of "bad" is refused, any other taken. &agyCloud=confirm|cloud|done|plan|failed opens the
+//                            Google Cloud sign-in's sheet in that state (cloud: agy's own screen, a stand-in drawn in the
+//                            terminal: arrow keys and Return pick, and the last Return signs in; done: through a project;
+//                            plan: a Google plan was picked inside agy instead). A Cloud sign-in started from the window
+//                            asks first when agy is signed in (&agy=signedin), then shows that screen. &agyInstall=fail:
+//                            Settings' or onboarding's Install stops partway, as a lost connection would
+//                            &agy=cloud: agy signed in through a Google Cloud project (pay as you go: "Google Cloud", project
+//                            sample-antigravity, no plan, no limits), with the nine Gemini models that project lists
+//                            (&usage=cloud shows the Usage tab with that account beside a Claude plan)
+//   &usage=agy|agyout        the Usage popover with a plan for each of the three makers (agyout: Antigravity signed out)
+//   &sideDelay=1600          (with started=1) how long a side question (/btw) takes to answer, in ms. A question with
+//                            "fail" in it ends in an error instead
 //   &queue=3                 the chat on screen is working, with that many messages waiting behind its turn (drag
 //                            one by its arrow to change the order)
 //   &theme=paper|paper-dark|light|dark|system   (default: Paper)
-//   &playground=widgets-next       open a Playground mock
+//   &playground=document-preview   open a Playground mock
 //   &packaged=1              the window as a packaged Canopy has it: no Playground (⌘⇧P, the palette), and ?mock= is ignored
+//   &preview=1               (with started=1) a chat that made a case study PDF, kept in two versions: its card opens
+//                            the document preview beside the chat (src/preview.mjs stands in; the PDFs are made here)
 //   &multiCheck=1&turns=60   mode-switch diagnostics with a longer conversation
 //   &chats=9                 that many more saved chats in the list (made-up titles, in this project and another), so an
 //                            empty Multi mode pane has chats to search and put in it
@@ -73,6 +94,8 @@
 //   __harness.fire(ch, …)      any message from main by its stand-in channel ('signin.onState', …)
 //   __harness.setHeld(app)     the chat on screen is open in that app now (null: it was closed there), as main says it
 //   __harness.data             the rows and the Codex info in use
+//   __harness.agyLogin(patch)  agy's sign-in moves on, as main would say it ({ phase: 'done', plan: 'Google AI Pro' })
+//   __harness.agyCloud(patch)  the Google Cloud sign-in moves on, as main would say it ({ phase: 'done', via: 'cloud', … })
 //
 // Example, with any browser or browser-automation tool:
 //   open 'http://127.0.0.1:5199/?chat=codex&started=1&theme=dark', click the model chip, and take a screenshot
@@ -110,6 +133,35 @@ function recordedOpenai() {
   }));
 }
 
+// Antigravity's picker as main would hand it out (models:list `google`): Gemini's own, and the Claude models a Google
+// plan runs through Antigravity. Made up for the window (no list was recorded off a signed-in agy); agy's thinking
+// levels are its effort.
+const AGY = [
+  ['gemini-4-neon', 'Gemini 4 Neon', 'Google’s most capable model for agentic coding', ['low', 'high'], 'high', true],
+  ['gemini-4-carbon', 'Gemini 4 Carbon', 'Fast and capable for everyday work', ['low', 'high'], 'high', false],
+  ['gemini-3.8-flash', 'Gemini 3.8 Flash', 'Fastest for quick answers', ['low', 'high'], 'low', false],
+  ['claude-opus-5-5', 'Claude Opus 5.5', 'Anthropic’s model, on your Google plan', ['low', 'medium', 'high'], 'high', false],
+  ['claude-sonnet-5-5', 'Claude Sonnet 5.5', 'Anthropic’s model, on your Google plan', ['low', 'medium', 'high'], 'medium', false],
+].map(([value, displayName, description, levels, defaultEffort, isDefault]) => ({
+  value, displayName, description, engine: 'antigravity', maker: 'google', supportsEffort: true, supportedEffortLevels: levels, effortsKnown: true, defaultEffort, supportsFastMode: false, isDefault,
+}));
+
+// What `agy models` lists on a Google Cloud project (agy 1.5.29): the level is a separate option on the base id, and
+// Orchestrator has none. No Claude or GPT model is offered. Names and blurbs are made up for the window.
+const AGY_CLOUD = [
+  ['gemini-4-neon', 'Gemini 4 Neon', 'Google’s most capable model for agentic coding', ['low', 'medium', 'high', 'xhigh'], 'high', true],
+  ['gemini-4-carbon', 'Gemini 4 Carbon', 'Fast and capable for everyday work', ['low', 'medium', 'high'], 'high', false],
+  ['gemini-4-hydrogen', 'Gemini 4 Hydrogen', 'Quick and light', ['low', 'medium', 'high'], 'high', false],
+  ['gemini-4-argon', 'Gemini 4 Argon', 'Balanced for long tasks', ['low', 'medium', 'high'], 'high', false],
+  ['gemini-3.8-flash', 'Gemini 3.8 Flash', 'Fastest for quick answers', ['low', 'medium', 'high'], 'low', false],
+  ['gemini-3.7-flash', 'Gemini 3.7 Flash', 'Fast, an earlier Flash', ['low', 'medium', 'high'], 'low', false],
+  ['gemini-3.6-flash', 'Gemini 3.6 Flash', 'Fast, an earlier Flash', ['low', 'medium', 'high'], 'low', false],
+  ['gemini-3.1-pro', 'Gemini 3.1 Pro', 'Deeper reasoning, a little slower', ['low', 'high'], 'high', false],
+  ['gemini-pro-orchestrator', 'Orchestrator', 'Plans the work and hands it to other models', [], null, false],
+].map(([value, displayName, description, levels, defaultEffort, isDefault]) => ({
+  value, displayName, description, engine: 'antigravity', maker: 'google', supportsEffort: levels.length > 0, supportedEffortLevels: levels, effortsKnown: true, defaultEffort, supportsFastMode: false, isDefault,
+}));
+
 // Runs in the page, before the window's own code. Everything it needs comes in as `data`.
 function bridge(data) {
   const q = new URLSearchParams(location.search);
@@ -133,9 +185,17 @@ function bridge(data) {
       : codexState === 'silent' ? { installed: true, signedIn: null, version: '0.153.4', method: null }
       : { installed: true, signedIn: true, version: '0.153.4', method: q.get('method') || 'apiKey' },
   };
+  // Antigravity, as &agy says (left out: not on this Mac).
+  let agyState = ['signedin', 'signedout', 'update', 'old', 'cloud'].includes(q.get('agy')) ? q.get('agy') : null;
+  const agyIn = () => !!agyState && agyState !== 'signedout';
+  const agyInfo = () => (agyState ? { installed: true, signedIn: agyIn(), version: agyState === 'old' ? '1.5.12' : '1.5.29', method: agyIn() ? 'oauth-personal' : null, plan: agyIn() ? (agyState === 'cloud' ? 'Google Cloud' : 'Google AI Pro') : null } : { installed: false, signedIn: null, version: null, method: null, plan: null });
+  groups.google = agyIn() ? (agyState === 'cloud' ? data.googleCloud : data.google) : [];
+  groups.antigravity = agyInfo();
   const wantCodex = q.get('chat') === 'codex' && groups.openai.length > 0;
+  const wantAgy = q.get('chat') === 'antigravity' && groups.google.length > 0;
   const started = q.get('started') === '1';
   if (wantCodex && !q.get('choices')) localStorage.setItem('canopy.choices', JSON.stringify({ engine: 'codex' }));
+  if (wantAgy && !q.get('choices')) localStorage.setItem('canopy.choices', JSON.stringify({ engine: 'antigravity' }));
 
   const listeners = {};
   const on = (channel) => (cb) => { (listeners[channel] ??= new Set()).add(cb); return () => listeners[channel].delete(cb); };
@@ -145,7 +205,7 @@ function bridge(data) {
   const sid = 'harness-chat';
   const sessionId = started ? '11111111-2222-4333-8444-555555555555' : null;
   const cwd = '/tmp/harness-project';
-  let engine = wantCodex ? 'codex' : 'claude';
+  let engine = wantCodex ? 'codex' : wantAgy ? 'antigravity' : 'claude';
   // Open in another app, in main's own words (src/codex-held.mjs): { [chat id]: { app, line, text } }.
   const heldBy = (app) => (app && sessionId ? { [sessionId]: { app, line: data.held.line.replace('{app}', app), text: data.held.text.replace('{app}', app) } } : {});
   let held = wantCodex ? heldBy(q.get('held')) : {};
@@ -201,11 +261,30 @@ function bridge(data) {
       { kind: 'assistant-text', text: `### Helper ${i + 1}\n\nThe callers now use \`readRows\`.\n\n- Preserves the existing return type.\n- Handles missing entries.\n\n\`\`\`ts\nexport const readRows = (rows: string[]) => rows.filter(Boolean);\n\`\`\``, at: Date.now() - (count - i) * 60000 + 1000, history: true },
     ]).flat());
   }
+  // &preview=1 (with &started=1): two turns that wrote and then reworked case-study.pdf (renderer/src/lib/preview.ts).
+  if (started && q.has('preview')) {
+    const t = Date.now() - 300000;
+    history.splice(0, history.length,
+      { kind: 'user-text', text: 'Turn my notes into a one-page case write-up, as a PDF.', at: t, history: true },
+      { kind: 'assistant-text', text: 'Done: `case-study.pdf` has the situation, the sizing, three options and a recommendation.', at: t + 40000, history: true },
+      { kind: 'user-text', text: 'Make the recommendation punchier. Lead with the answer.', at: t + 120000, history: true },
+      { kind: 'assistant-text', text: 'The recommendation in `case-study.pdf` now leads with the answer and gives the three reasons in one sentence.', at: t + 160000, history: true });
+  }
+  const previewStub = !q.has('preview') ? null : (() => {
+    const base = Date.now() - 300000;
+    const versions = [1, 2].map((n) => ({ mtime: base + n * 100000, file: `/Users/test/Documents/case-study-v${n}.pdf`, url: `${location.origin}/__sample/case-v${n}.pdf`, frame: `${location.origin}/__sample/case-v${n}.pdf` }));
+    return {
+      files: async (list) => list.filter((x) => /case-study\.pdf$/.test(x.path)).map(() => ({ path: '/Users/test/Documents/case-study.pdf', name: 'case-study.pdf', kind: 'pdf', mtime: versions[1].mtime, size: 20000, fresh: true, made: false })),
+      versions: async () => versions,
+      office: async () => null, text: async () => null, watch: async () => true,
+      onChanged: on('preview.onChanged'),
+    };
+  })();
   // &switched=1 (with &started=1): the chat switched maker after its first turn, and went on there (src/handoffs.mjs).
   if (started && q.has('switched')) {
     const at = Date.now() - 40000;
-    const to = engine === 'codex' ? { engine: 'codex', model: 'GPT-6.1 Sol' } : { engine: 'claude', model: 'Opus 5.5' };
-    const from = engine === 'codex' ? { engine: 'claude', model: 'Opus 5.5' } : { engine: 'codex', model: 'GPT-6.1 Sol' };
+    const to = engine === 'codex' ? { engine: 'codex', model: 'GPT-6.1 Sol' } : engine === 'antigravity' ? { engine: 'antigravity', model: 'Gemini 4 Neon' } : { engine: 'claude', model: 'Opus 5.5' };
+    const from = engine === 'claude' && q.get('switched') === 'antigravity' ? { engine: 'antigravity', model: 'Gemini 4 Neon' } : engine === 'codex' || engine === 'antigravity' ? { engine: 'claude', model: 'Opus 5.5' } : { engine: 'codex', model: 'GPT-6.1 Sol' };
     history.push(
       { kind: 'handoff', dir: 'switch', at, from: { id: 'harness-before', ...from }, to: { id: sessionId, ...to } },
       { kind: 'user-text', text: 'Add a test for the new name too.', at: at + 1000, uuid: 'u-after', history: true },
@@ -226,7 +305,7 @@ function bridge(data) {
   const forgotten = { id: 'note09', title: 'TypeScript first', text: 'Prefers TypeScript over JavaScript for any new file, in any project.', scope: 'me', project: null, source: 'user-said', engine: 'claude', created: Date.now() - 9 * 86400000, updated: Date.now() - 9 * 3600000, replaced: null };
   const memoryTrash = new Map(memoryNotes?.length >= 2 && started ? [[forgotten.id, forgotten]] : []);
   let memoryOn = true;
-  let memoryBridge = q.get('bridge') !== '0'; // on unless the user turns it off
+  let memoryBridge = q.get('bridge') === '1'; // native provider memory is opt-in
   const memory = memoryNotes && {
     get: async () => ({ on: memoryOn, bridge: memoryBridge }), set: async (on) => { memoryOn = !!on; return { on: memoryOn, bridge: memoryBridge }; },
     bridge: async (on) => { memoryBridge = !!on; return { on: memoryOn, bridge: memoryBridge }; },
@@ -258,10 +337,13 @@ function bridge(data) {
   }
   /** What a chat says about itself once it is open: Claude lists its models, an OpenAI chat names its model and effort. */
   const hello = (permissionMode = 'default') => {
-    if (engine === 'codex') {
-      const row = groups.openai.find((m) => m.isDefault) ?? groups.openai[0];
-      fire('session:event', { kind: 'init', sid, engine: 'codex', sessionId, model: row?.value ?? null, effort: row?.defaultEffort ?? null, permissionMode });
-      fire('session:event', { kind: 'meta', sid, engine: 'codex', sessionId, model: row?.value ?? null, effort: row?.defaultEffort ?? null, commands: [] });
+    if (engine === 'codex' || engine === 'antigravity') {
+      const list = engine === 'codex' ? groups.openai : groups.google;
+      const row = list.find((m) => m.isDefault) ?? list[0];
+      // agy reports its own commands (available_commands_update); Codex's are Canopy's own.
+      const commands = engine === 'antigravity' ? [{ name: 'compress', description: 'Summarize the conversation so far', argumentHint: '' }, { name: 'memory', description: 'Show or add to what Antigravity remembers', argumentHint: '' }] : [];
+      fire('session:event', { kind: 'init', sid, engine, sessionId, model: row?.value ?? null, effort: row?.defaultEffort ?? null, permissionMode });
+      fire('session:event', { kind: 'meta', sid, engine, sessionId, model: row?.value ?? null, effort: row?.defaultEffort ?? null, commands });
     } else {
       fire('session:event', { kind: 'init', sid, sessionId, model: 'claude-opus-5-5', permissionMode: 'default' });
       fire('session:event', { kind: 'meta', sid, sessionId, models: groups.claude, commands: [] });
@@ -300,15 +382,45 @@ function bridge(data) {
     ['Triage, not tabs', 'Every account', 'Nothing to learn'].forEach((t, i) => { const x = 110 + i * 360; g.fillStyle = '#16261d'; g.beginPath(); g.roundRect(x, 600, 340, 140, 18); g.fill(); g.font = '20px -apple-system, system-ui, sans-serif'; g.fillStyle = '#eef5f0'; g.fillText(t, x + 26, 646); el(x, 600, 340, 140, 'article', t, null, `.features article:nth-child(${i + 1})`); });
     return { data: c.toDataURL('image/jpeg', 0.9), width: W, height: H, url: 'http://localhost:3000/', elements };
   };
+  // Side questions (/btw), as src/core/side-questions.mjs answers them: pending, then an answer (or an error).
+  const sideChats = new Map();
+  const sideAnswer = (question) => /\blong\b/i.test(question)
+    ? ['It depends on where you sign in.', '', '1. **Claude subscription.** Pro or Max, through the browser. Usage counts against the plan.',
+      '2. **Console API key.** Billed per use, with a spend limit you set.', '3. **Codex.** A ChatGPT sign-in, or an OpenAI API key.', '',
+      'Each chat keeps the account it started with, so two chats can run on different accounts side by side.', '',
+      'Switching an account in Settings changes new chats only. A chat that is running keeps going on the account it had.'].join('\n')
+    : 'Both work. A Claude account signs in through the browser, and an API key from the Console is billed per use. Codex takes a ChatGPT sign-in or an OpenAI key.';
+  const sideQuestion = async ({ engine: e, sessionId: s, action, question }) => {
+    const key = `${e}:${s}`;
+    const entry = sideChats.get(key) ?? { view: { version: 0, history: [], pending: null, error: null }, timer: 0 };
+    sideChats.set(key, entry);
+    const publish = (patch) => {
+      entry.view = { ...entry.view, ...patch, version: entry.view.version + 1 };
+      fire('onSideQuestion', { engine: e, sessionId: s, view: entry.view });
+      return entry.view;
+    };
+    if (action === 'read') return entry.view;
+    if (action === 'cancel' || action === 'clear') { clearTimeout(entry.timer); return publish({ pending: null, error: null, ...(action === 'clear' && { history: [] }) }); }
+    if (entry.view.pending) return { error: 'A side question is already running.' };
+    entry.timer = setTimeout(() => publish(/fail/i.test(question)
+      ? { pending: null, error: { question, message: 'The side question timed out.' } }
+      : { pending: null, history: [...entry.view.history, { question, response: sideAnswer(question) }].slice(-20) }), Number(q.get('sideDelay')) || 1600);
+    return publish({ pending: question, error: null });
+  };
   const known = {
-    dev: q.get('dev') !== '0', // the Playground and ?mock= exist only in a run from source
+    dev: q.get('dev') !== '0',
+    sideQuestion, // the Playground and ?mock= exist only in a run from source
+    // Settings → Chats → Import past chats: a few of each tool's chats (Antigravity's while agy is here, as main counts them).
+    previewChatImport: async (day, archived) => { calls.push({ name: 'previewChatImport', args: [day, archived] }); return { token: 'harness-import', counts: { claude: 12, codex: 4, ...(agyState && { antigravity: 3 }), existing: 2 }, issues: [] }; },
+    importChats: async (token) => { calls.push({ name: 'importChats', args: [token] }); return { added: agyState ? 19 : 16 }; },
     widgetShot: async (sessionId, ref) => { calls.push({ name: 'widgetShot', args: [sessionId, ref] }); await new Promise((r) => setTimeout(r, 500)); return ref === 'look-demo' ? demoShot() : null; },
     init: async () => ({ claudePath: q.get('claude') === 'missing' ? null : '/usr/local/bin/claude', version: '2.5.0 (Claude Code)', auth: { loggedIn: !signedOut, method: signedOut ? null : 'claude.ai', org: null }, everSignedIn: !neverClaude, accounts: accountsNow, // as main sends them with app:init
       lastFolder: cwd, userName: 'Sam', chatsDir: '/tmp/harness-chats', home: '/tmp',
-      appVersion: '0.0.1', claudeDir: '/Users/sam/.claude', codexDir: '/Users/sam/.codex', codexPath: codexState === 'missing' ? null : '/opt/homebrew/bin/codex', codexVersion: groups.codex.version }),
+      appVersion: '0.0.1', claudeDir: '/Users/sam/.claude', codexDir: '/Users/sam/.codex', codexPath: codexState === 'missing' ? null : '/opt/homebrew/bin/codex', codexVersion: groups.codex.version,
+      ...(agyState && { agyPath: '/Users/sam/.local/bin/agy', agyVersion: groups.antigravity.version, agySignedIn: agyIn(), agyDir: '/Users/sam/.gemini', ...(agyState === 'cloud' && { agyVia: 'cloud', agyProject: 'sample-antigravity' }) }) }),
     recheck: async () => known.init(),
     attach: async () => q.has('playground') || paperWorkspace || queued.length ? { sid, cwd, engine, sessionId, busy: queued.length > 0, settings: {}, history: paperWorkspace ? history : [], pending: [], queue: queued, queueV: 1 } : null,
-    listSessions: async () => (sessionId ? [{ id: sessionId, title: 'Rename the helper', updated: Date.now(), branch: 'main', cwd, named: true, ...(engine === 'codex' && { engine: 'codex' }) }, ...(q.get('held') ? [other] : []), ...moreChats] : []),
+    listSessions: async () => (sessionId ? [{ id: sessionId, title: 'Rename the helper', updated: Date.now(), branch: 'main', cwd, named: true, ...(engine !== 'claude' && { engine }) }, ...(q.get('held') ? [other] : []), ...moreChats] : []),
     listProjects: async () => [cwd],
     listFiles: async () => [],
     gitInfo: async () => ({ branch: 'main' }),
@@ -350,9 +462,9 @@ function bridge(data) {
     },
     open: async (dir, resume, opts) => {
       // A new chat follows the maker asked for, as main does; with no Codex to run it, it is a Claude chat.
-      if (!resume && opts && typeof opts === 'object' && 'engine' in opts) engine = opts.engine === 'codex' && groups.openai.length ? 'codex' : 'claude';
+      if (!resume && opts && typeof opts === 'object' && 'engine' in opts) engine = opts.engine === 'codex' && groups.openai.length ? 'codex' : opts.engine === 'antigravity' && groups.google.length ? 'antigravity' : 'claude';
       else if (!resume && calls.filter((c) => c.name === 'open').length > 1) engine = 'claude';
-      const mode = engine === 'codex' ? opts?.permissionMode ?? 'default' : 'default';
+      const mode = engine !== 'claude' ? opts?.permissionMode ?? 'default' : 'default';
       setTimeout(() => hello(mode), 30);
       return { ok: true, sid, engine, history, defaults: { mode }, held: (resume && held[resume]) || null };
     },
@@ -392,10 +504,12 @@ function bridge(data) {
   });
   // A row Claude Code pins to an older release, and the one Canopy offers instead (src/core/upkeep.mjs `fixups`).
   const fixups = q.get('fixups') ? [{ from: 'claude-fable-5-1', was: '5.1', is: '5.2', to: { value: 'fable[1m]', displayName: 'Fable', resolvedModel: 'claude-fable-5-2' } }] : [];
-  let upkeepNow = { ...upkeepOf('2.5.0', q.get('claudeUp') || 'current', { drift: q.get('claudeDrift'), needs: '2.6.0', before: '2.4.0' }), fixups, codex: codexState === 'missing' ? null : upkeepOf('0.153.4', upMode) };
+  const agyUpkeep = () => (!agyState ? null : agyState === 'old' ? { ...upkeepOf('1.5.12', 'behind', { drift: null, needs: '1.5.22' }), lastCheck: { at: Date.now() - 2 * 60000, result: 'current', version: '1.5.12', detail: null, reason: 'launch' } }
+    : upkeepOf('1.5.29', agyState === 'update' ? 'updating' : q.get('agyUp') || 'current', { drift: null }));
+  let upkeepNow = { ...upkeepOf('2.5.0', q.get('claudeUp') || 'current', { drift: q.get('claudeDrift'), needs: '2.6.0', before: '2.4.0' }), fixups, codex: codexState === 'missing' ? null : upkeepOf('0.153.4', upMode), antigravity: agyUpkeep() };
   const quiet = { upkeep: {
     status: async () => upkeepNow, check: async () => upkeepNow, clearDrift: async () => upkeepNow, onStatus: on('upkeep:status'),
-    setAuto: async (v, which) => { upkeepNow = which === 'codex' ? { ...upkeepNow, codex: upkeepNow.codex && { ...upkeepNow.codex, autoUpdate: !!v } } : { ...upkeepNow, autoUpdate: !!v }; fire('upkeep:status', upkeepNow); return upkeepNow; },
+    setAuto: async (v, which) => { upkeepNow = which === 'codex' || which === 'antigravity' ? { ...upkeepNow, [which]: upkeepNow[which] && { ...upkeepNow[which], autoUpdate: !!v } } : { ...upkeepNow, autoUpdate: !!v }; fire('upkeep:status', upkeepNow); return upkeepNow; },
   } };
   // Canopy's own updates (src/core/app-update.mjs). Pressing a button moves the state on the way main would.
   const mustUpdate = { version: '0.1.2', message: 'This update fixes sign-in. Restart to continue.' };
@@ -427,9 +541,15 @@ function bridge(data) {
   const codexOwn = codexState !== 'ok' ? null
     : groups.codex.method === 'chatgpt' ? account('codex', { label: 'ChatGPT Pro', email: 'sam@example.com', plan: 'pro' })
     : account('codex', { kind: 'key', label: 'API key' });
+  // agy's own login (src/core/accounts-agy.mjs): named by its plan, with no address unless agy prints one. Listed signed
+  // out while agy says nobody is signed in, until it is signed out of here (then not listed at all).
+  let agyLeft = false;
+  const agyOwn = () => (agyState === 'cloud' ? account('antigravity', { id: 'antigravity-default', kind: 'external', label: 'Google Cloud', email: 'sam@example.com', via: 'cloud', project: 'sample-antigravity' })
+    : agyIn() ? account('antigravity', { id: 'antigravity-default', label: 'Google AI Pro', plan: 'Google AI Pro' })
+    : agyState && !agyLeft ? account('antigravity', { id: 'antigravity-default', label: 'Google account', state: 'signed-out' }) : null);
   const accountsNow = {
-    active: { claude: null, codex: null }, own: { claude: 'claude:default', codex: codexOwn?.id ?? null }, inUse: { claude: 'claude:default', codex: codexOwn?.id ?? null }, checking: false,
-    list: [account('claude', { label: 'Claude Max', email: 'sam@example.com', plan: 'max' }), ...(codexOwn ? [codexOwn] : [])],
+    active: { claude: null, codex: null, antigravity: null }, own: { claude: 'claude:default', codex: codexOwn?.id ?? null, antigravity: agyOwn()?.id ?? null }, inUse: { claude: 'claude:default', codex: codexOwn?.id ?? null, antigravity: agyOwn()?.id ?? null }, checking: false,
+    list: [account('claude', { label: 'Claude Max', email: 'sam@example.com', plan: 'max' }), ...(codexOwn ? [codexOwn] : []), ...(agyOwn() ? [agyOwn()] : [])],
   };
   if (signedOut) Object.assign(accountsNow, { list: accountsNow.list.filter((a) => a.engine !== 'claude'), own: { ...accountsNow.own, claude: null }, inUse: { ...accountsNow.inUse, claude: null } });
   const accounts = { list: async () => accountsNow, refresh: async () => accountsNow, onChanged: on('accounts:changed') };
@@ -444,7 +564,9 @@ function bridge(data) {
   const loose = usageMode === 'unpriced';
   const plan = { engine: 'claude', account: account('claude', { kind: 'plan', label: 'Max', plan: 'max' }), shape: 'plan', at: Date.now(), loading: false, error: null, plan: 'max',
     windows: [{ key: 'five_hour', label: 'Current session', percent: 61, resetsAt: Date.now() + 2 * 3_600_000 }, { key: 'seven_day', label: 'This week', percent: 34, resetsAt: Date.now() + 3 * 86_400_000 }] };
-  const usageNow = !usageMode ? null : usageMode === 'plan' || usageMode === 'mixed' ? { checking: false, sections: [plan,
+  // Antigravity through a Google Cloud project: no limits, so it is counted in dollars from Canopy's own ledger.
+  const agyCloud = { engine: 'antigravity', account: agyOwn(), shape: 'spend', at: Date.now(), loading: false, error: null, count: { unit: 'usd', today: 1.42, month: 6.8, since: midnight - 3 * 86_400_000, chat: engine === 'antigravity' ? 0.37 : null } };
+  const usageNow = !usageMode ? null : usageMode === 'cloud' ? { checking: false, sections: [plan, agyCloud] } : usageMode === 'plan' || usageMode === 'mixed' ? { checking: false, sections: [plan,
     ...(usageMode === 'mixed' ? [perUse('codex', { kind: 'key', label: 'API key' }, { today: 4.1, month: 4.1, since: null, chat: null })] : [])] } : { checking: false, sections: [
     perUse('claude', { kind: 'console', label: 'Console', email: 'sam@example.com' }, { today: 491.42, month: loose ? 2140.5 : 491.42, since: midnight - (loose ? 5 * 86_400_000 : 0), chat: engine === 'claude' ? 675.13 : null }),
     perUse('codex', { kind: 'key', label: 'API key' }, {
@@ -452,8 +574,192 @@ function bridge(data) {
       ...(loose && { unpriced: { today: 1_240_000, month: 3_400_000, chat: engine === 'codex' ? 310_000 : 0, models: ['gpt-7-nova'] } }),
     }),
   ] };
-  const usage = { get: async () => usageNow, refresh: async () => usageNow, watch: async () => ({ ok: true }), onChanged: on('usage:changed') };
-  const grouped = { accounts, codexLogin, ...(usageNow && { usage }), ...(memory && { memory }) };
+  // &usage=agy|agyout: a plan for each of the three makers. Antigravity's limits come in two groups of models.
+  const hour = 3_600_000;
+  const agyPlan = usageMode === 'agyout'
+    ? { engine: 'antigravity', account: account('antigravity', { id: 'antigravity-default', label: 'Google account', state: 'signed-out' }), shape: 'attention', at: null, loading: false, error: null }
+    : { engine: 'antigravity', account: account('antigravity', { id: 'antigravity-default', label: 'Google AI Pro', plan: 'Google AI Pro' }), shape: 'plan', at: Date.now() - 2 * 60000, loading: false, error: null,
+      windows: [
+        { key: 'gemini_5h', label: 'Gemini 5-hour limit', percent: 34, resetsAt: Date.now() + 2.5 * hour, group: 'Gemini models' },
+        { key: 'gemini_weekly', label: 'Gemini weekly limit', percent: 18, resetsAt: Date.now() + 98 * hour, group: 'Gemini models' },
+        { key: 'other_5h', label: 'Claude and GPT 5-hour limit', percent: 12, resetsAt: Date.now() + 4 * hour, group: 'Claude and GPT models' },
+        { key: 'other_weekly', label: 'Claude and GPT weekly limit', percent: 40, resetsAt: Date.now() + 98 * hour, group: 'Claude and GPT models' },
+      ] };
+  const threePlans = usageMode === 'agy' || usageMode === 'agyout' ? { checking: false, sections: [
+    { ...plan, at: Date.now() - 2 * 60000, windows: [{ key: 'five_hour', label: 'Current session', percent: 34, resetsAt: Date.now() + 1.5 * hour }, { key: 'seven_day', label: 'This week', percent: 58, resetsAt: Date.now() + 72 * hour }] },
+    { engine: 'codex', account: account('codex', { label: 'ChatGPT Plus', email: 'sam@example.com', plan: 'plus' }), shape: 'plan', at: Date.now() - 2 * 60000, loading: false, error: null,
+      windows: [{ key: 'primary', label: '5-hour limit', percent: 21, resetsAt: Date.now() + 3 * hour }, { key: 'secondary', label: 'Weekly limit', percent: 46, resetsAt: Date.now() + 96 * hour }] },
+    agyState === 'cloud' ? agyCloud : agyPlan,
+  ] } : null;
+  const usageView = threePlans ?? usageNow;
+  const usage = { get: async () => usageView, refresh: async () => usageView, watch: async () => ({ ok: true }), onChanged: on('usage:changed') };
+  // agy's own sign-in (`agy login`), as main runs it (src/agy-signin.mjs): &agyLogin opens the sheet in a state; a
+  // sign-in started here waits in the browser, then is done (&agyLogin=hold: until __harness.agyLogin moves it on).
+  // The code sign-in asks for the code after a moment; a code of "bad" is not taken, any other is.
+  let agyRev = 1;
+  let agyLoginNow = { phase: 'idle', mode: null, needsCode: false, canReopen: false, message: null, detail: null, plan: null };
+  const agyLoginState = () => ({ ...agyLoginNow, installed: !!agyState, signedIn: agyState ? agyIn() : null, ...(agyState === 'cloud' && { via: 'cloud', project: 'sample-antigravity' }), canSignIn: !!agyState && !agyIn() && ['idle', 'done', 'failed'].includes(agyLoginNow.phase), signingOut: false, rev: agyRev });
+  const agyLoginSet = (patch) => {
+    agyLoginNow = { ...agyLoginNow, ...patch };
+    if (patch.phase === 'done') {
+      agyState = agyState === 'cloud' ? 'cloud' : 'signedin'; agyLeft = false;
+      Object.assign(groups, { google: agyState === 'cloud' ? data.googleCloud : data.google, antigravity: agyInfo() });
+      Object.assign(accountsNow, { list: [...accountsNow.list.filter((a) => a.engine !== 'antigravity'), agyOwn()], own: { ...accountsNow.own, antigravity: 'antigravity-default' }, inUse: { ...accountsNow.inUse, antigravity: 'antigravity-default' } });
+      upkeepNow = { ...upkeepNow, antigravity: agyUpkeep() };
+      Object.assign(agyLoginNow, { plan: agyState === 'cloud' ? null : 'Google AI Pro', needsCode: false, canReopen: false, message: null });
+      fire('models:changed'); fire('accounts:changed', accountsNow); fire('upkeep:status', upkeepNow);
+    }
+    agyRev++;
+    fire('agyLogin.onState', agyLoginState());
+    return agyLoginState();
+  };
+  let agyTimer = null;
+  const agyLogin = {
+    state: async () => agyLoginState(),
+    start: async (mode = 'browser') => {
+      clearTimeout(agyTimer);
+      if (!agyState) return { ...agyLoginState(), ok: false, code: 'not-installed' };
+      if (mode === 'code') {
+        const r = agyLoginSet({ phase: 'starting', mode: 'code', needsCode: false, canReopen: false, message: null, detail: null });
+        agyTimer = setTimeout(() => agyLoginSet({ phase: 'waiting', needsCode: true, canReopen: true }), 500);
+        return { ...r, ok: true };
+      }
+      const r = agyLoginSet({ phase: 'waiting', mode: 'browser', needsCode: false, canReopen: true, message: null, detail: null });
+      if (q.get('agyLogin') !== 'hold') agyTimer = setTimeout(() => agyLoginSet({ phase: 'done' }), 2400);
+      return { ...r, ok: true };
+    },
+    code: (text) => {
+      if (!agyLoginNow.needsCode) return { ...agyLoginState(), ok: false, code: 'not-asked' };
+      const r = agyLoginSet({ phase: 'checking', needsCode: false, message: null });
+      agyTimer = setTimeout(() => (String(text).trim() === 'bad'
+        ? agyLoginSet({ phase: 'waiting', needsCode: true, message: 'Google didn’t take that code. Copy it again and paste it here.' })
+        : agyLoginSet({ phase: 'done' })), 700);
+      return { ...r, ok: true };
+    },
+    reopen: async () => ({ ...agyLoginState(), ok: agyLoginNow.canReopen }),
+    cancel: async () => { clearTimeout(agyTimer); return agyLoginSet({ phase: 'idle', mode: null, needsCode: false, canReopen: false }); },
+    dismiss: () => agyLoginSet({ phase: 'idle', mode: null, needsCode: false, canReopen: false, message: null, detail: null }),
+    signOut: async () => {
+      agyState = 'signedout'; agyLeft = true;
+      Object.assign(groups, { google: [], antigravity: agyInfo() });
+      Object.assign(accountsNow, { list: accountsNow.list.filter((a) => a.engine !== 'antigravity'), own: { ...accountsNow.own, antigravity: null }, inUse: { ...accountsNow.inUse, antigravity: null } });
+      fire('models:changed'); fire('accounts:changed', accountsNow); agyLoginSet({ plan: null });
+      return { ok: true };
+    },
+    onState: on('agyLogin.onState'),
+  };
+  if (['waiting', 'code', 'failed', 'done'].includes(q.get('agyLogin'))) {
+    const at = q.get('agyLogin');
+    window.addEventListener('load', () => setTimeout(() => {
+      if (at === 'code') void agyLogin.start('code');
+      else if (at === 'waiting') { agyLoginSet({ phase: 'waiting', mode: 'browser', canReopen: true }); }
+      else agyLoginSet(at === 'failed' ? { phase: 'failed', mode: 'browser', message: 'The sign-in was not finished.', detail: 'Google’s page was closed before it answered.' } : { phase: 'done' });
+    }, 1600));
+  }
+  // Signing in with a Google Cloud project (src/agy-cloud-signin.mjs): agy's own screen in a terminal in the sheet. The
+  // screen here is a stand-in with sample words (the real ones are agy's): arrow keys move, Return picks, and the last
+  // Return signs in through the project.
+  let cloudRev = 1;
+  let cloudNow = { id: null, phase: 'idle', message: null, current: null, via: null, project: null, plan: null };
+  const cloudState = () => ({ ...cloudNow, rev: cloudRev });
+  const cloudSet = (patch) => {
+    cloudNow = { ...cloudNow, ...patch };
+    if (patch.phase === 'done') {
+      const viaCloud = cloudNow.via === 'cloud';
+      agyState = viaCloud ? 'cloud' : 'signedin'; agyLeft = false;
+      Object.assign(groups, { google: viaCloud ? data.googleCloud : data.google, antigravity: agyInfo() });
+      Object.assign(accountsNow, { list: [...accountsNow.list.filter((a) => a.engine !== 'antigravity'), agyOwn()], own: { ...accountsNow.own, antigravity: 'antigravity-default' }, inUse: { ...accountsNow.inUse, antigravity: 'antigravity-default' } });
+      fire('models:changed'); fire('accounts:changed', accountsNow);
+      agyLoginSet({});
+    }
+    cloudRev++;
+    fire('agyCloud.onState', cloudState());
+    return cloudState();
+  };
+  const screens = [
+    { ask: 'Signed in with Google. How should Antigravity bill?', rows: ['Google AI plan (your plan’s limits)', 'Use a Google Cloud project'] },
+    { ask: 'How should the project be billed?', rows: ['Pay As You Go', 'Provisioned throughput'] },
+    { ask: 'Pick a project', rows: ['sample-antigravity', 'Another project…'] },
+    { ask: 'Pick a location', rows: ['global', 'us-central1', 'europe-west4'] },
+  ];
+  let screenAt = 0, rowAt = 1;
+  const drawScreen = () => {
+    const sc = screens[screenAt];
+    const lines = ['\x1b[2J\x1b[H' + sc.ask, '', ...sc.rows.map((r, i) => (i === rowAt ? `\x1b[1m› ${r}\x1b[0m` : `\x1b[2m  ${r}\x1b[0m`)), '', '\x1b[2m↑↓ to move · Return to pick · Esc to go back\x1b[0m'];
+    fire('agyCloud.onData', cloudNow.id, lines.join('\r\n'));
+  };
+  const cloudLogin = {
+    state: async () => cloudState(),
+    begin: async () => {
+      if (!agyState) return { ...cloudState(), ok: false, code: 'not-installed' };
+      const id = `cloud-${Date.now()}`;
+      if (agyIn()) return { ...cloudSet({ id, phase: 'confirm', message: null, via: null, project: null, plan: null, current: agyState === 'cloud' ? { via: 'cloud', project: 'sample-antigravity', plan: null } : { via: 'google', project: null, plan: 'Google AI Pro' } }), ok: true };
+      return { ...cloudSet({ id, phase: 'ready', message: null, current: null, via: null, project: null, plan: null }), ok: true };
+    },
+    replace: async () => {
+      if (cloudNow.phase !== 'confirm') return { ...cloudState(), ok: false, code: 'not-asked' };
+      cloudSet({ phase: 'leaving' });
+      await new Promise((r) => setTimeout(r, 700));
+      agyState = 'signedout';
+      Object.assign(groups, { google: [], antigravity: agyInfo() });
+      fire('models:changed');
+      return { ...cloudSet({ phase: 'ready', current: null }), ok: true };
+    },
+    attach: async (id) => {
+      if (id !== cloudNow.id || !['ready', 'running'].includes(cloudNow.phase)) return { ok: false, code: 'not-ready' };
+      screenAt = q.get('agyCloud') === 'cloud' ? 2 : 0; rowAt = screenAt === 2 ? 0 : 1;
+      cloudSet({ phase: 'running' });
+      setTimeout(drawScreen, 250);
+      return { ok: true };
+    },
+    input: (id, d) => {
+      if (id !== cloudNow.id || cloudNow.phase !== 'running') return;
+      const n = screens[screenAt].rows.length;
+      if (d === '\x1b[A') rowAt = (rowAt + n - 1) % n;
+      else if (d === '\x1b[B') rowAt = (rowAt + 1) % n;
+      else if (d === '\r') {
+        if (screenAt === 0 && rowAt === 0) { setTimeout(() => cloudSet({ phase: 'checking' }), 300); setTimeout(() => cloudSet({ phase: 'done', via: 'google', plan: 'Google AI Pro' }), 900); return; }
+        if (screenAt === screens.length - 1) { setTimeout(() => cloudSet({ phase: 'checking' }), 300); setTimeout(() => cloudSet({ phase: 'done', via: 'cloud', project: 'sample-antigravity', plan: null }), 900); return; }
+        screenAt += 1; rowAt = 0;
+      } else return;
+      drawScreen();
+    },
+    resize: () => {},
+    cancel: async () => ({ ...cloudSet({ id: null, phase: 'idle', current: null, message: null }), ok: true }),
+    dismiss: async () => ({ ...(['done', 'failed'].includes(cloudNow.phase) ? cloudSet({ id: null, phase: 'idle', message: null, via: null, project: null, plan: null }) : cloudState()), ok: true }),
+    onState: on('agyCloud.onState'),
+    onData: on('agyCloud.onData'),
+  };
+  if (['confirm', 'cloud', 'done', 'plan', 'failed'].includes(q.get('agyCloud'))) {
+    const at = q.get('agyCloud');
+    window.addEventListener('load', () => setTimeout(() => {
+      if (at === 'confirm' || at === 'cloud') void cloudLogin.begin();
+      else if (at === 'failed') cloudSet({ id: 'cloud-failed', phase: 'failed', message: 'The sign-in was not finished.' });
+      else cloudSet({ id: 'cloud-done', phase: 'done', ...(at === 'plan' ? { via: 'google', plan: 'Google AI Pro' } : { via: 'cloud', project: 'sample-antigravity' }) });
+    }, 1600));
+  }
+  // Onboarding's Setting Things Up and Antigravity's Install (src/main.mjs `setup:install`): Antigravity downloads in
+  // about three seconds, with progress, then is on this Mac and signed out (&agyInstall=fail: it stops partway).
+  const setup = {
+    install: async (which) => {
+      if (which !== 'antigravity') return { ok: true, env: await known.init() };
+      const total = 275_000_000;
+      for (let k = 1; k <= 12; k++) {
+        await new Promise((r) => setTimeout(r, 250));
+        fire('setup.onProgress', { engine: 'antigravity', done: Math.round((total * k) / 12), total });
+        if (q.get('agyInstall') === 'fail' && k === 7) return { error: 'The download did not finish.' };
+      }
+      await new Promise((r) => setTimeout(r, 700));
+      agyState = 'signedout';
+      Object.assign(groups, { google: [], antigravity: agyInfo() });
+      upkeepNow = { ...upkeepNow, antigravity: agyUpkeep() };
+      fire('models:changed'); fire('upkeep:status', upkeepNow);
+      return { ok: true, env: await known.init() };
+    },
+    apps: async () => ({ claude: true, chatgpt: false, antigravity: false }),
+    onProgress: on('setup.onProgress'),
+  };
+  const grouped = { accounts, codexLogin, agyLogin, agyCloud: cloudLogin, setup, ...(usageView && { usage }), ...(memory && { memory }), ...(previewStub && { preview: previewStub }) };
   const pane = {
     keepAlive: q.get('keepAlive') !== '0',
     open: async (_dir, resume) => ({ sid, engine, reused: true, live: { sessionId: resume, engine, busy: false, history, settings: { permissionMode: 'default' }, pending: [], queue: [], queueV: 0 } }),
@@ -462,7 +768,7 @@ function bridge(data) {
     onClosed: on('pane:closed'),
   };
   /** Any call the window makes: the known ones answer like main, a listener is kept, the rest answer nothing. */
-  const GROUPS = ['accounts', 'usage', 'signin', 'codexLogin', 'accountFolders', 'codexFolders', 'memory'];
+  const GROUPS = ['accounts', 'usage', 'signin', 'codexLogin', 'agyLogin', 'agyCloud', 'setup', 'accountFolders', 'codexFolders', 'memory', ...(previewStub ? ['preview'] : [])];
   const stand = (name, target) => new Proxy(target, {
     get(t, key) {
       if (typeof key !== 'string') return undefined;
@@ -492,6 +798,8 @@ function bridge(data) {
     appUpdate: (patch) => setUpdate(patch),
     /** Any message from main, by the stand-in's channel name (e.g. 'signin.onState'), for showing a state. */
     fire: (channel, ...args) => fire(channel, ...args),
+    agyLogin: (patch) => agyLoginSet(patch),
+    agyCloud: (patch) => cloudSet(patch),
   };
   if (q.has('multiCheck')) window.addEventListener('load', () => {
     const status = document.createElement('output');
@@ -530,10 +838,39 @@ function bridge(data) {
   if (section) window.addEventListener('load', () => setTimeout(() => window.dispatchEvent(new CustomEvent('canopy:settings', { detail: section })), 1500));
 }
 
-const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.json': 'application/json', '.wasm': 'application/wasm' };
-const data = { claude: CLAUDE, openai: recordedOpenai(), held: { line: heldLine('{app}'), text: heldText('{app}') } };
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.json': 'application/json', '.wasm': 'application/wasm' };
+const data = { claude: CLAUDE, openai: recordedOpenai(), google: AGY, googleCloud: AGY_CLOUD, held: { line: heldLine('{app}'), text: heldText('{app}') } };
 // "<" is escaped so no row's text can close the script tag it is written into.
 const inject = `<script>(${bridge.toString()})(${JSON.stringify(data).replace(/</g, '\\u003c')});</script>`;
+
+/** A plain two-page PDF of the sample case write-up (&preview=1); version 2 has the punchier recommendation. */
+function casePdf(version) {
+  const rec = version === 1
+    ? ['I would probably lean toward option A, though it depends on a number', 'of factors worth exploring further before deciding.']
+    : ['Open the delivery kitchen. Demand already exists, the busy cafes turn', 'orders away at lunch, and Northline needs less share than it holds today.', 'Decide by March so the kitchen opens before the summer slowdown ends.'];
+  const pages = [
+    [['B', 20, 'Should Northline open a delivery-only kitchen?'], ['', 0, ''], ['B', 12, 'Situation'],
+      ['', 10, 'Northline Coffee runs 14 cafes across Columbus. Delivery orders grew from 6% to'], ['', 10, '19% of revenue in two years, mostly from three downtown cafes at capacity.'],
+      ['', 0, ''], ['B', 12, 'Market sizing'], ['', 10, '180,000 working adults x 33% weekly delivery users x $14 average order'], ['', 10, 'is about $840K a week. Northline needs 1.8% of that to break even.']],
+    [['B', 12, 'Options'], ['', 10, 'A. Open the delivery kitchen. About $410,000 to fit out, break-even in 20 months.'], ['', 10, 'B. Extend hours at the three busy cafes. Cheap, but adds no lunch capacity.'], ['', 10, 'C. Cap delivery at peak times. Protects the cafes but gives share away.'],
+      ['', 0, ''], ['B', 12, 'Recommendation'], ...rec.map((l) => ['', 10, l])],
+  ];
+  const esc = (t) => t.replace(/[\\()]/g, (c) => `\\${c}`);
+  const objs = ['<</Type/Catalog/Pages 2 0 R>>', `<</Type/Pages/Kids[${pages.map((_, i) => `${3 + i * 2} 0 R`).join(' ')}]/Count ${pages.length}>>`];
+  const fonts = 3 + pages.length * 2;
+  pages.forEach((lines, i) => {
+    let y = 720;
+    const body = lines.map(([b, size, text]) => { const out = size ? `BT /${b ? 'F2' : 'F1'} ${size} Tf 72 ${y} Td (${esc(text)}) Tj ET` : ''; y -= size ? size * 1.9 : 12; return out; }).join('\n');
+    objs.push(`<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents ${4 + i * 2} 0 R/Resources<</Font<</F1 ${fonts} 0 R/F2 ${fonts + 1} 0 R>>>>>>`);
+    objs.push(`<</Length ${body.length}>>stream\n${body}\nendstream`);
+  });
+  objs.push('<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>', '<</Type/Font/Subtype/Type1/BaseFont/Helvetica-Bold>>');
+  let pdf = '%PDF-1.4\n';
+  const offs = objs.map((o, i) => { const at = pdf.length; pdf += `${i + 1} 0 obj${o}endobj\n`; return at; });
+  const xref = pdf.length;
+  pdf += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${offs.map((o) => `${String(o).padStart(10, '0')} 00000 n \n`).join('')}trailer<</Size ${objs.length + 1}/Root 1 0 R>>\nstartxref\n${xref}\n%%EOF`;
+  return Buffer.from(pdf, 'latin1');
+}
 
 const server = http.createServer((req, res) => {
   try {
@@ -544,6 +881,9 @@ const server = http.createServer((req, res) => {
       setTimeout(() => { res.writeHead(200, { 'content-type': 'image/gif', 'cache-control': 'no-store' }); res.end(Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64')); }, 1400);
       return;
     }
+    // &preview=1: the two versions of the sample case study.
+    const sample = /^\/__sample\/case-v([12])\.pdf$/.exec(url.pathname);
+    if (sample) { res.writeHead(200, { 'content-type': 'application/pdf', 'cache-control': 'no-store' }); res.end(casePdf(Number(sample[1]))); return; }
     const rel = decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname);
     const file = path.join(DIST, rel);
     if (!file.startsWith(DIST + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) { res.writeHead(404).end('not found'); return; }

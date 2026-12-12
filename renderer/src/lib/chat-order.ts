@@ -1,29 +1,46 @@
-// Your own order for a sidebar list of chats (a project's chats, or Recents). A list sorts itself by your last message
-// until you drag a chat in it; from then on it keeps the order you gave it, and new chats show up at the top.
-// "Sort by last message" (the project's menu) hands it back to sorting itself. Kept in localStorage.
+// Where you place chats in the sidebar and the order you give each list. A list sorts by last message until you
+// drag a chat in it, then new chats show up above the ones you placed. A placement never changes a chat's folder.
 import { useSyncExternalStore } from 'react';
 
 const KEY = 'canopy.chatOrder';
-let orders: Record<string, string[]> = (() => { try { return JSON.parse(localStorage.getItem(KEY) ?? '{}') ?? {}; } catch { return {}; } })();
+type Layout = { orders: Record<string, string[]>; locations: Record<string, string> };
+let layout: Layout = (() => {
+  try {
+    const saved = JSON.parse(localStorage.getItem(KEY) ?? '{}') ?? {};
+    // Older versions saved just the lists and their order.
+    return { orders: saved.orders ?? saved, locations: saved.locations ?? {} };
+  } catch { return { orders: {}, locations: {} }; }
+})();
 const subs = new Set<() => void>();
-const save = (next: Record<string, string[]>) => {
-  orders = next;
-  try { localStorage.setItem(KEY, JSON.stringify(orders)); } catch { /* storage full or blocked: kept for this run */ }
+const save = (next: Layout) => {
+  layout = next;
+  try { localStorage.setItem(KEY, JSON.stringify(layout)); } catch { /* storage full or blocked: kept for this run */ }
   subs.forEach((f) => f());
 };
 
 /** Keep this order for the list (its chat ids, top first). */
-export const setChatOrder = (list: string, ids: string[]) => save({ ...orders, [list]: [...new Set(ids)] });
+export const setChatOrder = (list: string, ids: string[]) => save({ ...layout, orders: { ...layout.orders, [list]: [...new Set(ids)] } });
+/** Give an unpinned chat a place in a specific sidebar list. */
+export const placeChat = (id: string, list: string, ids: string[]) => save({
+  orders: { ...layout.orders, [list]: ids }, locations: { ...layout.locations, [id]: list },
+});
 /** The chat carries on under a new id (its first message was edited): it keeps its place in every list. */
 export const reorderAs = (from: string, to: string) => {
-  if (!Object.values(orders).some((ids) => ids.includes(from))) return;
-  save(Object.fromEntries(Object.entries(orders).map(([list, ids]) => [list, ids.map((x) => (x === from ? to : x))])));
+  const { orders, locations: { [from]: where, ...locations } } = layout;
+  if (!where && !Object.values(orders).some((ids) => ids.includes(from))) return;
+  save({
+    orders: Object.fromEntries(Object.entries(orders).map(([list, ids]) => [list, ids.map((x) => (x === from ? to : x))])),
+    locations: where ? { ...locations, [to]: where } : locations,
+  });
 };
 /** Back to sorting itself by your last message. */
-export const clearChatOrder = (list: string) => { const { [list]: _, ...rest } = orders; save(rest); };
+export const clearChatOrder = (list: string) => {
+  const { [list]: _, ...orders } = layout.orders;
+  save({ ...layout, orders });
+};
 
-export function useChatOrders(): Record<string, string[]> {
-  return useSyncExternalStore((f) => { subs.add(f); return () => subs.delete(f); }, () => orders);
+export function useChatLayout(): Layout {
+  return useSyncExternalStore((f) => { subs.add(f); return () => subs.delete(f); }, () => layout);
 }
 
 /** The list's chats in your order, if you gave it one: chats you haven't placed (new ones) first, newest first, then

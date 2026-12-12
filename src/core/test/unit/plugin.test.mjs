@@ -78,7 +78,7 @@ test('each skill has a name that is its folder and a one-line description that s
 test('the body is short and names what the user asks about', { skip: missing }, () => {
   const canopy = readSkill('canopy');
   assert.ok(canopy.body.length < 5000, `canopy is ${canopy.body.length} characters`);
-  for (const word of ['Code Mode', 'Ask Before Edits', 'Full Access', 'Multi mode', '`look`', '`read_chat`', '~/.claude/projects/', '~/.codex/sessions/', 'Settings > Accounts', 'sign in with Google', 'Application Support/Canopy', '`remember`', '`recall`', '`forget`', 'Settings > You > Memory']) {
+  for (const word of ['Code Mode', 'Ask Before Edits', 'Full Access', 'Multi mode', '`look`', '`read_chat`', '`remember`', '`recall`', '`forget`', 'Settings > Memory', '~/.claude/projects/', '~/.codex/sessions/', 'Settings > Accounts', 'Application Support/Canopy']) {
     assert.ok(canopy.body.includes(word), `canopy names ${word}`);
   }
 });
@@ -145,7 +145,7 @@ test('a Codex chat is told the skills folder before its thread opens, new or reo
   assert.deepEqual(fresh.fake.last.args, ['app-server', '--listen', 'stdio://']);
   assert.ok(!methods.some((m) => /^skills\/config|^config\/(value|batch)?write/i.test(m)));
 
-  const CHAT = '00000000-0000-7000-8000-432d1c714b94';
+  const CHAT = '01a1e282-685c-7381-8055-19212d00bbc3';
   const again = codex({ resume: CHAT }, { known: [CHAT] });
   await again.s.warm();
   const order = again.fake.received.map((m) => m.method);

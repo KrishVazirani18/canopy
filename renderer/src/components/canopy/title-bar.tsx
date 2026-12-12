@@ -7,14 +7,18 @@
 import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import {
-  ArrowRightLeftIcon, BarChart3Icon, CheckIcon, ChevronDownIcon, CopyIcon, FolderPlusIcon, LayoutGridIcon, PanelLeftIcon, PanelRightIcon,
-  PencilIcon, PlusIcon, SquareTerminalIcon,
+  ArrowRightLeftIcon, BarChart3Icon, CheckIcon, ChevronDownIcon, CopyIcon, ExternalLinkIcon, FolderIcon, FolderPlusIcon, GaugeIcon, LayoutGridIcon, PanelLeftIcon,
+  PanelRightIcon, PencilIcon, PlusIcon, SquareTerminalIcon,
 } from 'lucide-react';
 import { MAX_PANES, useMultiInfo } from './multi-view';
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from '@/components/ui/context-menu';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuShortcut, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { useStore } from '@/lib/store';
 import { useModels } from '@/lib/engines';
-import { canMove, moveItem, moveLine, moveTarget } from '@/lib/move';
+import { ENGINES, makerOf } from '@/lib/engine-registry';
+import { useAgyPresent } from '@/lib/antigravity';
+import { MakerLogo } from './maker-logo';
+import { canMove, moveItem, moveLine, moveTargets } from '@/lib/move';
 import { feature } from '@/lib/telemetry';
 import { chatRuns } from './controls';
 import { Kbd } from '@/components/ui/kbd';
@@ -24,18 +28,23 @@ import { cn } from '@/lib/utils';
 import { Spinner } from '@/components/ui/spinner';
 import { SIDEBAR_FULL, SIDEBAR_RAIL } from './sidebar';
 import { projectName } from '@/lib/project-name';
+import { ChatUsagePopover } from './usage-popover';
 
-function IconBtn({ label, kbd, active, onClick, children }: { label: string; kbd?: string; active?: boolean; onClick: () => void; children: React.ReactNode }) {
+export function TitleBarButton({ label, kbd, active, children, className, ...buttonProps }: React.ComponentPropsWithRef<'button'> & { label: string; kbd?: string; active?: boolean }) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <button onClick={onClick} aria-label={label} className={cn('relative z-10 flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-hover hover:text-foreground [-webkit-app-region:no-drag]', active && 'text-foreground')}>{children}</button>
+        <button type="button" {...buttonProps} aria-label={label} className={cn('relative z-10 flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-hover hover:text-foreground [-webkit-app-region:no-drag]', active && 'text-foreground', className)}>{children}</button>
       </TooltipTrigger>
       <TooltipContent>{label}{kbd && <Kbd>{kbd}</Kbd>}</TooltipContent>
     </Tooltip>
   );
 }
 
+
+export function DetachHomeButton({ onClick }: { onClick: () => void }) {
+  return <TitleBarButton label="Detach Home" onClick={onClick}><ExternalLinkIcon className="size-4" /></TitleBarButton>;
+}
 
 /** What the project name at the top can switch to: your projects, no project, or a new one. */
 export type ProjectMenu = { dirs: string[]; current: string | null; chatsDir: string | null; empty: boolean; onPick: (dir: string) => void; onAdd: () => void };
@@ -49,10 +58,11 @@ function ProjectSwitch({ name, menu }: { name: string; menu: ProjectMenu }) {
   const pick = (d: string) => { if (menu.empty && here(d)) return; feature('folder_picked'); menu.onPick(d); };
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger aria-label="Switch project"
-        className="flex h-7 shrink-0 items-center rounded-md px-1.5 text-muted-foreground outline-none hover:bg-sidebar-hover hover:text-foreground data-[state=open]:bg-sidebar-hover data-[state=open]:text-foreground [-webkit-app-region:no-drag]">
-        {/* No arrow: it would hold space even when hidden and push the › away. Hovering lights the name instead. */}
+      <DropdownMenuTrigger aria-label={menu.empty ? `Choose project, ${name}` : 'Switch project'}
+        className="flex h-7 min-w-0 items-center gap-1.5 rounded-md px-1.5 text-muted-foreground outline-none hover:bg-sidebar-hover hover:text-foreground data-[state=open]:bg-sidebar-hover data-[state=open]:text-foreground [-webkit-app-region:no-drag]">
+        {menu.empty && <FolderIcon className="size-3.5 shrink-0" aria-hidden />}
         <span className="max-w-[16rem] truncate">{name}</span>
+        {menu.empty && <ChevronDownIcon className="size-3 shrink-0 text-faint" aria-hidden />}
       </DropdownMenuTrigger>
       <DropdownMenuContent align="center" sideOffset={6} className="w-60" onCloseAutoFocus={(e) => e.preventDefault()}>
         {!menu.empty && <DropdownMenuLabel className="text-small font-normal text-muted-foreground">New chat in</DropdownMenuLabel>}
@@ -76,61 +86,59 @@ function ProjectSwitch({ name, menu }: { name: string; menu: ProjectMenu }) {
 }
 
 // Chat menu: the chat's name and what's running it, then the actions. Context, cost and time live in Stats. Anything not known yet is simply left out, never shown as a dash.
-// "Move to OpenAI" / "Move to Claude" carries the chat to the other maker (lib/move.ts), on your last pick for that
-// maker. It is the same as picking that model's row under the message box, which is what it asks the composer to do.
+// "Move to OpenAI" / "Move to Claude" carries the chat to another maker (lib/move.ts), on your last pick for that
+// maker: one item per maker with models to offer, so with two makers there is one. It is the same as picking that
+// model's row under the message box, which is what it asks the composer to do. With Antigravity on this Mac there
+// can be two: each item is then led by its maker's mark (one arrows icon would not tell them apart), and the menu
+// is a little wider, for "Continues in Gemini 4 Neon with this chat’s context".
 function ChatMenu({ title, project, onRename, disabled }: { title: string; project: string | null; onRename: () => void; disabled?: boolean }) {
   const store = useStore();
   const { meta } = store;
   const runs = chatRuns(meta); // the chat's own maker: its model and its effort, as on the composer's chip
-  useModels(); // the other maker's rows may arrive after this menu was first drawn
-  const to = disabled ? null : moveTarget(store);
-  const movable = to ? canMove(store) : 'no';
-  const [open, setOpen] = useState(false);
-  // /context, /cost, /status and the context ring open this menu.
-  useEffect(() => { const on = () => { if (!disabled) setOpen(true); }; window.addEventListener('canopy:chat-menu', on); return () => window.removeEventListener('canopy:chat-menu', on); }, [disabled]);
+  useModels(); // the other makers' rows may arrive after this menu was first drawn
+  const moves = (disabled ? [] : moveTargets(store)).map((to) => ({ to, movable: canMove(store, to.engine) })).filter((m) => m.movable !== 'no');
+  const three = useAgyPresent() || meta.engine === 'antigravity' || moves.some((m) => m.to.engine === 'antigravity');
   return (
-    <DropdownMenu open={open} onOpenChange={setOpen}>
-      {/* The same element whether or not the chat can be renamed yet; only the words crossfade when the name changes. */}
-      <DropdownMenuTrigger disabled={disabled} aria-label="Chat details"
-        className="flex h-7 min-w-0 items-center gap-1 rounded-md px-1.5 font-medium text-foreground outline-none enabled:hover:bg-sidebar-hover data-[state=open]:bg-sidebar-hover disabled:cursor-default [-webkit-app-region:no-drag] disabled:[-webkit-app-region:drag]">
+    <ContextMenu>
+      <ContextMenuTrigger disabled={disabled}
+        className={cn('flex h-7 min-w-0 items-center px-1.5 font-medium text-foreground', !disabled && '[-webkit-app-region:no-drag]')}>
         <span key={title} className="truncate enter-fade [animation-duration:220ms]">{title}</span>
-        <ChevronDownIcon className={cn('size-3 shrink-0 opacity-50 transition-opacity duration-200', disabled && 'opacity-0')} />
-      </DropdownMenuTrigger>
+      </ContextMenuTrigger>
       {/* Wide enough for the longest second line ("Continues in GPT-6.1-Sol with this chat’s context"). */}
-      <DropdownMenuContent align="center" sideOffset={6} className="w-80 p-1.5" onCloseAutoFocus={(e) => e.preventDefault()}>
+      <ContextMenuContent className={cn(three ? 'w-[22rem]' : 'w-80', 'p-1.5')} onCloseAutoFocus={(e) => e.preventDefault()}>
         <div className="px-2 pt-1.5 pb-2">
           <div className="truncate text-ui font-medium">{title}</div>
           <div className="mt-0.5 truncate text-small text-muted-foreground">
             {runs.model}{runs.effort ? ` · ${runs.effort}` : ''}{project ? ` · ${project}` : ''}
           </div>
         </div>
-        <DropdownMenuSeparator />
+        <ContextMenuSeparator />
         {/* Menu items in Title Case, as macOS menus are; the gray second lines stay sentences. Grouped: the chat itself,
             looking into it, moving it. */}
-        <DropdownMenuItem onSelect={() => setTimeout(onRename, 0)}><PencilIcon />Rename</DropdownMenuItem>
-        {meta.sessionId && <DropdownMenuItem onSelect={() => { void navigator.clipboard.writeText(meta.sessionId!).then(() => toast('Chat ID copied', { id: 'chat-id' })); }}><CopyIcon />Copy Chat ID</DropdownMenuItem>}
-        <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={() => ui.openTab('stats')}><BarChart3Icon />Stats</DropdownMenuItem>
-        {/* The terminal is Claude Code's own: an OpenAI chat has none to open. */}
-        {meta.engine !== 'codex' && <DropdownMenuItem onSelect={() => ui.openTab('terminal')}><SquareTerminalIcon />Open in Terminal<DropdownMenuShortcut>⌘J</DropdownMenuShortcut></DropdownMenuItem>}
-        {to && movable !== 'no' && <DropdownMenuSeparator />}
-        {to && movable !== 'no' && (
-          <DropdownMenuItem disabled={movable === 'busy'} className="items-start"
+        <ContextMenuItem onSelect={() => setTimeout(onRename, 0)}><PencilIcon />Rename</ContextMenuItem>
+        {meta.sessionId && <ContextMenuItem onSelect={() => { void navigator.clipboard.writeText(meta.sessionId!).then(() => toast('Chat ID copied', { id: 'chat-id' })); }}><CopyIcon />Copy Chat ID</ContextMenuItem>}
+        <ContextMenuSeparator />
+        <ContextMenuItem onSelect={() => ui.openTab('stats')}><BarChart3Icon />Stats</ContextMenuItem>
+        {/* The terminal is Claude Code's own: a chat on an engine without one has none to open. */}
+        {ENGINES[meta.engine].terminal && <ContextMenuItem onSelect={() => ui.openTab('terminal')}><SquareTerminalIcon />Continue in Claude Code</ContextMenuItem>}
+        {moves.length > 0 && <ContextMenuSeparator />}
+        {moves.map(({ to, movable }) => (
+          <ContextMenuItem key={to.engine} disabled={movable === 'busy'} className="items-start"
             onSelect={() => { feature('engine_changed'); window.dispatchEvent(new CustomEvent('canopy:control', { detail: { key: 'model', value: to.value, engine: to.engine } })); }}>
-            <ArrowRightLeftIcon className="mt-0.5" />
+            {three ? <MakerLogo maker={makerOf(to.engine)} className="mt-0.5 size-4 text-muted-foreground" /> : <ArrowRightLeftIcon className="mt-0.5" />}
             <span className="min-w-0 flex-1 leading-tight">
               <span className="block">{moveItem(to.engine)}</span>
               <span className="block truncate text-micro text-muted-foreground">{moveLine(to.label, movable)}</span>
             </span>
-          </DropdownMenuItem>
-        )}
-      </DropdownMenuContent>
-    </DropdownMenu>
+          </ContextMenuItem>
+        ))}
+      </ContextMenuContent>
+    </ContextMenu>
   );
 }
 
 /** `naming`: a new chat whose real name hasn't come yet: a spinner stands in for the title (not your long first message). */
-export function TitleBar({ title, project, onRename, onToggleMulti, naming, projects }: { title: string; project: string | null; onRename?: (t: string) => void; onToggleMulti?: () => void; naming?: boolean; projects?: ProjectMenu }) {
+export function TitleBar({ title, project, onRename, onToggleMulti, naming, projects, actions, terminal }: { actions?: React.ReactNode; title: string; project: string | null; onRename?: (t: string) => void; onToggleMulti?: () => void; naming?: boolean; projects?: ProjectMenu; terminal?: { open: boolean; toggle: () => void } }) {
   const { sidebar, inspector, view, multi: multiOn } = useUi();
   const multi = multiOn && view === 'chat';
   const panes = useMultiInfo();
@@ -155,13 +163,13 @@ export function TitleBar({ title, project, onRename, onToggleMulti, naming, proj
 
   return (
     <header className="relative flex h-11 shrink-0 items-center border-b bg-sidebar pr-[10px] pl-[84px] [-webkit-app-region:drag]">
-      <IconBtn label={sidebar ? 'Hide sidebar' : 'Show sidebar'} kbd="⌘B" onClick={() => ui.set({ sidebar: !sidebar })}><PanelLeftIcon className="size-4" /></IconBtn>
+      <TitleBarButton label={sidebar ? 'Hide sidebar' : 'Show sidebar'} kbd="⌘B" onClick={() => ui.set({ sidebar: !sidebar })}><PanelLeftIcon className="size-4" /></TitleBarButton>
       {/* IMPORTANT: this strip must never overlap the sidebar toggle (x 84–112). It inherits the header's
           window-drag region, and Electron drag regions swallow clicks even with pointer-events:none.
           Collapsed, it starts at 128 and pads the right by 52 so the title stays centred over <main> (76→W). */}
       <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center justify-center px-16 text-ui transition-[left,padding] duration-260 ease-pane motion-reduce:transition-none"
         style={sidebar && !multiOn ? { left: SIDEBAR_FULL } : { left: 128, paddingRight: 64 + (128 - SIDEBAR_RAIL) }}>
-        <div className="pointer-events-auto flex min-w-0 max-w-[calc(100%-188px)] items-center gap-1.5">
+        <div className="pointer-events-auto flex min-w-0 max-w-[calc(100%-188px)] items-center gap-1.5 overflow-clip">
           {/* The project: a menu to switch it when there is one to show (a new chat outside a project offers it too). */}
           {projects && (project || projects.empty) ? <ProjectSwitch name={project ?? 'No project'} menu={projects} />
             : project && <span className="shrink-0 px-1.5 text-muted-foreground">{project}</span>}
@@ -180,6 +188,7 @@ export function TitleBar({ title, project, onRename, onToggleMulti, naming, proj
         </div>
       </div>
       <div className="flex-1" />
+      {actions}
       {/* The side panel is about a chat (Stats, Changes, Terminal): not on Home or in the Playground. */}
       {multi && (
         <button type="button" onClick={() => window.dispatchEvent(new Event('canopy:pane-add'))} disabled={panes.count >= MAX_PANES}
@@ -188,14 +197,19 @@ export function TitleBar({ title, project, onRename, onToggleMulti, naming, proj
           <PlusIcon className="size-3.5" />Pane
         </button>
       )}
-      {view === 'chat' && onToggleMulti && <IconBtn label={multi ? 'Leave Multi mode' : 'Multi mode: chats side by side'} kbd="⌘⇧M" active={multi} onClick={onToggleMulti}><LayoutGridIcon className="size-4" /></IconBtn>}
+      {view === 'chat' && onToggleMulti && <TitleBarButton label="Multi menu" kbd="⌘⇧M" active={multi} aria-pressed={multi} onClick={onToggleMulti}><LayoutGridIcon className="size-4" /></TitleBarButton>}
+      {view === 'chat' && <ChatUsagePopover multi={multi} trigger={
+        <TitleBarButton label="Usage" className="aria-expanded:bg-sidebar-hover aria-expanded:text-foreground"><GaugeIcon className="size-4" aria-hidden /></TitleBarButton>
+      } />}
+      {view === 'chat' && terminal && <TitleBarButton id="project-terminal-toggle" label={terminal.open ? 'Hide terminal' : 'Open terminal'} kbd="⌘J"
+        active={terminal.open} aria-expanded={terminal.open} className="aria-expanded:bg-sidebar-hover" onClick={terminal.toggle}><SquareTerminalIcon className="size-4" /></TitleBarButton>}
       {view === 'home' && multiOn && onToggleMulti && (
         <button type="button" onClick={onToggleMulti} title="Back to panes (⌘⇧M)"
           className="relative z-10 flex h-7 items-center gap-1.5 rounded-md px-2 text-ui text-muted-foreground hover:bg-sidebar-hover hover:text-foreground [-webkit-app-region:no-drag]">
           <LayoutGridIcon className="size-4" />Back to panes
         </button>
       )}
-      {view === 'chat' && !multi && <IconBtn label={inspector ? 'Hide panel' : 'Show panel'} kbd="⌘I" active={inspector} onClick={() => ui.set({ inspector: !inspector })}><PanelRightIcon className="size-4" /></IconBtn>}
+      {view === 'chat' && !multi && <TitleBarButton label={inspector ? 'Hide panel' : 'Show panel'} kbd="⌘I" active={inspector} onClick={() => ui.set({ inspector: !inspector })}><PanelRightIcon className="size-4" /></TitleBarButton>}
     </header>
   );
 }

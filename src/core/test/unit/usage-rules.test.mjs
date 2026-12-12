@@ -50,44 +50,15 @@ test('amounts: dollars as Home writes them, tokens as the context meter does', (
     ['0 tokens', '1 token', '950 tokens', '1.0k tokens', '12.3k tokens', '99.9k tokens', '100k tokens', '999k tokens', '1M tokens', '1M tokens', '1.3M tokens', '0 tokens', '3 tokens']);
 });
 
-test('billed per use: Today, This chat only when it is this account’s chat, and the month named for what was counted', () => {
-  const usd = { unit: 'usd', today: 1.84, month: 27.4, since: null, chat: 0.31 };
-  assert.deepEqual(R.countRows(usd, US), [['Today', '$1.84'], ['This chat', '$0.31'], ['This month', '$27.40']]);
-  assert.deepEqual(R.countRows({ ...usd, chat: null }, US), [['Today', '$1.84'], ['This month', '$27.40']]);
-  assert.deepEqual(R.countRows({ ...usd, chat: 0, since: at(16, 0) }, US), [['Today', '$1.84'], ['This chat', '$0.00'], ['Since Nov 16', '$27.40']], 'counting began mid-month: it says since when, not "this month"');
-  assert.equal(R.countNote(section({ shape: 'spend', account: acct({ kind: 'console', label: 'Console' }) })), 'Counted from chats in Canopy.');
-  assert.equal(R.countNote(section({ shape: 'spend', account: acct({ kind: 'key', label: 'API key' }) })), 'Counted from chats in Canopy.');
-  assert.equal(R.countNote(section({ shape: 'spend', account: acct({ kind: 'external', via: 'bedrock', label: 'Amazon Bedrock' }) })), 'Counted from chats in Canopy. Limits are tracked by your provider.');
-});
-
-test('billed per use: no line that only repeats Today, and a chat that holds more than today says it is the whole chat', () => {
-  // What was on screen on the day counting began: the month's line said the same as Today, and the chat said more.
-  const day = { unit: 'usd', today: 491.42, month: 491.42, since: at(17, 0), chat: 675.13 };
-  assert.deepEqual(R.countRows(day, US), [['Today', '$491.42'], ['This chat, in total', '$675.13']]);
-  assert.deepEqual(R.countRows({ ...day, chat: null }, US), [['Today', '$491.42']]);
-  assert.deepEqual(R.countRows({ ...day, since: null, chat: 12 }, US), [['Today', '$491.42'], ['This chat', '$12.00']], 'the first of a month: "This month" would repeat Today too');
-  assert.deepEqual(R.countRows({ ...day, month: 491.424, chat: 491.423 }, US), [['Today', '$491.42'], ['This chat', '$491.42']], 'what reads the same is the same');
-  assert.deepEqual(R.countRows({ ...day, month: 600, chat: 491.42 }, US), [['Today', '$491.42'], ['This chat', '$491.42'], ['Since Nov 17', '$600.00']], 'the day after, the longer line is back');
-});
-
-test('Codex reads in dollars like Claude; tokens with no known price are shown as tokens, and the line under says why', () => {
-  const key = acct({ engine: 'codex', kind: 'key', label: 'API key', email: null, plan: null });
-  const codex = (count) => section({ engine: 'codex', shape: 'spend', account: key, count });
-  const usd = { unit: 'usd', today: 3.2, month: 41.07, since: null, chat: 1.05 };
-  assert.deepEqual(R.countRows(usd, US), [['Today', '$3.20'], ['This chat', '$1.05'], ['This month', '$41.07']], 'the same rows as Claude’s');
-  assert.equal(R.countNote(codex(usd)), 'Counted from chats in Canopy. Worked out from tokens at OpenAI’s list prices.');
-  assert.ok(!R.countRows(usd, US).flat().join(' ').includes('≈'), 'list prices times counted tokens: not marked as a guess');
-  // A model with no price in the list: its tokens, beside the dollars the others cost.
-  const mixed = { ...usd, unpriced: { today: 12_345, month: 1_250_000, chat: 0, models: ['gpt-7-nova'] } };
-  assert.deepEqual(R.countRows(mixed, US), [['Today', '$3.20 + 12.3k tokens'], ['This chat', '$1.05'], ['This month', '$41.07 + 1.3M tokens']]);
-  assert.equal(R.countNote(codex(mixed)), 'Counted from chats in Canopy. Worked out from tokens at OpenAI’s list prices. Price not known for gpt-7-nova, so its tokens are shown instead.');
-  // Nothing priced at all: tokens alone, never "$0.00" or a made-up number.
-  const none = { unit: 'usd', today: 0, month: 0, since: at(17, 0), chat: 0, unpriced: { today: 16_400_000, month: 16_400_000, chat: 5_900_000, models: ['gpt-7-nova', 'gpt-7-luna'] } };
-  assert.deepEqual(R.countRows(none, US), [['Today', '16.4M tokens'], ['This chat', '5.9M tokens']]);
-  assert.match(R.countNote(codex(none)), /Price not known for gpt-7-nova and gpt-7-luna, so their tokens are shown instead\.$/);
-  assert.match(R.countNote(codex({ ...none, unpriced: { ...none.unpriced, models: [] } })), /Some tokens have no known price, and are shown as tokens\.$/, 'tokens counted before their model was kept');
-  assert.match(R.countNote(codex({ ...none, unpriced: { ...none.unpriced, models: ['a', 'b', 'c'] } })), /for a, b and c, so their/);
-  assert.deepEqual(R.countRows({ ...usd, unpriced: { today: 0, month: 0, chat: 800, models: [] } }, US)[1], ['This chat, in total', '$1.05 + 800 tokens']);
+test('cost summaries keep dollars separate from unpriced tokens', () => {
+  assert.deepEqual(R.spendAmount(0), { label: '$0.00' });
+  assert.deepEqual(R.spendAmount(41.07), { label: '$41.07' });
+  assert.deepEqual(R.spendAmount(41.07, 1_250_000), {
+    label: '$41.07', detail: '1.3M tokens excluded because the price is unknown',
+  });
+  assert.deepEqual(R.spendAmount(0, 16_400_000), {
+    label: 'Price unknown', detail: '16.4M tokens excluded because the price is unknown',
+  });
 });
 
 test('extra usage and credits, in a few words', () => {
@@ -102,8 +73,17 @@ test('extra usage and credits, in a few words', () => {
   assert.deepEqual([R.creditsText({ unlimited: true, balance: '5' }), R.creditsText({ unlimited: false, balance: '12.50' }), R.creditsText({ unlimited: false, balance: null })], ['Unlimited', '12.50', null]);
 });
 
+test('Antigravity through a Google Cloud project: pay as you go, named by its project, and no limits to track', () => {
+  const cloud = acct({ engine: 'antigravity', kind: 'external', via: 'cloud', project: 'sample-antigravity', label: 'Google Cloud', plan: null });
+  const s = section({ engine: 'antigravity', shape: 'spend', account: cloud });
+  assert.equal(R.accountLine(s), 'Google Cloud · sample-antigravity · Pay as you go');
+  assert.equal(R.accountLine(section({ engine: 'antigravity', shape: 'spend', account: { ...cloud, project: null } })), 'Google Cloud · Pay as you go');
+  assert.equal(R.spendNote([s]), 'Antigravity is billed through your Google Cloud project, so there are no limits.');
+  assert.equal(R.spendNote([section({ engine: 'antigravity', shape: 'spend', account: { ...cloud, via: null } })]), null, 'an API key keeps no such line');
+});
+
 test('the line under the maker’s name: which account, and how it is paid for or what is wrong', () => {
-  assert.deepEqual(R.MAKER, { claude: 'Claude', codex: 'Codex' });
+  assert.deepEqual(R.MAKER, { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity' });
   assert.equal(R.accountLine(section()), 'Max · me@example.com');
   assert.equal(R.accountLine(section({ plan: null, account: acct({ plan: 'pro', label: 'Pro' }) })), 'Pro · me@example.com', 'before the first read, the plan as the sign-in check named it');
   assert.equal(R.accountLine(section({ plan: 'max', account: acct({ plan: 'claude ultra', label: 'Claude ultra' }) })), 'Max · me@example.com', 'usage()’s name for the plan wins');
@@ -133,6 +113,19 @@ test('an account that needs you: what to do, in words that fit what it is', () =
   assert.match(say({ state: 'locked', kind: 'key' }), /Keychain, so its usage can’t be read\.$/);
   assert.match(say({ state: 'invalid-key', kind: 'key' }), /no longer works/);
   assert.match(say({ state: 'blocked' }), /can’t be used right now/);
+});
+
+test('Antigravity signed out: one login for this Mac, agy’s own, so the words send you to its sign-in', () => {
+  const agy = (over) => section({ engine: 'antigravity', shape: 'attention', plan: null, account: acct({ engine: 'antigravity', label: 'Google AI Pro', email: null, plan: 'Google AI Pro', ...over }) });
+  for (const state of ['signed-out', 'expired']) {
+    assert.equal(R.attentionText(agy({ state })), 'Sign in to Antigravity to see its usage.', state);
+    assert.equal(R.accountLine(agy({ state })), 'Not signed in', state);
+  }
+  // A Gemini key pasted into Canopy is not agy's login: it reads as any key does.
+  assert.equal(R.attentionText(agy({ state: 'invalid-key', kind: 'key', label: 'API key' })), R.attentionText(section({ shape: 'attention', account: acct({ state: 'invalid-key', kind: 'key', label: 'API key' }) })));
+  assert.equal(R.accountLine(agy({ state: 'invalid-key', kind: 'key', label: 'API key' })), 'API key · Key no longer works');
+  // Signed in: its plan, with no address (agy gives none).
+  assert.equal(R.accountLine(section({ engine: 'antigravity', plan: null, account: acct({ engine: 'antigravity', label: 'Google AI Pro', email: null, plan: 'Google AI Pro' }) })), 'Google AI Pro');
 });
 
 test('near a limit: one plain line, and a button that names what it switches to', () => {

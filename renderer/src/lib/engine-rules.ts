@@ -2,11 +2,14 @@
 // called, where the slider rests when nothing is chosen, which row a typed name means, and how a diff that arrives as
 // hunks only (every OpenAI edit) is counted and laid out.
 //
-// Nothing here imports anything at run time, reads the window, or throws: bad input gives the empty answer. That is
-// what lets a plain node test run this file as it is (src/core/test/unit/engine-rules.test.mjs).
+// The one run-time import is the engine registry, written with its `.ts` ending so node resolves it as written.
+// Nothing here reads the window or throws: bad input gives the empty answer. That is what lets a plain node test run
+// this file as it is (src/core/test/unit/engine-rules.test.mjs).
 import type { CodexModel, Engine } from './api';
+import { ENGINE_IDS, isEngine, otherEngines } from './engine-registry.ts';
 
-export const otherMaker = (engine: Engine): Engine => (engine === 'codex' ? 'claude' : 'codex');
+/** The first of the other engines among `present` (every engine, unless said): with two here, "the other maker". */
+export const otherMaker = (engine: Engine, present: readonly Engine[] = ENGINE_IDS): Engine => otherEngines(engine, present)[0] ?? 'claude';
 
 /**
  * What, about Claude Code, would stop Canopy at launch: not installed ('missing'), or signed out with no login that
@@ -18,18 +21,31 @@ export function claudeBlock(info: { claudePath?: string | null; auth?: { loggedI
   return info.auth?.loggedIn === false && !info.everSignedIn ? 'login' : null;
 }
 
+type Listed = { list?: { engine?: string; state?: string }[] } | null | undefined;
+/** An account of this engine that works. */
+export function engineReady(accounts: Listed, engine: Engine): boolean {
+  return Array.isArray(accounts?.list) && accounts!.list!.some((a) => a?.engine === engine && a.state === 'ok');
+}
 /** A Codex account that works: someone who only uses ChatGPT can use Canopy without Claude Code at all. */
-export function codexReady(accounts: { list?: { engine?: string; state?: string }[] } | null | undefined): boolean {
-  return Array.isArray(accounts?.list) && accounts!.list!.some((a) => a?.engine === 'codex' && a.state === 'ok');
+export const codexReady = (accounts: Listed): boolean => engineReady(accounts, 'codex');
+
+/**
+ * When Claude Code can't be used, the engine new chats start on instead: the first other engine with an account that
+ * works (Codex, for someone who only uses ChatGPT). Null when there is none: then, and only then, the window stops at
+ * its full-screen setup.
+ */
+export function readyInstead(accounts: Listed): Engine | null {
+  return otherEngines('claude').find((e) => engineReady(accounts, e)) ?? null;
 }
 
 /**
  * The maker a new chat opens on: the one whose model you picked last, as long as the picker still offers it. Once
- * the model list has been read and holds no OpenAI model (Codex is missing, signed out or not answering), a new chat
- * is a Claude chat, like every row the picker shows. Before the list has been read, your last pick stands.
+ * the model list has been read and holds no model of that maker (Codex is missing, signed out or not answering), a
+ * new chat is a Claude chat, like every row the picker shows. Before the list has been read, your last pick stands.
+ * `listed`: how many models the picker has for the engine picked last.
  */
-export function newChatEngine(lastPicked: unknown, listRead: boolean, openaiModels: number): Engine {
-  return lastPicked === 'codex' && !(listRead && !(openaiModels > 0)) ? 'codex' : 'claude';
+export function newChatEngine(lastPicked: unknown, listRead: boolean, listed: number): Engine {
+  return isEngine(lastPicked) && lastPicked !== 'claude' && !(listRead && !(listed > 0)) ? lastPicked : 'claude';
 }
 
 // ---------- effort ----------
@@ -45,6 +61,12 @@ export const effortName = (level: string) => EFFORT_NAME[level] ?? capital(Strin
 export function effortStops(row: Pick<CodexModel, 'supportsEffort' | 'supportedEffortLevels'> | null | undefined): string[] {
   if (!row || row.supportsEffort === false || !Array.isArray(row.supportedEffortLevels)) return [];
   return row.supportedEffortLevels.filter((l) => typeof l === 'string' && l.length > 0);
+}
+
+/** One accent per model, shared by the slider and the composer. */
+export function effortAccent(levels: readonly string[]): string | null {
+  if (levels.includes('persistent')) return 'persistent';
+  return levels.includes('ultra') ? 'ultra' : null;
 }
 
 /** A chosen effort, if the model offers it; otherwise nothing (switching to a model without the level unsets it). */

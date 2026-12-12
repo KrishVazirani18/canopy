@@ -46,6 +46,12 @@ test('effort labels: the known levels by name, anything new capitalised', () => 
   assert.equal(R.effortShort(undefined), '');
 });
 
+test('Persistent takes the accent from Ultra only on models that offer it', () => {
+  assert.equal(R.effortAccent(['high', 'max', 'ultra', 'persistent']), 'persistent');
+  assert.equal(R.effortAccent(['high', 'max', 'ultra']), 'ultra');
+  assert.equal(R.effortAccent(['low', 'high', 'max']), null);
+});
+
 test('effort: a level the model lacks is not kept, and the knob rests on what the chat runs with when it says', () => {
   const sol = { supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], defaultEffort: 'low' };
   const luna = { supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'medium' };

@@ -3,6 +3,7 @@ import { getSessionMessages } from '@anthropic-ai/claude-agent-sdk';
 import { adaptHistory } from './core/adapter.mjs';
 import { fork } from './core/sessions.mjs';
 import { stripLeads } from './core/notes.mjs';
+import { buildDigest } from './core/handoff.mjs';
 
 const noReply = 'There isn’t a finished reply to fork yet.';
 const missing = 'That message could not be found in the saved chat.';
@@ -111,4 +112,58 @@ export async function forkCodexChat({ id, before, session, cwd, title, loadImage
   }
   await ask('thread/name/set', { threadId: child, name: title }).catch(() => {});
   return { id: child, draft, model: r.model };
+}
+
+/**
+ * Fork an Antigravity chat, when nothing is running in it, as agy's own copy (`session/fork`, on the shared helper):
+ *  - from the last finished reply, a copy of all of it: `copy()` resolves to { ok, id } or { ok: false };
+ *  - from one of your messages, a copy of what came before it: `copy({ keep })`, `keep` the number of your messages
+ *    before the cut as Canopy shows the chat; the message itself comes back as `draft`, for the composer, as Codex's
+ *    fork does.
+ * A copy is used only when agy makes one and it holds what it should (`verify(id, cut)` resolves to true; `cut` is
+ * the `{ keep }` it was made with, or undefined for a whole one). Otherwise (a reply still running, or an agy that
+ * cannot copy) the new chat is a draft that starts a new agy session, its first message carrying a digest of the
+ * conversation up to the cut (core/handoff.mjs), as an edit does (`handoff`).
+ * `events` is the chat as Canopy shows it (agy-chats.mjs history). Resolves to { id, draft, model, handoff?, kept?,
+ * copied? }: `id` null for a draft; `kept` the number of your messages before the cut, for a draft that carries a digest.
+ * Throws with words for the window when there is nothing to fork.
+ */
+export async function forkAgyChat({ events, before, session, cwd, mode, model, redact }, { copy, verify } = {}) {
+  const list = Array.isArray(events) ? events : [];
+  const top = (ev) => ev?.kind === 'user-text' && !ev.parent && !ev.parentToolUseId && !ev.agentId;
+  let end = list.length;
+  let draft = null;
+  if (before) {
+    end = list.findIndex((ev) => top(ev) && ev.uuid === before);
+    if (end < 0) throw new Error(missing);
+    const prompt = list[end];
+    if (prompt.documents) throw new Error('This message contains a document that cannot be restored to the composer.');
+    const images = Array.isArray(prompt.imageData) ? prompt.imageData.filter((im) => im?.data && im?.mediaType).map((im) => ({ mediaType: im.mediaType, data: im.data })) : [];
+    const text = prompt.images && /^\[(?:image|\d+ images)\]$/.test(prompt.text ?? '') ? '' : stripLeads(prompt.text ?? '');
+    draft = draftOf(text, images, prompt.images ?? 0);
+  } else {
+    // The last finished reply: a turn still running is left out.
+    const last = list.findLastIndex((ev) => ev?.kind === 'turn-end');
+    if (last < 0) throw new Error(noReply);
+    end = last + 1;
+  }
+  const prior = list.slice(0, end);
+  if (!prior.some((ev) => top(ev) || ev?.kind === 'assistant-text')) {
+    if (!draft) throw new Error(noReply);
+    return { id: null, draft, model: model ?? null };
+  }
+  const running = !!(session?.busy || session?.active);
+  if (!running && typeof copy === 'function') {
+    // agy's own copy of the chat: all of it, or (from one of your messages) the part before it, cut at `keep` of your
+    // messages as Canopy shows them; the message itself goes back to the composer as `draft`, as Codex's fork does.
+    const cut = draft ? { keep: prior.filter((ev) => ev?.kind === 'user-text').length } : undefined;
+    const r = await Promise.resolve(copy(cut)).catch(() => null);
+    // agy's copy is checked before it is used (`verify`: it holds what it should): one that does not is not opened.
+    const good = r?.ok && typeof r.id === 'string' && r.id && (typeof verify !== 'function' || await Promise.resolve(verify(r.id, cut)).catch(() => false) === true);
+    if (good) return { id: r.id, draft, model: model ?? null, copied: true };
+  }
+  const digest = buildDigest(prior, { cwd, mode: mode ?? 'default', ...(model && { fromModel: model }) }, typeof redact === 'function' ? { redact } : undefined);
+  if (!digest?.text) throw new Error('This chat could not be forked.');
+  // `kept`: how many of your messages the new chat starts with, so it shows them (agy-chats.mjs stitchAt).
+  return { id: null, draft, model: model ?? null, handoff: digest.text, kept: prior.filter((ev) => ev?.kind === 'user-text').length };
 }

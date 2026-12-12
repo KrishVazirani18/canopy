@@ -1,7 +1,7 @@
 // Window-level UI state (panels, selection), separate from the conversation store.
 import { useSyncExternalStore } from 'react';
 
-export type InspectorTab = 'stats' | 'changes' | 'usage' | 'terminal';
+export type InspectorTab = 'stats' | 'changes' | 'terminal';
 type UiState = {
   sidebar: boolean;
   view: 'chat' | 'home' | 'playground'; // the main area: a chat, Home (the board), or the design Playground
@@ -29,9 +29,9 @@ let state: UiState = {
   // window always starts on Home.
   // The Playground exists only when Canopy runs from source.
   view: freshWindow ? 'home' : saved.view === 'home' || (saved.view === 'playground' && window.canopy?.dev) ? saved.view : 'chat',
-  inspector: saved.inspector ?? false,
+  inspector: (saved.inspector ?? false) && saved.tab !== 'usage',
   // Keep an open tab across a renderer reload. A new window starts on Stats.
-  tab: !freshWindow && saved.inspector && (saved.tab === 'changes' || saved.tab === 'usage') ? saved.tab : 'stats', focusFile: null, palette: false, terminalLive: false, terminalCommand: null, updateReady: false, updateWaiting: false,
+  tab: !freshWindow && saved.inspector && saved.tab === 'changes' ? 'changes' : 'stats', focusFile: null, palette: false, terminalLive: false, terminalCommand: null, updateReady: false, updateWaiting: false,
   multi: saved.multi === true, // Multi mode survives a reload or restart
 };
 const listeners = new Set<() => void>();
@@ -47,8 +47,6 @@ export const ui = {
     for (const l of listeners) l();
   },
   openTab(tab: InspectorTab, extra: Partial<UiState> = {}) { ui.set({ inspector: true, tab, ...extra }); },
-  /** The chat menu under the title: context, cost, time and the chat ID (what /context, /cost and /status show). */
-  openChatMenu() { window.dispatchEvent(new Event('canopy:chat-menu')); },
   /** Settings, opened at a section (e.g. 'connectors' for /mcp). */
   openSettings(section?: string) { window.dispatchEvent(new CustomEvent('canopy:settings', { detail: section })); },
   subscribe(fn: () => void) { listeners.add(fn); return () => { listeners.delete(fn); }; },

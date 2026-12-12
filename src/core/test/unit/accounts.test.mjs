@@ -122,8 +122,8 @@ test('refresh lists what the tool has, says which is in use, and saves it', { sk
   const view = await reg.refresh({ auth: { claude: { loggedIn: true } } });
   assert.deepEqual(claude.hint, { auth: { loggedIn: true } }, 'what the caller already knows is passed on');
   assert.deepEqual(view.list, [{ id: 'own', engine: 'claude', kind: 'plan', label: 'Max', email: 'me@example.com', org: 'Acme', plan: 'max', via: null, keyHint: null, state: 'ok', why: null, found: true }]);
-  assert.deepEqual(view.active, { claude: null, codex: null });
-  assert.deepEqual(view.inUse, { claude: 'own', codex: null });
+  assert.deepEqual(view.active, { claude: null, codex: null, antigravity: null });
+  assert.deepEqual(view.inUse, { claude: 'own', codex: null, antigravity: null });
   assert.equal(view.checking, false);
   assert.equal(saves.at(-1).list[0].orgId, 'org-1');
   assert.equal(saves.at(-1).list[0].lastOkAt, 1_000_000);
@@ -256,13 +256,13 @@ test('only known fields are read back or written: nothing secret can ride along 
     ],
   };
   const { reg, saves } = make({ saved });
-  assert.deepEqual(reg.view().active, { claude: null, codex: null }, 'a choice that is not an id is no choice');
+  assert.deepEqual(reg.view().active, { claude: null, codex: null, antigravity: null }, 'a choice that is not an id is no choice');
   assert.deepEqual(reg.view().list.map((a) => [a.id, a.keyHint, a.state]), [['own', null, 'ok'], ['k', '4f2a', 'ok'], ['rel', null, 'unknown']]);
   reg.setActive('claude', 'k');
   const text = JSON.stringify(saves.at(-1)) + JSON.stringify(reg.view());
   assert.ok(!text.includes('SECRET'), 'no token, key or unknown field survives a load and a save');
   assert.deepEqual(Object.keys(saves.at(-1)).sort(), ['active', 'list', 'v']);
-  assert.deepEqual(Object.keys(saves.at(-1).list[0]).sort(), ['addedAt', 'dir', 'email', 'engine', 'id', 'keyHint', 'kind', 'label', 'lastOkAt', 'org', 'orgId', 'plan', 'state', 'via', 'why']);
+  assert.deepEqual(Object.keys(saves.at(-1).list[0]).sort(), ['addedAt', 'dir', 'email', 'engine', 'id', 'keyHint', 'kind', 'label', 'lastOkAt', 'org', 'orgId', 'plan', 'project', 'state', 'via', 'why']);
   assert.equal(saves.at(-1).list.find((a) => a.id === 'rel').dir, null);
 });
 
@@ -281,7 +281,7 @@ test('the saved registry is read on first use, and an unreadable one starts with
   let reads = 0;
   const reg = new A.Accounts({ engines: { claude: engine() }, load: () => { reads += 1; throw new Error('disk'); } });
   assert.equal(reads, 0, 'building it reads nothing');
-  assert.deepEqual(reg.view(), { active: { claude: null, codex: null }, inUse: { claude: null, codex: null }, own: { claude: null, codex: null }, checking: false, list: [] });
+  assert.deepEqual(reg.view(), { active: { claude: null, codex: null, antigravity: null }, inUse: { claude: null, codex: null, antigravity: null }, own: { claude: null, codex: null, antigravity: null }, checking: false, list: [] });
   reg.view();
   assert.equal(reads, 1);
   for (const junk of [null, 7, 'x', [], { list: 'x', active: 'y' }]) assert.deepEqual(new A.Accounts({ engines: { claude: engine() }, load: () => junk }).view().list, []);

@@ -1,6 +1,6 @@
-// Moving a chat to the other maker, window side: can this chat move, where to, and the call.
+// Moving a chat to another maker, window side: can this chat move, where to, and the call.
 //
-// Picking the other maker's model in a chat that has started moves the chat: under the hood a session of that maker
+// Picking another maker's model in a chat that has started moves the chat: under the hood a session of that maker
 // takes over in the same folder (in the same pane, in Multi mode), but on screen it stays one chat, with one row in
 // the sidebar and one transcript, and "Canopy switched from … → …" where it changed (handoff-line.tsx). The first
 // time, that is a new session that starts with what the chat was about: main builds it with no model, and nothing
@@ -8,37 +8,39 @@
 // has (`back`), which is told what happened while it was away.
 //
 //   canMove(store)       'ok' | 'busy' | 'no'  (the rules are lib/move-rules.ts, tested in node)
-//   moveTarget(store)    the model "Move to …" lands on, and its name
+//   moveTargets(store)   the model "Move to …" lands on for each other maker, and its name (with two makers, one)
 //   moveChat(store, …)   stop a planning turn if one is waiting on its plan, carry the mode, ask the window for the open
 //
-// What travels besides the conversation: the folder, the permission mode (one of the five both makers have, else
+// What travels besides the conversation: the folder, the permission mode (one of the five every maker has, else
 // Ask), the chat's name, and what you had typed in the message box. Nothing here throws.
 import { toast } from 'sonner';
-import type { OpenOpts } from './api';
+import type { Engine, OpenOpts } from './api';
 import { choices } from './choices';
-import { claudeRows, openaiRows } from './engines';
+import { claudeRows, googleRows, openaiRows } from './engines';
 import { allModels, savedModels } from './models';
-import { MOVE_BUSY, backTarget, movable, moveSource, otherEngine, targetFor, type Movable, type MoveTarget } from './move-rules.ts';
+import { MOVE_BUSY, backTarget, movable, moveSource, movesTo, targetFor, type Movable, type MoveTarget } from './move-rules.ts';
 import type { Store } from './store';
 
-export { backTarget, modelLabel, moveItem, moveLine, moveSource, otherEngine, rowWords, type Movable, type MoveTarget } from './move-rules.ts';
+export { backTarget, modelLabel, moveItem, moveLine, moveSource, movedHereFrom, movesTo, otherEngine, rowWords, type Movable, type MoveTarget } from './move-rules.ts';
 export type Move = NonNullable<OpenOpts['move']>;
 /** A switch back to the session the other maker already has in this chat's thread: `to`, opened in its place. */
 export type Back = NonNullable<OpenOpts['back']> & { to: string };
 
 const SHARED_MODES = ['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions'];
 const FREE_WAIT_MS = 5000;
-const rowsFor = (store: Store) => allModels(claudeRows(store.meta), openaiRows());
+const rowsFor = (store: Store) => allModels(claudeRows(store.meta), openaiRows(), googleRows());
 
-/** Can this chat be moved to the other maker right now? */
-export function canMove(store: Store): Movable {
-  const other = otherEngine(store.meta.engine);
-  return movable(store, rowsFor(store).some((m) => m.engine === other));
+/** Can this chat be moved to another maker right now (to the maker of `to`, when it is named)? */
+export function canMove(store: Store, to?: Engine): Movable {
+  const makers = movesTo(store.meta.engine, rowsFor(store));
+  return movable(store, to ? makers.includes(to) : makers.length > 0);
 }
 
-/** The model a move lands on when none was picked (the chat menu's "Move to …"). Null: that maker has none to offer. */
-export function moveTarget(store: Store): MoveTarget | null {
-  return targetFor(rowsFor(store), otherEngine(store.meta.engine), choices, savedModels());
+/** The model a move lands on when none was picked (the chat menu's "Move to …"), one per maker that has models to
+ *  offer. Empty: no other maker has any. */
+export function moveTargets(store: Store): MoveTarget[] {
+  const all = rowsFor(store), saved = savedModels();
+  return movesTo(store.meta.engine, all).map((engine) => targetFor(all, engine, choices, saved)).filter((t): t is MoveTarget => !!t);
 }
 
 const waitingOnYou = (store: Store) => store.items.some((i) => i.t === 'permission' && !i.resolved);
@@ -59,14 +61,14 @@ function draftOf(sessionId: string | null): string {
 }
 
 /**
- * Move this chat to the other maker. The pick itself (which model, and that new chats start on that maker) has been
- * saved by the caller, as for any model row. `toModel` and `fromModel` are the two names on screen right now.
+ * Move this chat to the maker of `engine`. The pick itself (which model, and that new chats start on that maker) has
+ * been saved by the caller, as for any model row. `toModel` and `fromModel` are the two names on screen right now.
  * Resolves to whether the window was asked for the new chat.
  */
-export async function moveChat(store: Store, toModel: string, fromModel: string): Promise<boolean> {
+export async function moveChat(store: Store, engine: Engine, toModel: string, fromModel: string): Promise<boolean> {
   try {
     const source = moveSource(store);
-    if (!source || canMove(store) !== 'ok') { toast(MOVE_BUSY, { id: 'move-busy' }); return false; }
+    if (!source || canMove(store, engine) !== 'ok') { toast(MOVE_BUSY, { id: 'move-busy' }); return false; }
     // Only a plan is waiting, in a turn that is paused on it: the planning turn is stopped first, and the plan
     // travels as "not approved yet". (A plan Canopy itself is showing has no turn behind it: nothing to stop.)
     if (store.meta.busy) {
@@ -84,9 +86,9 @@ export async function moveChat(store: Store, toModel: string, fromModel: string)
     };
     const giveUp = setTimeout(() => window.removeEventListener('canopy:moved', arrived), 20000);
     window.addEventListener('canopy:moved', arrived, { once: true });
-    // The other maker ran this chat before: it goes back to that session, which is told what happened meanwhile.
+    // That maker ran this chat before: it goes back to that session, which is told what happened meanwhile.
     // (A chat moved here with no message yet goes back to the very chat it came from: `back.to` is `from`.)
-    const to = source.pending ? source.id : backTarget(store, otherEngine(store.meta.engine));
+    const to = source.pending ? source.id : backTarget(store, engine);
     if (to) {
       const back: Back = { to, from: source.pending ? to : source.id, fromModel: source.model ?? fromModel, toModel, mode };
       window.dispatchEvent(new CustomEvent('canopy:other-maker', { detail: { back } }));

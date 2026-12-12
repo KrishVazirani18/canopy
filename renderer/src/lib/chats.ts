@@ -1,13 +1,14 @@
 // Parallel chats, window side: the live status of every open chat (from main's "chats:status"), for the
 // sidebar dots, and which chat is on screen (events from any other chat are ignored by the transcript).
 import { useSyncExternalStore } from 'react';
+import type { Engine } from './api';
 import { markUnread } from './unread';
 
 export type ChatState = 'working' | 'needs-you' | 'done' | 'idle';
 export type BackgroundFinish = { at: number; status: 'Failed' | 'Stopped' | 'Done' };
 /** `line`: where it stands in words (what it waits on you for, what went wrong, or its last reply), for the sidebar.
  *  `asking`: what it waits on you for is a question (its mark is a "?" instead of a dot). */
-export type ChatStatus = { sid: string; sessionId: string; cwd: string | null; state: ChatState; unread: boolean; active: boolean; helpers?: number; failed?: boolean; line?: string | null; engine?: 'claude' | 'codex'; asking?: boolean; backgroundFinish?: BackgroundFinish };
+export type ChatStatus = { sid: string; sessionId: string; cwd: string | null; state: ChatState; unread: boolean; active: boolean; helpers?: number; failed?: boolean; line?: string | null; engine?: Engine; asking?: boolean; backgroundFinish?: BackgroundFinish; lastSentAt?: number };
 
 let list: ChatStatus[] = [];
 

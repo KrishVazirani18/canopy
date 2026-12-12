@@ -2,8 +2,9 @@
 // current, the words a row is described with, and the changes the window may ask for (choose one, paste a key,
 // rename, remove). Main decides every one of them; a pasted key goes there once and never comes back.
 import { useSyncExternalStore } from 'react';
-import { isAddedSignIn, isBroken, refusal } from './account-rules';
+import { isAddedSignIn, isBroken, refusal, type AccountChange } from './account-rules';
 import { api, type Account, type AccountReply, type AccountsState, type Engine } from './api';
+import { toolName } from './engine-registry';
 import { invalidate } from './customize';
 
 let state: AccountsState | null = null;
@@ -67,7 +68,15 @@ export const renameAccount = (engine: Engine, id: string, label: string) => ask(
 /** Remove an account that was added in Canopy. */
 export const removeAccount = (engine: Engine, id: string) => ask(api.accounts?.remove?.(engine, id));
 
-const TOOL: Record<Engine, string> = { claude: 'Claude Code', codex: 'Codex' };
+/**
+ * Where each engine keeps the sign-ins Canopy adds in folders of their own: Claude Code's (src/account-folders.mjs,
+ * its own sign-in in a terminal in the window) and Codex's (its own sign-in in the browser). Undefined for an engine
+ * that has none yet (Antigravity's come with its accounts), and on a main from before them.
+ */
+export function signInFolders(engine: Engine): { add(): Promise<AccountChange>; remove(id: string): Promise<AccountChange> } | undefined {
+  const own = { claude: api.accountFolders && { add: () => api.accountFolders!.add('plan'), remove: (id: string) => api.accountFolders!.remove(id) }, codex: api.codexFolders, antigravity: undefined };
+  return own[engine] || undefined;
+}
 const PROBLEM: Partial<Record<Account['state'], string>> = {
   'signed-out': 'Signed out', expired: 'Signed out', mismatch: 'Using a different login', missing: 'Its folder is missing',
   locked: 'Keychain is locked', 'invalid-key': 'Key no longer works',
@@ -81,11 +90,18 @@ const OWN_KEYS = ['ANTHROPIC_API_KEY', 'apiKeyHelper', 'token'];
 export function accountLine(a: Account): string {
   if (a.state === 'blocked') return cap(a.why ?? 'your settings choose the login');
   if (needsAttention(a)) return PROBLEM[a.state] ?? 'Needs attention';
-  const tool = TOOL[a.engine];
+  const tool = toolName(a.engine);
   // A sign-in added in Canopy was still made through the tool's own sign-in, and says so like the one Canopy found.
   const from = a.found ? null : isAddedSignIn(a) ? `signed in through ${tool}` : 'added in Canopy';
+  // Antigravity signed in through a Google Cloud project: the project, and that it is paid for as it is used.
+  if (a.engine === 'antigravity' && a.via === 'cloud') {
+    const kept = [a.project ?? a.email, 'Pay as you go', from ?? `Signed in through ${tool}`].filter((x): x is string => !!x);
+    return kept.map((x, i) => (i === 0 ? x : cap(x))).join(' · ');
+  }
   let how: (string | null)[];
-  if (a.kind === 'plan') how = [a.plan ? `${cap(a.plan)} plan` : null, from ?? `signed in through ${tool}`];
+  // Antigravity names its login by the plan ("Google AI Pro"), so the plan is not said twice.
+  const named = a.engine === 'antigravity' && !!a.plan && a.label.toLowerCase().includes(a.plan.toLowerCase());
+  if (a.kind === 'plan') how = [a.plan && !named ? `${cap(a.plan)} plan` : null, from ?? `signed in through ${tool}`];
   else if (a.kind === 'external' && a.engine === 'claude') {
     how = [a.via && !OWN_KEYS.includes(a.via) ? 'billed by your provider' : 'billed per use',
       a.via === 'apiKeyHelper' ? `set in your ${tool} settings` : 'set in your environment'];

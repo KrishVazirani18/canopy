@@ -6,7 +6,8 @@ import { useState } from 'react';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { Spinner } from '@/components/ui/spinner';
 import { removeProblem, removeQuestion, type AccountChange } from '@/lib/account-rules';
-import { api, type Account } from '@/lib/api';
+import { signInFolders } from '@/lib/accounts';
+import type { Account } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { ProviderLogo } from './provider-logo';
 
@@ -25,8 +26,7 @@ export function RemoveAccountDialog({ a, inUse, open, onOpenChange, onDone, retu
     setProblem(null);
     let r: AccountChange | null = null;
     try {
-      const folders = a.engine === 'codex' ? api.codexFolders : api.accountFolders;
-      r = (await folders?.remove(a.id)) ?? { ok: false, message: 'Restart Canopy to finish setting this up.' };
+      r = (await signInFolders(a.engine)?.remove(a.id)) ?? { ok: false, message: 'Restart Canopy to finish setting this up.' };
     }
     catch (err) { r = { ok: false, message: String((err as Error)?.message ?? err) }; }
     setRemoving(false);

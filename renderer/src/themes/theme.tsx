@@ -1,9 +1,9 @@
-import { useSyncExternalStore, type ReactNode } from 'react';
-import { TurnActivityContext, forestActivity } from '@/components/canopy/turn-activity';
-import { paperTurnActivity } from './paper-turn-activity';
+import { useLayoutEffect, useSyncExternalStore, type ReactNode } from 'react';
+import { monkeytypeAccentVariables, monkeytypeAppearance, type Palette } from './monkeytype';
 import './paper.css';
 import './paper-dark.css';
 import './theme-switch.css';
+import './monkeytype.css';
 
 // Light and Dark are drawn by paper.css and paper-dark.css (their ids are older than their names). System follows the Mac.
 export const themes = [
@@ -18,24 +18,30 @@ const subscribe = (notify: () => void) => {
   return () => window.removeEventListener('canopy:theme', notify);
 };
 const savedPalette = () => paperPalettes.find(p => p === localStorage.getItem('canopy.paperPalette')) ?? 'Graphite';
-const isPaper = () => !!document.documentElement.dataset.paper;
+const activeMonkeytype = () => document.documentElement.dataset.monkeytype ? window.__getMonkeytypeAppearance() : null;
 
 export const useThemePreference = () => useSyncExternalStore(subscribe, window.__getThemePreference);
 export const usePaperPalette = () => useSyncExternalStore(subscribe, savedPalette);
+export const useMonkeytypeTheme = () => useSyncExternalStore(subscribe, window.__getMonkeytypeAppearance);
 
 export function setTheme(theme: Theme, control?: HTMLElement) {
   localStorage.setItem('canopy.theme', theme);
   window.__applyTheme(control);
 }
 
-export function setPaperPalette(palette: PaperPalette) {
-  localStorage.setItem('canopy.paperPalette', palette);
-  window.__applyTheme();
+export function setMonkeytypeTheme(palette: Palette, control: HTMLElement) {
+  localStorage.setItem('canopy.theme', JSON.stringify({ source: 'monkeytype', ...monkeytypeAppearance(palette) }));
+  window.__applyTheme(control);
 }
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
-  const paper = useSyncExternalStore(subscribe, isPaper);
-  return (
-    <TurnActivityContext.Provider value={paper ? paperTurnActivity : forestActivity}>{children}</TurnActivityContext.Provider>
-  );
+  const monkeytype = useSyncExternalStore(subscribe, activeMonkeytype);
+  useLayoutEffect(() => {
+    if (!monkeytype) return;
+    const style = document.documentElement.style;
+    const accents = Object.entries(monkeytypeAccentVariables(monkeytype));
+    for (const [key, value] of accents) style.setProperty(key, value);
+    return () => { for (const [key] of accents) style.removeProperty(key); };
+  }, [monkeytype]);
+  return children;
 }

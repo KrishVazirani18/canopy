@@ -233,7 +233,7 @@ function session(opts = {}, script = {}) {
 
 // read_chat's server (read-chat.mjs) and task's (task-tool.mjs) are always registered too; these tests are about the
 // widgets server, so they are left out of what they compare.
-const mine = (o) => Object.keys(o ?? {}).filter((k) => k !== 'canopy_chats' && k !== 'canopy_task');
+const mine = (o) => Object.keys(o ?? {}).filter((k) => k !== 'canopy_chats' && k !== 'canopy_task' && k !== 'canopy_preview');
 
 test('every chat has the widgets server from its first turn, with Code Mode or without', { skip: noSession }, async () => {
   const plain = session();

@@ -4,13 +4,15 @@
 //
 // What is read is always the account in use, through that account's own launch environment (`accounts.envFor`):
 // a chat that is already running on it when there is one, else a process started only to ask, which is never
-// sent a message. Nothing here opens a login, and nothing runs while the tab is not on screen.
+// sent a message. Antigravity's numbers come from its one reader of `agy usage --json` (src/core/agy-quota.mjs).
+// Nothing here opens a login, and nothing runs while the tab is not on screen.
 import { AccountSpend } from './account-spend.mjs';
+import { agyBillingFor } from './core/agy-prices.mjs';
 import { engineOf } from './chats.mjs';
+import { isEngine } from './core/engines.mjs';
 import { probeUsage } from './core/upkeep.mjs';
-import { Usage, claudeSource, codexSource } from './core/usage.mjs';
+import { Usage, agySource, claudeSource, codexSource } from './core/usage.mjs';
 
-const ENGINES = ['claude', 'codex'];
 // The speed a Codex chat's turns ask for, in Codex's word for it ('priority' is Fast; null is standard): the price
 // of a turn depends on it. A chat that cannot say ran at standard speed as far as anyone knows.
 const tierOf = (session) => { try { const t = session?.tierFor?.(); return typeof t === 'string' && t ? t : null; } catch { return null; } };
@@ -24,6 +26,8 @@ const tierOf = (session) => { try { const t = session?.tierFor?.(); return typeo
  *   ready?: () => (Promise<unknown> | null),                the environment check, when it is still running
  *   claude: { query: Function, path: () => string | null, env?: () => object | null, version?: string, home?: () => string, probe?: Function, configDir?: () => string | undefined },
  *   codex?: { limits: () => Promise<object> },               CodexService.rateLimits()
+ *   agy?: { quota: object, activity?: AgyActivity },          Antigravity's reader of its limits (AgyQuota, src/agy-ipc.mjs), and
+ *                                                             Canopy's ledger of the turns its chats ran (src/agy-activity.mjs)
  *   totals?: (sessionId: string, cwd: string | null) => Promise<{ cost?: number } | null>,   a chat's cost, as Stats counts it
  *   load: () => object | null | undefined, save: (state: object) => unknown,             state.json's `usage`
  *   loadSpend: () => object | null | undefined, saveSpend: (state: object) => unknown,   state.json's `accountSpend`
@@ -32,7 +36,7 @@ const tierOf = (session) => { try { const t = session?.tierFor?.(); return typeo
  * }} host
  * @returns {{ usage: Usage, spend: AccountSpend, limit: Function, chatEvent: Function }}
  */
-export function registerUsage(handle, { accounts, chats, ready, claude, codex, totals, load, save, loadSpend, saveSpend, send, log, onDrift, read, now, timers } = {}) {
+export function registerUsage(handle, { accounts, chats, ready, claude, codex, agy, totals, load, save, loadSpend, saveSpend, send, log, onDrift, read, now, timers } = {}) {
   const say = (m) => { try { log?.(m); } catch { /* logging never breaks a read */ } };
   const host = () => { try { return chats?.() ?? null; } catch { return null; } };
   // The account a chat is on: the one it was started on, else the one its tool finds.
@@ -44,8 +48,23 @@ export function registerUsage(handle, { accounts, chats, ready, claude, codex, t
     return s && !s.closed && engineOf(s) === engine && typeof s.sessionId === 'string' && s.sessionId && accountOf(s) === id ? s : null;
   };
 
+  // An Antigravity turn ended in a chat that ran here: its span, model and tokens go in Canopy's ledger (never its text).
+  // A replayed turn (`history`) was counted when it ran.
+  const recordAgyTurn = (ev, entry, session, account) => {
+    if (ev.history || !agy?.activity) return;
+    const to = Number.isFinite(ev.at) ? ev.at : (now ?? Date.now)();
+    const from = Number.isFinite(ev.durationMs) && ev.durationMs >= 0 ? to - ev.durationMs : null;
+    let effort = null; try { effort = session?.effortNow?.() ?? null; } catch { /* unknown */ }
+    agy.activity.record({
+      chat: entry?.sessionId ?? ev.sessionId ?? null, account, model: ev.model ?? session?.model ?? null, effort,
+      from, to, usage: ev.turnUsage, turn: ev.turnId ?? null,
+      billing: agyBillingFor(accounts.view().list.find((a) => a.id === account)),
+    });
+  };
+
   const spend = new AccountSpend({
     load: loadSpend, save: saveSpend, defaultAccount: (engine) => accounts.resolve(engine, null), configDir: claude?.configDir, read, now,
+    agyTurns: () => agy?.activity?.turns() ?? [], agyBegan: () => agy?.activity?.began() ?? null,
     log: (m) => say(`spend: ${m}`),
   });
 
@@ -84,6 +103,12 @@ export function registerUsage(handle, { accounts, chats, ready, claude, codex, t
           return saved ? { amount: Math.max(saved.cost ?? 0, counted?.amount ?? 0), unpriced: counted?.unpriced ?? 0 } : counted;
         },
       }),
+      ...(agy?.quota && {
+        antigravity: agySource({
+          quota: agy.quota, screen: (id) => onScreen('antigravity', id)?.sessionId ?? null,
+          ...(agy.activity && { dollars: (id) => spend.agy(id), chatDollars: (chatId) => spend.agyChat(chatId) }),
+        }),
+      }),
     },
     load, save, onDrift, now, timers,
     onChange: (view) => send?.('usage:changed', view),
@@ -94,13 +119,16 @@ export function registerUsage(handle, { accounts, chats, ready, claude, codex, t
   // stale enough to read again; the answer is always what is known right now.
   handle('usage:get', async (opts) => { await ready?.(); return usage.read({ open: opts?.open === true }); });
   // "Updated…" and Try Again.
-  handle('usage:refresh', async (engine) => usage.refresh(ENGINES.includes(engine) ? engine : undefined));
+  handle('usage:refresh', async (engine) => usage.refresh(isEngine(engine) ? engine : undefined));
   // The tab went away: nothing more is read.
   handle('usage:watch', async (on) => { usage.watch(on === true); return { ok: true }; });
 
   return {
     usage, spend,
-    /** A limit update from a chat started on `pin` (null: whatever its tool finds): Claude's as Session hands it on, Codex's as it came. */
+    /**
+     * A limit update from a chat started on `pin` (null: whatever its tool finds): Claude's as Session hands it on, Codex's
+     * as it came, Antigravity's as the `agy usage --json` data its chat read (AgySession's onRateLimits).
+     */
     limit(engine, pin, update) {
       try { usage.limit(engine, accounts.resolve(engine, pin ?? null), update); } catch (err) { say(`limit update: ${err?.message ?? err}`); }
     },
@@ -112,11 +140,12 @@ export function registerUsage(handle, { accounts, chats, ready, claude, codex, t
     chatEvent(ev, entry, session) {
       try {
         if (ev?.kind !== 'init' && ev?.kind !== 'turn-end') return;
-        const engine = session ? engineOf(session) : entry?.engine === 'codex' ? 'codex' : 'claude';
+        const engine = engineOf(session ?? entry);
         const account = session ? accountOf(session) : accounts.resolve(engine, null);
         if (ev.kind === 'init') { if (engine === 'claude' && ev.sessionId) spend.started(ev.sessionId, account); return; }
         // A Codex turn says what it used and on which model; what that costs is worked out when it is read.
         if (engine === 'codex') { if (!ev.history) spend.addTurn(entry?.sessionId ?? ev.sessionId ?? null, account, { model: ev.model ?? null, tier: tierOf(session), usage: ev.turnUsage }); }
+        else if (engine === 'antigravity') recordAgyTurn(ev, entry, session, account);
         else spend.settle(); // a day that ended while the app was open is counted now, not when the tab is next opened
         usage.turnEnded(engine, account);
       } catch (err) { say(`chat event: ${err?.message ?? err}`); }

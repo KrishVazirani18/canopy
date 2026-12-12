@@ -6,7 +6,7 @@
 //
 // Geometry: icon centre x 28 · label column x 48 · right content edge 16px from the sidebar edge.
 import { setDraggedChat } from '@/lib/chat-drag';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import katex from 'katex';
 import {
   ArchiveIcon, ArrowDownUpIcon, ArchiveRestoreIcon, CircleDotIcon, CircleIcon, FolderIcon, FolderOpenIcon, FolderPlusIcon, GitBranchIcon,
@@ -28,11 +28,11 @@ import { GitForkIcon } from 'lucide-react';
 import { forkChat } from '@/lib/fork-chat';
 import { useHeld } from '@/lib/held';
 import { pin, setPinnedOrder, unpin, usePinned } from '@/lib/pins';
-import { arrange, clearChatOrder, setChatOrder, useChatOrders } from '@/lib/chat-order';
+import { arrange, clearChatOrder, placeChat, setChatOrder, useChatLayout } from '@/lib/chat-order';
 import { feature } from '@/lib/telemetry';
 import { UpdateRailButton } from './update-toast';
 import { SidebarCards } from './sidebar-cards';
-import { Logo } from './logo';
+import { CanopyWordmark, Logo } from './logo';
 import { previewParts } from '@/lib/preview-line';
 import { Reveal } from './reveal';
 import { Wordmark } from './wordmark';
@@ -46,6 +46,7 @@ export const SIDEBAR_RAIL = 56;
 
 const PROJECT_CHATS = 5;
 const RECENTS = 15;
+const CHAT_BATCH = 10;
 
 type Props = {
   projects: Project[]; chats: Project | null; activeId: string | null; activeDir: string | null; account: { name: string; photo?: string | null }; healthy: boolean;
@@ -70,12 +71,23 @@ function ago(t: number) {
 const FOLDED_KEY = 'canopy.sidebar.folded';
 const chatRow = 'relative flex h-9 w-full items-center overflow-hidden rounded-md px-2.5 text-left text-[14px] leading-5 text-foreground hover:bg-sidebar-hover';
 const chatRow2 = 'relative flex w-full flex-col overflow-hidden rounded-md px-2.5 py-1.5 text-left text-foreground hover:bg-sidebar-hover';
-/** Chat rows show only the title, one line at the project rows' height (36px, 14px text), and a working chat's title
- *  carries the green shimmer. Set true for a second line under each title, saying what the chat last did. */
+/** Off for now (Nov 17): chat rows show only the title, one line at the project rows' height (36px, 14px text), and
+ *  a working chat's title carries the shimmer that "Working…" did. Set true to bring the second line back. */
 const SECOND_LINE = false;
 const chatRow1 = 'relative flex h-9 w-full flex-col justify-center overflow-hidden rounded-md px-2.5 text-left text-foreground hover:bg-sidebar-hover';
 const moreToggle = 'flex h-8 items-center rounded-md px-2 text-small text-muted-foreground hover:text-foreground';
 const hoverBtn = 'flex size-6 items-center justify-center rounded-sm text-muted-foreground hover:bg-sidebar-hover hover:text-foreground';
+
+function ChatListMore({ total, limit, initial, onLimit }: { total: number; limit: number; initial: number; onLimit: (limit: number) => void }) {
+  if (total <= initial) return null;
+  const next = Math.min(CHAT_BATCH, total - limit);
+  return (
+    <div className="flex items-center gap-1 [overflow-anchor:none]">
+      {next > 0 && <button onClick={() => onLimit(limit + CHAT_BATCH)} className={moreToggle}>Show {next} more</button>}
+      {limit > initial && <button onClick={() => onLimit(initial)} className={moreToggle}>Show less</button>}
+    </div>
+  );
+}
 
 const dirName = (dir: string) => projectName(dir);
 
@@ -162,7 +174,7 @@ function ProjectRow({ dir, name, chats, open, active, alert, busy, onToggle, onN
       <button onClick={onToggle} aria-expanded={open}
         className="flex h-9 min-w-0 flex-1 items-center gap-3 pr-2 pl-3 text-left text-[14px] leading-5 group-hover:pr-16 group-focus-within:pr-16 group-data-[menu-open]:pr-16">
         <Icon className={cn('size-4 shrink-0', active ? 'text-foreground' : 'text-muted-foreground')} />
-        {/* Folded with a chat inside still working: the name carries the green shimmer a working chat's title does. */}
+        {/* Folded with a chat inside still working: the name carries the shimmer a working chat's title does. */}
         <span className={cn('min-w-0 flex-1 truncate', busy && !alert && 'working-line font-medium')}>{name}</span>
         {/* Folded with a chat inside that needs you: the same green dot, so nothing hides in a folder. */}
         {alert && <span role="img" aria-label="A chat in here needs you" className="mr-1.5 size-2 shrink-0 rounded-full bg-brand group-hover:hidden group-focus-within:hidden group-data-[menu-open]:hidden" />}
@@ -288,7 +300,7 @@ function DropLine({ top }: { top?: boolean }) {
   return <span aria-hidden className={cn('pointer-events-none absolute inset-x-1 z-10 h-0.5 rounded-full bg-foreground/60', top ? '-top-px' : '-bottom-px')} />;
 }
 
-export function Sidebar(props: Props) {
+export const Sidebar = memo(function Sidebar(props: Props) {
   const { projects, chats, activeId, activeDir, account, healthy, collapsed, home, onHome, onNew, onSearch, onOpen, onAddProject, onRemoveProject, onReorderProjects, onSettings } = props;
   const [listScrolled, setListScrolled] = useState(false);
   // Which projects you folded, kept across restarts and reloads (open is the default, so only closed ones are stored).
@@ -298,22 +310,20 @@ export function Sidebar(props: Props) {
   useEffect(() => {
     try { localStorage.setItem(FOLDED_KEY, JSON.stringify(Object.keys(expanded).filter((d) => expanded[d] === false))); } catch { /* full: skip */ }
   }, [expanded]);
-  const [moreIn, setMoreIn] = useState<Record<string, boolean>>({});
-  const [showAll, setShowAll] = useState(false);
+  const [chatLimits, setChatLimits] = useState<Record<string, number>>({});
+  const setChatLimit = (list: string, limit: number) => setChatLimits((current) => ({ ...current, [list]: limit }));
   const [showArchived, setShowArchived] = useState(false);
   const archivedIds = useArchived();
   const pinnedIds = usePinned();
   const statuses = useChatList();
-  const looking = new Set(statuses.filter((c) => c.state === 'needs-you' || c.failed).map((c) => c.sessionId));
-  const busyIds = new Set(statuses.filter((c) => c.state !== 'needs-you' && (c.state === 'working' || (c.helpers ?? 0) > 0)).map((c) => c.sessionId));
+  const looking = useMemo(() => new Set(statuses.filter((c) => c.state === 'needs-you' || c.failed).map((c) => c.sessionId)), [statuses]);
+  const busyIds = useMemo(() => new Set(statuses.filter((c) => c.state !== 'needs-you' && (c.state === 'working' || (c.helpers ?? 0) > 0)).map((c) => c.sessionId)), [statuses]);
   const markedForBadge = useMarkedUnread();
-  // Dragging, within a list only: a project among the projects, a chat among the chats of its own list (Pinned, a
-  // project's, or Recents). A list of chats sorts itself by your last message until you drag in it; then it keeps your
-  // order (lib/chat-order). Dragging never pins: pinning is the right-click menu.
+  // Projects and regular chats can be reordered. Dropping a pin in a project's chats or Recents unpins and places it there.
   // Lists: 'projects', 'pinned', or 'c:<folder>' (a project's chats; Recents is the chats folder's).
   const [drag, setDrag] = useState<{ list: string; id: string } | null>(null);
   const [dropAt, setDropAt] = useState<{ list: string; index: number } | null>(null);
-  const chatOrders = useChatOrders();
+  const { orders: chatOrders, locations } = useChatLayout();
   const endDrag = () => { setDrag(null); setDropAt(null); };
   // A chat (`dir` given) also carries itself out of the sidebar: onto the chat area or a pane it opens there (chat-drag.ts).
   const dragFrom = (list: string, id: string, dir?: string) => ({
@@ -326,16 +336,31 @@ export function Sidebar(props: Props) {
     onDragEnd: endDrag,
   });
   /** A drop target in a list: the line goes above or below the row, whichever half the pointer is over. */
-  const dropOn = (list: string, index: number) => ({
-    onDragOver: (e: React.DragEvent) => {
-      if (!drag || drag.list !== list) return;
-      e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect = 'move';
+  const dropOn = (list: string, index: number, start = false) => {
+    const accepts = drag && (drag.list === list || (drag.list === 'pinned' && list.startsWith('c:')));
+    const position = (e: React.DragEvent) => {
+      if (start) return index;
       const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-      const at = e.clientY < r.top + r.height / 2 ? index : index + 1;
-      if (dropAt?.list !== list || dropAt.index !== at) setDropAt({ list, index: at });
-    },
-    onDrop: (e: React.DragEvent) => { e.preventDefault(); e.stopPropagation(); finishDrop(); },
-  });
+      return e.clientY < r.top + r.height / 2 ? index : index + 1;
+    };
+    return {
+      onDragOver: (e: React.DragEvent) => {
+        if (!accepts) return;
+        e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect = 'move';
+        const at = position(e);
+        if (dropAt?.list !== list || dropAt.index !== at) setDropAt({ list, index: at });
+      },
+      onDragLeave: (e: React.DragEvent) => {
+        if (!accepts || (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget))) return;
+        setDropAt((at) => at?.list === list && (at.index === index || (!start && at.index === index + 1)) ? null : at);
+      },
+      onDrop: (e: React.DragEvent) => {
+        if (!accepts) return;
+        e.preventDefault(); e.stopPropagation();
+        finishDrop(list, position(e));
+      },
+    };
+  };
   const moved = (order: string[], id: string, at: number) => {
     const from = order.indexOf(id);
     const rest = order.filter((x) => x !== id);
@@ -344,11 +369,34 @@ export function Sidebar(props: Props) {
   };
   // What each list of chats shows now, top first (a drop is placed against it).
   const shownIn = useRef<Record<string, string[]>>({});
-  const finishDrop = () => {
-    if (drag && dropAt && drag.list === dropAt.list) {
-      if (dropAt.list === 'projects') onReorderProjects?.(moved(projects.map((p) => p.dir), drag.id, dropAt.index));
-      else if (dropAt.list === 'pinned') setPinnedOrder(moved(pinnedIds.filter((id) => all.some((r) => r.id === id)), drag.id, dropAt.index));
-      else setChatOrder(dropAt.list, moved(shownIn.current[dropAt.list] ?? [], drag.id, dropAt.index));
+  const finishDrop = (list: string, index: number) => {
+    if (drag) {
+      if (list === 'projects') onReorderProjects?.(moved(projects.map((p) => p.dir), drag.id, index));
+      else if (list === 'pinned') {
+        const visible = new Set(pinnedList.map((r) => r.id));
+        const next = moved([...visible], drag.id, index);
+        let at = 0;
+        setPinnedOrder(pinnedIds.map((id) => visible.has(id) ? next[at++] : id));
+      }
+      else {
+        const order = moved(shownIn.current[list] ?? [], drag.id, index);
+        if (drag.list === 'pinned') {
+          const recent = list === recentsKey;
+          const initial = recent ? RECENTS : PROJECT_CHATS;
+          const limit = chatLimits[list] ?? initial;
+          const keepActive = !recent && !!activeId && order.indexOf(activeId) >= limit;
+          if (index >= limit - Number(keepActive)) {
+            const needed = index + 1 + Number(keepActive);
+            setChatLimit(list, initial + CHAT_BATCH * Math.ceil((needed - initial) / CHAT_BATCH));
+          }
+          if (!recent) {
+            const dir = list.slice(2);
+            if (expanded[dir] === false) setExpanded({ ...expanded, [dir]: true });
+          }
+          placeChat(drag.id, list, order);
+          unpin(drag.id);
+        } else setChatOrder(list, order);
+      }
     }
     endDrag();
   };
@@ -370,31 +418,60 @@ export function Sidebar(props: Props) {
   // Opening a chat reads it.
   useEffect(() => { if (activeId) markRead(activeId); }, [activeId]);
 
-  const all = [
-    ...(chats?.sessions ?? []).map((x) => ({ ...x, dir: x.cwd ?? chats!.dir })),
-    ...projects.flatMap((p) => p.sessions.map((x) => ({ ...x, dir: p.dir }))),
-  ].sort((a, b) => b.updated - a.updated);
+  const statusById = useMemo(() => new Map(statuses.map((c) => [c.sessionId, c])), [statuses]);
+  const all = useMemo(() => {
+    const listed = (s: SessionSummary, dir: string) => ({ ...s, dir, updated: Math.max(s.updated, statusById.get(s.id)?.lastSentAt ?? 0) });
+    return [...new Map([
+      ...projects.flatMap((p) => p.sessions.map((s) => listed(s, p.dir))),
+      ...(chats?.sessions ?? []).map((s) => listed(s, s.cwd ?? chats!.dir)),
+    ].map((s) => [s.id, s])).values()].sort((a, b) => b.updated - a.updated);
+  }, [projects, chats, statusById]);
+  const allById = useMemo(() => new Map(all.map((r) => [r.id, r])), [all]);
   // The Dock badge counts what this sidebar shows: chats waiting on you, and unread chats you haven't opened (one
   // count each, archived ones left out). A failed chat you've already looked at doesn't keep it up.
-  const badge = (() => {
+  const badge = useMemo(() => {
     const ids = new Set([...all.map((r) => r.id), ...statuses.map((c) => c.sessionId)]);
     let n = 0;
     for (const id of ids) {
       if (archivedIds.has(id)) continue;
-      const st = statuses.find((c) => c.sessionId === id);
+      const st = statusById.get(id);
       if (st?.state === 'needs-you' || (id !== activeId && (st?.unread || markedForBadge.has(id)))) n++;
     }
     return n;
-  })();
+  }, [all, statuses, statusById, archivedIds, activeId, markedForBadge]);
   useEffect(() => { api.setBadge?.(badge); }, [badge]);
-  // Pinned chats sit at the top and nowhere else; a chat in a project shows only under it, so Recents keeps the rest.
-  const pinnedList = pinnedIds.map((id) => all.find((r) => r.id === id)).filter((r): r is (typeof all)[number] => !!r && !archivedIds.has(r.id));
-  const away = (id: string) => archivedIds.has(id) || pinnedIds.includes(id);
+  // Pinned chats only sit at the top. Unpinned chats go where placed, or back to their usual list if that list is gone.
+  const pinnedSet = useMemo(() => new Set(pinnedIds), [pinnedIds]);
+  const pinnedList = useMemo(
+    () => pinnedIds.map((id) => allById.get(id)).filter((r): r is (typeof all)[number] => !!r && !archivedIds.has(r.id)),
+    [pinnedIds, allById, archivedIds],
+  );
   const recentsKey = `c:${chats?.dir ?? ''}`;
-  const recents = arrange(all.filter((r) => (r.dir === chats?.dir || r.imported) && !away(r.id)), chatOrders[recentsKey]);
-  shownIn.current[recentsKey] = recents.map((r) => r.id);
-  const archived = all.filter((r) => archivedIds.has(r.id));
-  const live = (list: SessionSummary[]) => list.filter((x) => !away(x.id));
+  const recentsLimit = chatLimits[recentsKey] ?? RECENTS;
+  const { rowsByList, idsByList } = useMemo(() => {
+    const lists = new Set([recentsKey, ...projects.map((p) => `c:${p.dir}`)]);
+    const buckets = new Map<string, typeof all>();
+    for (const key of lists) buckets.set(key, []);
+    for (const r of all) {
+      if (archivedIds.has(r.id) || pinnedSet.has(r.id)) continue;
+      const placed = locations[r.id];
+      const usual = r.imported ? recentsKey : `c:${r.dir}`;
+      const list = lists.has(placed) ? placed : usual;
+      const b = buckets.get(list);
+      if (b) b.push(r);
+    }
+    const out: Record<string, typeof all> = {};
+    const ids: Record<string, string[]> = {};
+    for (const [list, bucket] of buckets) {
+      const rows = arrange(bucket, chatOrders[list]);
+      out[list] = rows;
+      ids[list] = rows.map((r) => r.id);
+    }
+    return { rowsByList: out, idsByList: ids };
+  }, [all, projects, recentsKey, archivedIds, pinnedSet, locations, chatOrders]);
+  shownIn.current = idsByList;
+  const recents = rowsByList[recentsKey] ?? [];
+  const archived = useMemo(() => all.filter((r) => archivedIds.has(r.id)), [all, archivedIds]);
 
   // The logo's hover breeze plays all the way through once, even if the pointer moves on mid-way.
   const [swaying, setSwaying] = useState(false);
@@ -409,17 +486,16 @@ export function Sidebar(props: Props) {
   // Tooltips only matter on the rail, where the labels are hidden.
   const tip = collapsed ? undefined : false;
   const Brand = props.onToggleSidebar ? 'button' : 'div';
-  const paneRail = collapsed && !!props.onToggleSidebar;
 
   return (
-    <aside data-collapsed={collapsed || undefined} className="absolute inset-y-0 left-0 z-20 flex flex-col overflow-hidden bg-sidebar text-sidebar-foreground" style={{ width: SIDEBAR_FULL }}>
+    <aside data-collapsed={collapsed || undefined} className="canopy-sidebar absolute inset-y-0 left-0 z-20 flex flex-col overflow-hidden bg-sidebar text-sidebar-foreground" style={{ width: SIDEBAR_FULL }}>
       <Brand onMouseEnter={breeze} data-breeze={swaying || undefined}
         {...(props.onToggleSidebar && { id: 'pane-sidebar-toggle', type: 'button' as const, onClick: props.onToggleSidebar, 'aria-label': 'Canopy sidebar', 'aria-expanded': !collapsed })}
         className="logo-breeze flex h-14 shrink-0 items-center gap-1.5 pl-[17px]">
         {/* wordmark: mark then word (drawn, at a size off the type scale on purpose). The mark is the rail's logo too.
             Hover: a breeze through the canopy (index.css), played through once per hover. */}
         <Logo className="size-[22px] shrink-0 translate-y-[-1px] text-brand" />
-        <Wordmark className="sb-label text-[21px] leading-none" tracking={-0.03} />
+        <CanopyWordmark className="sb-label font-brand text-[21px] font-bold leading-none tracking-[-0.03em]" />
       </Brand>
 
       {/* Nav and footer follow the clipping wrapper so the buttons and their tooltips track the visible rail. */}
@@ -452,7 +528,7 @@ export function Sidebar(props: Props) {
 
       {/* Scrolled, the chats would slide right up under Search: a hairline marks the edge and they fade out a little
           below it. At the top of the list neither shows, and the first heading's gap (8 + 1 + 15) is the 24px it always was. */}
-      <div className={cn('relative mt-2 flex min-h-0 flex-1 flex-col border-t transition-colors', listScrolled && !paneRail ? 'border-sidebar-border' : 'border-transparent')}>
+      <div className={cn('relative mt-2 flex min-h-0 flex-1 flex-col border-t transition-colors', listScrolled && !collapsed ? 'border-sidebar-border' : 'border-transparent')}>
         <div inert={collapsed} onScroll={(e) => setListScrolled(e.currentTarget.scrollTop > 0)} className={cn('sb-label min-h-0 flex-1 overflow-y-auto pb-3 [&>:first-child]:mt-[15px]', listScrolled && 'list-fade-top')}>
           {pinnedList.length > 0 && (
             <>
@@ -487,45 +563,43 @@ export function Sidebar(props: Props) {
             )}
             {projects.map((p) => {
               const name = dirName(p.dir);
-              const open = expanded[p.dir] ?? true; // open by default
-              const more = !!moreIn[p.dir];
+              const open = expanded[p.dir] ?? true; // open by default, like Codex
               const key = `c:${p.dir}`;
-              const sessions = arrange(live(p.sessions), chatOrders[key]);
-              shownIn.current[key] = sessions.map((x) => x.id);
-              const hidden = sessions.length - PROJECT_CHATS;
-              // At most five, newest first; the chat you're in always stays in view (it takes the fifth slot if it's older).
-              const top = sessions.slice(0, PROJECT_CHATS);
+              const limit = chatLimits[key] ?? PROJECT_CHATS;
+              // this project's own chats, once each, in the sidebar's order (a send moves a chat up before the engine saves it)
+              const sessions = rowsByList[key] ?? [];
+              // Keep the active chat visible even when it is past the last batch.
+              const top = sessions.slice(0, limit);
               const current = sessions.find((x) => x.id === activeId);
-              const shown = more ? sessions : current && !top.includes(current) ? [...top.slice(0, PROJECT_CHATS - 1), current] : top;
+              const shown = current && !top.includes(current) ? [...top.slice(0, -1), current] : top;
               return (
                 <div key={p.dir} className="relative" {...dropOn('projects', projects.indexOf(p))}>
                   {lineAt('projects', projects.indexOf(p)) && <DropLine top />}
                   {projects.indexOf(p) === projects.length - 1 && lineAt('projects', projects.length) && <DropLine />}
-                  <div {...dragFrom('projects', p.dir)}>
-                  <ProjectRow dir={p.dir} name={name} chats={sessions.length} open={open} active={p.dir === activeDir} alert={!open && sessions.some((x) => looking.has(x.id))} busy={!open && sessions.some((x) => busyIds.has(x.id))}
-                    onToggle={() => setExpanded({ ...expanded, [p.dir]: !open })} onNew={() => onNew(p.dir)} onRemove={() => { feature('project_removed'); onRemoveProject(p.dir); }}
-                    onAutoSort={chatOrders[key] ? () => clearChatOrder(key) : undefined} />
+                  <div className="relative" {...dragFrom('projects', p.dir)} {...dropOn(key, 0, true)}>
+                    <ProjectRow dir={p.dir} name={name} chats={sessions.length} open={open} active={p.dir === activeDir} alert={!open && sessions.some((x) => looking.has(x.id))} busy={!open && sessions.some((x) => busyIds.has(x.id))}
+                      onToggle={() => setExpanded({ ...expanded, [p.dir]: !open })} onNew={() => onNew(p.dir)} onRemove={() => { feature('project_removed'); onRemoveProject(p.dir); }}
+                      onAutoSort={chatOrders[key] ? () => clearChatOrder(key) : undefined} />
+                    {!open && lineAt(key, 0) && <DropLine />}
                   </div>
                   <Reveal show={open}>
                     <div className="mt-0.5 mb-1 ml-[20px] flex flex-col gap-0.5 border-l border-hairline pl-3">
-                      {shown.map((ss) => {
+                      {shown.map((ss, shownIndex) => {
                         const active = ss.id === activeId;
                         const i = sessions.indexOf(ss);
                         if (renaming === `p:${ss.id}`) return <RenameRow key={ss.id} title={titleOf(ss.id, ss.title)} onDone={(t) => rename(ss.id, p.dir, ss.title, t)} />;
                         return (
                           <div key={ss.id} className="relative" {...dropOn(key, i)}>
                             {lineAt(key, i) && <DropLine top />}
-                            <ChatMenu id={ss.id} cwd={p.dir} onRename={() => setRenaming(`p:${ss.id}`)}>
-                              <ChatRow s={ss} title={titleOf(ss.id, ss.title)} active={active} onOpen={() => onOpen(p.dir, ss.id)} {...dragFrom(key, ss.id, p.dir)} />
+                            <ChatMenu id={ss.id} cwd={ss.dir} onRename={() => setRenaming(`p:${ss.id}`)}>
+                              <ChatRow s={ss} title={titleOf(ss.id, ss.title)} active={active} onOpen={() => onOpen(ss.dir, ss.id)} {...dragFrom(key, ss.id, ss.dir)} />
                             </ChatMenu>
-                            {lineAt(key, i + 1) && ss === shown[shown.length - 1] && <DropLine />}
+                            {lineAt(key, i + 1) && (shownIndex === shown.length - 1 || sessions[i + 1] !== shown[shownIndex + 1]) && <DropLine />}
                           </div>
                         );
                       })}
-                      {hidden > 0 && (
-                        <button onClick={() => setMoreIn({ ...moreIn, [p.dir]: !more })} className={moreToggle}>{more ? 'Show less' : `Show ${hidden} more`}</button>
-                      )}
-                      {sessions.length === 0 && <p className="flex h-8 items-center px-2 text-small text-faint">No chats</p>}
+                      <ChatListMore total={sessions.length} limit={limit} initial={PROJECT_CHATS} onLimit={(next) => setChatLimit(key, next)} />
+                      {sessions.length === 0 && <p className="relative flex h-8 items-center px-2 text-small text-faint" {...dropOn(key, 0, true)}>{lineAt(key, 0) && <DropLine top />}No chats</p>}
                     </div>
                   </Reveal>
                 </div>
@@ -533,12 +607,12 @@ export function Sidebar(props: Props) {
             })}
           </div>
 
-          <div className="mt-6 mb-0.5 flex h-8 items-center px-5 text-label text-muted-foreground">Recents</div>
+          <div className="mt-6 mb-0.5 flex h-8 items-center px-5 text-label text-muted-foreground" {...dropOn(recentsKey, 0, true)}>Recents</div>
           {recents.length === 0 ? (
-            <p className="flex h-8 items-center px-5 text-small text-muted-foreground">Chats you start show up here</p>
+            <p className="relative flex h-8 items-center px-5 text-small text-muted-foreground" {...dropOn(recentsKey, 0, true)}>{lineAt(recentsKey, 0) && <DropLine top />}Chats you start show up here</p>
           ) : (
             <div className="flex flex-col gap-0.5 px-2">
-              {recents.slice(0, showAll ? undefined : RECENTS).map((r, i, list) => {
+              {recents.slice(0, recentsLimit).map((r, i, list) => {
                 const active = r.id === activeId;
                 if (renaming === `r:${r.id}`) return <RenameRow key={r.id} title={titleOf(r.id, r.title)} onDone={(t) => rename(r.id, r.dir, r.title, t)} />;
                 return (
@@ -551,9 +625,7 @@ export function Sidebar(props: Props) {
                   </div>
                 );
               })}
-              {recents.length > RECENTS && (
-                <button onClick={() => setShowAll(!showAll)} className={moreToggle}>{showAll ? 'Show less' : `Show ${recents.length - RECENTS} more`}</button>
-              )}
+              <ChatListMore total={recents.length} limit={recentsLimit} initial={RECENTS} onLimit={(next) => setChatLimit(recentsKey, next)} />
             </div>
           )}
 
@@ -584,10 +656,8 @@ export function Sidebar(props: Props) {
       </div>
 
       <div inert={collapsed} className="sb-label"><SidebarCards /></div>
-      {/* Rail block: what of the list fits 56px. Starts where the list does (the divider sits where "Projects" was) and runs
-        down to the footer, past the full sidebar's cards, so the restart button sits right above the avatar. */}
-      <div inert={!collapsed} className="sb-rail absolute top-[156px] bottom-14 left-0 flex flex-col items-center" style={{ width: SIDEBAR_RAIL }}>
-        <div className="flex h-6 shrink-0 items-center">{!paneRail && <div className="h-px w-6 bg-sidebar-border" />}</div>
+      {/* The rail runs down to the footer so the restart button sits right above the avatar. */}
+      <div inert={!collapsed} className="sb-rail absolute top-[180px] bottom-14 left-0 flex flex-col items-center" style={{ width: SIDEBAR_RAIL }}>
         <div className="flex min-h-0 flex-1 flex-col items-center gap-0.5 overflow-y-auto pb-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           <RailBtn label="Add project…" onClick={onAddProject}><FolderPlusIcon className="size-4" /></RailBtn>
           {projects.map((p) => (
@@ -613,4 +683,4 @@ export function Sidebar(props: Props) {
       </div>
     </aside>
   );
-}
+});

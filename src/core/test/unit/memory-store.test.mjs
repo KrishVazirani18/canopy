@@ -51,7 +51,7 @@ test('a note is one Markdown file with a small header, readable and writable by 
   assert.deepEqual([byHand.title, byHand.text, byHand.scope, byHand.source], ['I work in Pacific time', 'I work in Pacific time.', 'me', 'user-said']);
   assert.deepEqual([s.get('half1').title, s.get('half1').scope, s.get('half1').project], ['Deploys', 'project', '/work/site']);
   assert.deepEqual(s.all().map((x) => x.id).sort(), [note.id, me.id, 'byhand', 'half1'].sort(), 'what is not a note is skipped');
-  assert.equal(S.parseNote('---\nid: abcd12\nscope: project\n---\nA project note with no project is about the user.').scope, 'me');
+  assert.equal(S.parseNote('---\nid: abcd12\nscope: project\n---\nA project note with no project stays private.'), null);
   assert.equal(S.parseNote(null), null);
 });
 
@@ -178,11 +178,10 @@ test('a fact that changed takes the old note\'s place, and the note says what it
   // A note with no title of its own was named by its first words: the new words name it now.
   const plain = s.save(said('Deploys go out on Tuesdays.')).note;
   assert.equal(s.save(said('Deploys go out daily now.', { replaces: plain.id })).note.title, 'Deploys go out daily now');
-  // Across scopes: what was about the user becomes about this project, still one note, and Undo moves it back.
+  // Replacing across scopes would remove a personal rule from other projects.
   const me = s.save({ text: 'Sign emails as Sam R. on its own line.', title: 'Email sign-off', scope: 'me', source: 'user-said' }).note;
-  const here = s.save(said('In this repo sign emails as The Site Team.', { replaces: me.id })).note;
-  assert.deepEqual([here.id, here.scope, here.project, here.title, here.replaced], [me.id, 'project', SITE, 'Email sign-off', 'Sign emails as Sam R. on its own line.']);
-  assert.deepEqual([s.revert(me.id).scope, s.get(me.id).project], ['me', null]);
+  assert.ok(s.save(said('In this repo sign emails as The Site Team.', { replaces: me.id })).error);
+  assert.deepEqual(s.get(me.id), me);
   // The same words saved again replace nothing: there is nothing to record, and what was recorded stays.
   const same = s.save(said('Back on pnpm after all.', { replaces: old.id }));
   assert.deepEqual([same.replaced, same.note.replaced], [null, third.replaced]);
@@ -253,7 +252,7 @@ test('the user\'s own edit: the note is theirs from then on', { skip: missing },
   assert.match(s.edit('gone00', { text: 'x' }).error, /gone/);
 });
 
-test('search: the words asked for, title before text, this project before another', { skip: missing }, () => {
+test('search: the words asked for, title before text, project boundaries', { skip: missing }, () => {
   const s = store();
   const pnpm = s.save(said('Uses pnpm, not npm. Run pnpm install and pnpm test.', { title: 'Package manager' })).note;
   const tests = s.save(said('Tests run with pnpm vitest run; the e2e ones need the dev server up.', { title: 'Running the tests' })).note;
@@ -261,8 +260,8 @@ test('search: the words asked for, title before text, this project before anothe
   const short = s.save({ text: 'Keep answers to three lines unless asked for more.', title: 'Short answers', scope: 'me' }).note;
   const ids = (q, o) => s.search(q, o).map((x) => x.id);
   assert.deepEqual(ids('package manager'), [pnpm.id]);
-  assert.deepEqual(ids('how do I run the tests', { project: SITE }), [tests.id, other.id, pnpm.id], 'this project first; a note that only mentions a test last');
-  assert.deepEqual(ids('how do I run the tests', { project: '/work/engine' }).slice(0, 2), [other.id, tests.id]);
+  assert.deepEqual(ids('how do I run the tests', { project: SITE }), [tests.id, pnpm.id], 'only this project and personal notes');
+  assert.deepEqual(ids('how do I run the tests', { project: '/work/engine' }).slice(0, 2), [other.id]);
   assert.deepEqual(ids('answer length'), [short.id], 'a plural finds its singular');
   assert.deepEqual(ids('engine'), [other.id], 'a project is found by its folder\'s name');
   assert.deepEqual(ids('vites'), [tests.id], 'the start of a word is enough');

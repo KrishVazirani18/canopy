@@ -2,12 +2,15 @@ import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { api, type Engine } from '@/lib/api';
 import { useArchived } from '@/lib/archive';
+import { ENGINES, ENGINE_IDS, makerOf, toolName } from '@/lib/engine-registry';
+import { useAgyPresent } from '@/lib/antigravity';
 import { Logo } from '../logo';
 import { MakerLogo } from '../maker-logo';
 import { Button, control, Page, plural, Row, Section } from './kit';
 
 type Preview = Awaited<ReturnType<typeof api.previewChatImport>>;
-const makers = [['claude', 'Claude Code'], ['codex', 'Codex']] as const;
+// The engines whose past chats Canopy can read (Claude Code, Codex, Antigravity), in the registry's order.
+const readable = ENGINE_IDS.filter((engine) => ENGINES[engine].imports);
 
 function localDay(daysAgo = 0) {
   const d = new Date();
@@ -22,6 +25,9 @@ export function ImportChats({ back, close }: { back: () => void; close: () => vo
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
   const archived = useArchived();
+  // Antigravity's row only while agy is on this Mac (main counts its chats only then).
+  const agy = useAgyPresent();
+  const makers = readable.filter((engine) => engine !== 'antigravity' || agy);
   const today = localDay();
   const valid = !!day && day <= today;
   useEffect(() => {
@@ -40,7 +46,7 @@ export function ImportChats({ back, close }: { back: () => void; close: () => vo
   const resultNow = valid && result?.day === day && result.attempt === attempt ? result.preview : null;
   const preview = resultNow && 'counts' in resultNow ? resultNow : null;
   const error = saveError || (resultNow && 'error' in resultNow ? resultNow.error : '');
-  const count = preview ? preview.counts.claude + preview.counts.codex : 0;
+  const count = preview ? makers.reduce((sum, engine) => sum + (preview.counts[engine] ?? 0), 0) : 0;
   async function submit() {
     if (!preview || !count || saving) return;
     setSaving(true);
@@ -67,15 +73,15 @@ export function ImportChats({ back, close }: { back: () => void; close: () => vo
         </Row>
       </Section>
       <Section title="Available to import">
-        {makers.map(([engine, name]) => (
-          <Row key={engine} label={name} lead={<MakerLogo maker={engine === 'codex' ? 'openai' : 'claude'} className="size-4" />}>
-            <span className="text-small tabular-nums text-muted-foreground">{issues.includes(engine) ? 'Unavailable' : preview ? plural(preview.counts[engine], 'chat') : '—'}</span>
+        {makers.map((engine) => (
+          <Row key={engine} label={toolName(engine)} lead={<MakerLogo maker={makerOf(engine)} className="size-4" />}>
+            <span className="text-small tabular-nums text-muted-foreground">{issues.includes(engine) ? 'Unavailable' : preview ? plural(preview.counts[engine] ?? 0, 'chat') : '—'}</span>
           </Row>
         ))}
       </Section>
       <div className="space-y-3">
         <p role="status" className="min-h-5 text-small text-muted-foreground">{error || (!valid ? 'Choose today or an earlier date.' : !preview ? 'Checking chat history…'
-          : issues.length ? `Couldn’t read ${issues.map(engine => engine === 'codex' ? 'Codex' : 'Claude Code').join(' or ')} history.`
+          : issues.length ? `Couldn’t read ${issues.map(toolName).join(' or ')} history.`
           : !count ? 'No new chats in this date range.' : preview.counts.existing ? `${plural(preview.counts.existing, 'chat')} already in Canopy.` : '')}</p>
         <div className="flex justify-end gap-2">
           {(!!error || issues.length > 0) && <Button onClick={retry} disabled={saving}>Try Again</Button>}

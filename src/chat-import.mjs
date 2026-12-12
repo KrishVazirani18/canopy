@@ -7,6 +7,7 @@ import { createInterface } from 'node:readline';
 import { configHome, isSessionId } from './core/env.mjs';
 import { sessionTitle } from './handoffs.mjs';
 import { LISTED_SOURCES } from './codex-listed.mjs';
+import { listAll } from './agy-listed.mjs';
 import { lastActive } from './last-active.mjs';
 
 export function startOfImportDay(day) {
@@ -92,13 +93,32 @@ export async function codexImportRows(since, service) {
   return rows;
 }
 
+// agy's saved sessions over ACP (AgyService.listSessions, every page), touched since `since`. Canopy's own throwaway
+// sessions (the model list, a chat's name, a side question) live in its scratch folder and are never offered.
+const AGY_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/;
+export async function agyImportRows(since, service, { scratch } = {}) {
+  const sessions = await listAll(service);
+  if (!sessions) throw new Error('Antigravity could not read its chat history.');
+  const skip = typeof scratch === 'string' && scratch ? path.resolve(scratch) : null;
+  const rows = [];
+  for (const s of sessions) {
+    const updated = s?.updatedAt;
+    if (!Number.isFinite(updated) || updated < since) continue;
+    if (typeof s.id !== 'string' || !AGY_ID.test(s.id) || typeof s.cwd !== 'string' || !path.isAbsolute(s.cwd)) continue;
+    const at = path.resolve(s.cwd);
+    if (skip && (at === skip || at.startsWith(skip + path.sep))) continue;
+    rows.push({ id: s.id, cwd: s.cwd, updated, title: clean(s.title) || 'Untitled session', branch: null, engine: 'antigravity' });
+  }
+  return rows;
+}
+
 // Sidebar membership is separate from cwd: every action (resume, rename, drag into a pane)
 // still receives the engine's original folder. An entry can also be in a project's normal listing.
-export function withImportedRows(ordinary, imported, { cwd, chatsDir, hidden, codexEntry }) {
+export function withImportedRows(ordinary, imported, { cwd, chatsDir, hidden, codexEntry, agyEntry }) {
   const rows = new Map(ordinary.map(r => [r.id, r]));
   for (const s of Object.values(imported)) {
     if (cwd && cwd !== chatsDir && cwd !== s.cwd) continue;
-    const own = s.engine === 'codex' ? codexEntry(s.id) : null;
+    const own = s.engine === 'codex' ? codexEntry?.(s.id) : s.engine === 'antigravity' ? agyEntry?.(s.id) : null;
     if (own?.gone) { rows.delete(s.id); continue; }
     const live = rows.get(s.id);
     rows.set(s.id, {
@@ -110,23 +130,24 @@ export function withImportedRows(ordinary, imported, { cwd, chatsDir, hidden, co
 }
 
 export class ChatImport {
-  constructor({ claude, codex, known, load, save }) {
-    Object.assign(this, { claude, codex, known, load, save });
+  // `antigravity` (optional, as `codex`): agy's chats since a day. Left out, none are offered.
+  constructor({ claude, codex, antigravity, known, load, save }) {
+    Object.assign(this, { claude, codex, antigravity: antigravity ?? null, known, load, save });
     this.previews = new Map();
     this.writes = Promise.resolve();
   }
 
   async preview(day, archived = []) {
     const since = startOfImportDay(day);
-    const [[claude, codex], known] = await Promise.all([
-      Promise.allSettled([this.claude(since), this.codex(since)]), this.known(),
+    const [[claude, codex, antigravity], known] = await Promise.all([
+      Promise.allSettled([this.claude(since), this.codex(since), this.antigravity ? this.antigravity(since) : []]), this.known(),
     ]);
-    const counts = { claude: 0, codex: 0, existing: 0 };
+    const counts = { claude: 0, codex: 0, ...(this.antigravity && { antigravity: 0 }), existing: 0 };
     const issues = [];
     const rows = [];
     const seen = new Set(Array.isArray(archived) ? archived : []);
     const imported = this.load();
-    for (const [engine, result] of [['claude', claude], ['codex', codex]]) {
+    for (const [engine, result] of [['claude', claude], ['codex', codex], ...(this.antigravity ? [['antigravity', antigravity]] : [])]) {
       if (result.status !== 'fulfilled') { issues.push(engine); continue; }
       for (const row of result.value) {
         if (seen.has(row.id)) continue;

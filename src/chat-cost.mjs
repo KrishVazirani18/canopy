@@ -41,13 +41,14 @@ const PRICES = [
 const FALLBACK = PRICES.find(([k]) => k === 'claude-opus-5-5')[1];
 const priceOf = (model) => {
   const id = String(model ?? '').replace(/\[.*\]$/, '');
-  return PRICES.find(([k]) => id === k || id.startsWith(k + '-'))?.[1] ?? FALLBACK;
+  return PRICES.find(([k]) => id === k || id.startsWith(k + '-'))?.[1];
 };
 
 /** Dollars for one reply's usage. */
-export function replyCost(model, u) {
+export function replyCost(model, u, fallback = true) {
   if (!u) return 0;
-  let p = priceOf(model);
+  let p = priceOf(model) ?? (fallback ? FALLBACK : null);
+  if (!p) return null;
   const prompt = (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0);
   if (p.long && prompt > p.long.above) p = p.long;
   const written = u.cache_creation_input_tokens ?? 0;

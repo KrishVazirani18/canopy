@@ -15,20 +15,40 @@ contextBridge.exposeInMainWorld('canopy', {
   // Turn on Canopy's notifications: posts one, so macOS asks; opens System Settings when it was turned down.
   enableNotifications: () => ipcRenderer.invoke('notifications:enable'),
   pickFolder: () => ipcRenderer.invoke('folder:pick'),
+  // The preview's `counts` are { claude, codex, antigravity, existing }: Antigravity's are the chats agy lists.
   previewChatImport: (day, archived) => ipcRenderer.invoke('sessions:import-preview', day, archived),
   importChats: (token) => ipcRenderer.invoke('sessions:import', token),
-  listSessions: (cwd) => ipcRenderer.invoke('sessions:list', cwd),
+  // Rows of every engine; another engine's say `engine` ('codex', 'antigravity'). `named: false`: the title is still
+  // your first message, as typed (the window waits for a name).
+  listSessions: (cwd, pinned) => ipcRenderer.invoke('sessions:list', cwd, pinned),
   listProjects: () => ipcRenderer.invoke('projects:list'),
+  addProject: (dir) => ipcRenderer.invoke('projects:add', dir),
   removeProject: (dir) => ipcRenderer.invoke('projects:remove', dir),
   reorderProjects: (dirs) => ipcRenderer.invoke('projects:reorder', dirs),
+  // { id, cwd, before?, segment? } -> { id, cwd, draft } or { error }. An Antigravity fork is agy's own copy of the chat
+  // when it can make one, else a draft (an id starting `fork-draft-`) that carries a digest with its first message.
   forkChat: (opts) => ipcRenderer.invoke('session:fork', opts),
   rename: (id, title, cwd) => ipcRenderer.invoke('session:rename', id, title, cwd),
   mcpStatus: () => ipcRenderer.invoke('session:mcp'),
+  mcpSignIn: (name) => ipcRenderer.invoke('session:mcp-signin', name),
   gitInfo: (cwd) => ipcRenderer.invoke('git:info', cwd),
   reveal: (p) => ipcRenderer.invoke('shell:reveal', p),
   openPath: (p, cwd, reveal) => ipcRenderer.invoke('path:open', p, cwd, reveal),
+  fileApps: process.platform === 'darwin' ? {
+    list: () => ipcRenderer.invoke('file-apps:list'),
+    set: (ext, action) => ipcRenderer.invoke('file-apps:set', ext, action),
+  } : undefined,
   readImage: (p, cwd) => ipcRenderer.invoke('image:read', p, cwd),
   fileThumb: (p, cwd) => ipcRenderer.invoke('file:thumb', p, cwd),
+  // Document preview (src/preview.mjs)
+  preview: {
+    files: (list, cwd, since) => ipcRenderer.invoke('preview:files', list, cwd, since),
+    versions: (file) => ipcRenderer.invoke('preview:versions', file),
+    office: (file) => ipcRenderer.invoke('preview:office', file),
+    text: (file) => ipcRenderer.invoke('preview:text', file),
+    watch: (file) => ipcRenderer.invoke('preview:watch', file),
+    onChanged: (fn) => { const h = (_e, p) => fn(p); ipcRenderer.on('preview:changed', h); return () => ipcRenderer.removeListener('preview:changed', h); },
+  },
   // Settings → Customize (src/customize.mjs)
   customize: {
     mcpList: (cwd) => ipcRenderer.invoke('customize:mcp:list', cwd),
@@ -49,11 +69,15 @@ contextBridge.exposeInMainWorld('canopy', {
   snapshot: () => ipcRenderer.invoke('session:snapshot'),
   // "Show earlier": the turns just older than the ones a very long chat opened with ({ events } or { error }).
   earlier: (sessionId, cwd, cursor) => ipcRenderer.invoke('session:earlier', sessionId, cwd, cursor),
-  // opts: { engine?: 'claude' | 'codex', replaceEmpty?: boolean, move?: { from, fromModel, toModel } }. `move`: the new
-  // chat carries on from the chat `from`. The reply says which engine the chat runs on.
+  // opts: { engine?: 'claude' | 'codex' | 'antigravity', permissionMode?, replaceEmpty?: boolean, move?: { from, fromModel,
+  // toModel }, back?: { from, fromModel, toModel } }. `move`: the new chat carries on from the chat `from`. The reply
+  // says which engine the chat runs on: Claude when the engine asked for is missing or known to be signed out.
   open: (cwd, resume, opts) => ipcRenderer.invoke('session:open', cwd, resume, opts),
   send: (text, images, id) => ipcRenderer.invoke('session:send', text, images, id),
-  // Edit and resend: the message and everything after it go, Claude answers the new text.
+  sideQuestion: (input) => ipcRenderer.invoke('side-question', input),
+  onSideQuestion: on('side-question:changed'),
+  // Edit and resend: the message and everything after it go, the model answers the new text. (An Antigravity chat
+  // carries on in a new agy session each time; the window sees the usual `edit` and `meta { supersedes }` events.)
   edit: (opts) => ipcRenderer.invoke('session:edit', opts),
   editPreview: (messageId) => ipcRenderer.invoke('session:edit-preview', messageId),
   queue: (text, images) => ipcRenderer.invoke('session:queue', text, images),
@@ -67,12 +91,15 @@ contextBridge.exposeInMainWorld('canopy', {
   widgetShot: (sessionId, ref) => ipcRenderer.invoke('widget:shot', sessionId, ref),
   onEvent: on('session:event'),
   stopTask: (taskId) => ipcRenderer.invoke('session:task-stop', taskId),
+  remoteControl: (on, name) => ipcRenderer.invoke('session:remote-control', on, name),
   workflowAgents: (cwd, sessionId, taskId) => ipcRenderer.invoke('workflow:agents', cwd, sessionId, taskId),
-  agentSteps: (cwd, sessionId, agentId) => ipcRenderer.invoke('agent:steps', cwd, sessionId, agentId),
+  agentSteps: (cwd, sessionId, agentId, detailId) => ipcRenderer.invoke('agent:steps', cwd, sessionId, agentId, detailId),
   chatTotals: (cwd, sessionId) => ipcRenderer.invoke('session:totals', cwd, sessionId),
   onChatsStatus: on('chats:status'),
-  onSessionsChanged: on('sessions:changed'), // the list of saved chats changed on the Node side (a name, a new or replaced chat): read it again
-  // The model picker's rows by maker: { claude, openai, codex }. `openai` is empty when Codex isn't there to offer any.
+  onSessionsChanged: on('sessions:changed'), // a chat was renamed on the Node side
+  // The model picker's rows by maker: { claude, openai, codex, google, antigravity }. `openai` is empty when Codex isn't
+  // there to offer any, `google` when agy isn't (or is signed out); Google's rows say `engine: 'antigravity'`.
+  // `antigravity`: { installed, signedIn: true | false | null, version }.
   models: () => ipcRenderer.invoke('models:list'),
   onModelsChanged: on('models:changed'),
   // Signing in to Codex (src/accounts-codex-ipc.mjs): the sheet's state, and what a user can ask for. The sign-in is
@@ -86,15 +113,46 @@ contextBridge.exposeInMainWorld('canopy', {
     signOut: (confirmed) => ipcRenderer.invoke('accounts:codex-signout', confirmed),
     onChanged: on('accounts:codex'),
   },
+  // Signing in to Antigravity (src/agy-ipc.mjs, which documents every shape): agy's own `agy login`, in the browser,
+  // or with the code Google shows (`code`). Google's page never comes to the window, and a code goes only to agy.
+  // `start('code')` also switches a sign-in under way to a code. `signOut` goes ahead only with `true`, and signs the
+  // terminal's agy out too.
+  agyLogin: {
+    state: () => ipcRenderer.invoke('agy:login-state'),
+    start: (mode) => ipcRenderer.invoke('agy:login-start', mode),
+    code: (text) => ipcRenderer.invoke('agy:login-code', text),
+    reopen: () => ipcRenderer.invoke('agy:login-reopen'),
+    cancel: () => ipcRenderer.invoke('agy:login-cancel'),
+    dismiss: () => ipcRenderer.invoke('agy:login-dismiss'),
+    signOut: (confirmed) => ipcRenderer.invoke('agy:login-signout', confirmed),
+    onState: on('agy:login'),
+  },
+  // Signing in to Antigravity with a Google Cloud project (src/agy-cloud-signin.mjs; shapes in src/agy-ipc.mjs): agy's
+  // own interactive screen, in a terminal in the sheet. `input` and `resize` go straight to agy; what agy draws comes
+  // back through `onData`, for the terminal only. `replace` is sent only by the sheet's "Continue" over a sign-in agy
+  // has now, and signs that one out (the terminal's agy too).
+  agyCloud: {
+    state: () => ipcRenderer.invoke('agy:cloud-state'),
+    begin: () => ipcRenderer.invoke('agy:cloud-begin'),
+    replace: () => ipcRenderer.invoke('agy:cloud-replace'),
+    attach: (id, cols, rows) => ipcRenderer.invoke('agy:cloud-attach', id, cols, rows),
+    input: (id, data) => ipcRenderer.send('agy:cloud-input', id, data),
+    resize: (id, cols, rows) => ipcRenderer.send('agy:cloud-resize', id, cols, rows),
+    cancel: () => ipcRenderer.invoke('agy:cloud-cancel'),
+    dismiss: () => ipcRenderer.invoke('agy:cloud-dismiss'),
+    onState: on('agy:cloud'),
+    onData: on('agy:cloud-data'),
+  },
   // Codex chats another app has open right now (src/codex-held.mjs): { [chat id]: { app, line, text } }.
   heldChats: () => ipcRenderer.invoke('codex:held'),
   onHeldChats: on('codex:held'),
-  chatsList: () => ipcRenderer.invoke('chats:list'),                   // parallel chats: every open chat's state (src/chats.mjs)
-  searchChats: (query) => ipcRenderer.invoke('chats:search', query),   // ⌘K: what was said inside every chat (src/chat-search.mjs)
+  chatsList: () => ipcRenderer.invoke('chats:list'),
+  searchChats: (query) => ipcRenderer.invoke('chats:search', query),   // parallel chats: every open chat's state (src/chats.mjs)
   onChatsFocus: on('chats:focus'),     // a notification or the menu bar icon picked a chat: open it
   onChatDone: on('chats:done'),        // a chat finished a turn normally: play the completion sound
   onNewChat: on('app:new-chat'),       // "New Chat" in the menu bar icon's menu
   onAppError: on('app:error'),
+  onDevToggleSidebar: on('dev:toggle-sidebar'),
   onEngineUpdated: on('dev:engine-updated'),
   restartApp: () => ipcRenderer.send('dev:restart'),
   restartState: () => ipcRenderer.invoke('dev:restart-state'),
@@ -104,6 +162,7 @@ contextBridge.exposeInMainWorld('canopy', {
   onQuitPending: on('app:quit-pending'),               // "Quit when done" was picked
   quitCancel: () => ipcRenderer.send('app:quit-cancel'),
   // Home: live status of every chat, and answering or stopping any of them.
+  detachHome: () => ipcRenderer.invoke('home:detach'),
   homeList: () => ipcRenderer.invoke('home:list'),
   homeDay: () => ipcRenderer.invoke('home:day'),
   onHomeStatus: on('home:status'),
@@ -131,9 +190,9 @@ contextBridge.exposeInMainWorld('canopy', {
   // Claude Code upkeep (src/core/upkeep.mjs): updates, models at their newest, frames Canopy doesn't know yet.
   upkeep: {
     status: () => ipcRenderer.invoke('upkeep:status'),
-    check: (which) => ipcRenderer.invoke('upkeep:check', which),          // which: 'codex' for Codex, left out for Claude Code
+    check: (which) => ipcRenderer.invoke('upkeep:check', which),          // which: 'codex', 'antigravity', or left out for Claude Code
     setAuto: (on, which) => ipcRenderer.invoke('upkeep:auto', on, which),
-    clearDrift: (which) => ipcRenderer.invoke('upkeep:clear-drift', which),
+    clearDrift: () => ipcRenderer.invoke('upkeep:clear-drift'),
     onStatus: on('upkeep:status'),
   },
   // Canopy's own updates (src/core/app-update.mjs): what is available, downloaded or required, and what Settings changes.
@@ -214,6 +273,7 @@ contextBridge.exposeInMainWorld('canopy', {
   // ({ open: true } when it has just come on screen), `watch(false)` says it went away.
   usage: {
     get: (opts) => ipcRenderer.invoke('usage:get', opts),
+    history: (refresh, days) => ipcRenderer.invoke('usage:history', refresh, days),
     refresh: (engine) => ipcRenderer.invoke('usage:refresh', engine),
     watch: (on) => ipcRenderer.invoke('usage:watch', on),
     onChanged: on('usage:changed'),
@@ -249,6 +309,7 @@ contextBridge.exposeInMainWorld('canopy', {
     respond: (sid, id, answer) => ipcRenderer.invoke('pane:respond', sid, id, answer),
     context: (sid) => ipcRenderer.invoke('pane:context', sid),
     stopTask: (sid, taskId) => ipcRenderer.invoke('pane:task-stop', sid, taskId),
+    remoteControl: (sid, on, name) => ipcRenderer.invoke('pane:remote-control', sid, on, name),
     onClosed: on('pane:closed'),
   },
   term: {
@@ -258,6 +319,14 @@ contextBridge.exposeInMainWorld('canopy', {
     close: () => ipcRenderer.invoke('term:close'),
     onData: on('term:data'),
     onExit: on('term:exit'),
+  },
+  projectTerminal: {
+    start: (id, cwd, cols, rows) => ipcRenderer.invoke('project-terminal:start', id, cwd, cols, rows),
+    input: (id, data) => ipcRenderer.send('project-terminal:input', id, data),
+    resize: (id, cols, rows) => ipcRenderer.send('project-terminal:resize', id, cols, rows),
+    close: (id) => ipcRenderer.invoke('project-terminal:close', id),
+    onData: on('project-terminal:data'),
+    onExit: on('project-terminal:exit'),
   },
   // Run in the chat (src/run-ipc.mjs).
   run: {

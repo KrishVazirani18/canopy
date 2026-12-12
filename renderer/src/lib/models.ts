@@ -15,11 +15,12 @@
 // Saved like lib/choices.ts: one localStorage key, read once, written whole on every change. Nothing here throws.
 import { useMemo, useSyncExternalStore } from 'react';
 import type { EnvInfo } from './api';
-import { choices, choicesVersion, subscribeChoices, type Choices } from './choices';
-import { claudeRows, saveCodex, useModels } from './engines';
+import { choices, choicesVersion, startOn, subscribeChoices, type Choices } from './choices';
+import { ENGINES } from './engine-registry';
+import { claudeRows, savePicks, useModels } from './engines';
 import { setting } from './telemetry';
 import {
-  allModels, effortSettings, makerStatus, pickValue, readSaved, slotsFor,
+  allModels, arrangeFavoriteRows, effortSettings, makerStatus, pickValue, readSaved, toggleModelFavorite,
   type Effort, type MakerStatus, type Model, type SavedModels,
 } from './model-rules.ts';
 import type { Meta } from './store';
@@ -48,8 +49,9 @@ export function saveModels(next: SavedModels) {
 export function useSavedModels(): SavedModels {
   return useSyncExternalStore(subscribe, savedModels);
 }
-/** The four were dragged into a new arrangement: `rows` are the four as they now are, `all` is useAllModels' list. */
-export function arrangeModels(rows: Model[], all: Model[]) { saveModels(slotsFor(rows, all)); }
+/** Save the new order from the composer or Settings. */
+export function arrangeModels(rows: Model[], all: Model[]) { saveModels(arrangeFavoriteRows(rows, all, saved)); }
+export function changeModelFavorite(model: Model, all: Model[]) { saveModels(toggleModelFavorite(model, all, saved)); }
 
 // ---------- the lists ----------
 
@@ -60,7 +62,7 @@ export function arrangeModels(rows: Model[], all: Model[]) { saveModels(slotsFor
 export function useAllModels(meta: Pick<Meta, 'models'>): Model[] {
   const groups = useModels();
   const upkeep = useUpkeep(); // a fixup learned later changes Claude's rows, so it is one of the things to follow
-  return useMemo(() => allModels(claudeRows(meta), groups.openai), [meta.models, groups, upkeep]);
+  return useMemo(() => allModels(claudeRows(meta), groups.openai, groups.google), [meta.models, groups, upkeep]);
 }
 
 // ---------- your choices ----------
@@ -80,20 +82,21 @@ function control(key: Ask['key'], value: unknown, engine?: Model['engine']) {
   const detail: Ask = { key, value, engine, stay: true };
   window.dispatchEvent(new CustomEvent('canopy:control', { detail }));
   if (detail.handled) return;
-  const openai = engine === 'codex';
+  // Every maker but Claude keeps its own picks (OpenAI's under `codex`): Claude's are the top level.
+  const own = engine && ENGINES[engine].picks ? engine : null;
   if (key === 'model') {
-    choices.engine = openai ? 'codex' : undefined;
-    if (openai) saveCodex({ model: String(value ?? '') || undefined });
+    startOn(engine ?? 'claude');
+    if (own) savePicks(own, { model: String(value ?? '') || undefined });
     else choices.model = String(value ?? '') || undefined;
   } else if (key === 'effort') {
-    if (openai) saveCodex({ effort: String(value ?? '') || undefined });
+    if (own) savePicks(own, { effort: String(value ?? '') || undefined });
     else { if (choices.ultracode) choices.ultracode = false; choices.effort = String(value ?? '') || undefined; }
   } else if (key === 'ultracode') {
     // Claude's Ultra: standing orchestration at max effort, as the composer sets it.
     choices.ultracode = !!value;
     if (value) choices.effort = 'max';
   } else if (key === 'fast') {
-    if (openai) saveCodex({ fast: !!value });
+    if (own) savePicks(own, { fast: !!value });
     else choices.fast = !!value;
   }
 }
@@ -104,7 +107,7 @@ export const newChats = {
   setModel(model: Model) {
     // Counted without the model's name (it can be a company's own). A change of maker is counted by Canopy's word for it.
     setting('default_model');
-    if ((choices.engine === 'codex') !== (model.engine === 'codex')) setting('default_engine', model.engine);
+    if ((choices.engine ?? 'claude') !== model.engine) setting('default_engine', model.engine);
     control('model', pickValue(model, choices), model.engine);
   },
   /** This maker's effort; `null` puts it back to the model's default. Claude's Ultra is ultracode, OpenAI's is its own level. */
@@ -120,8 +123,11 @@ export const newChats = {
 
 // ---------- each maker's status ----------
 
-/** The status line for each maker, Claude's first (Settings > Models). `env` is what Settings is already given. */
-export function useMakerStatus(env: Pick<EnvInfo, 'auth'> | null | undefined): MakerStatus[] {
+/** The status line for each maker, Claude's first (Settings > Models). `env` is what Settings is already given.
+ *  Google's line is there once Antigravity is on this Mac: main's `antigravity` answer, else the window's own word
+ *  that agy was found (`agyPath`), with its sign-in when it gave one. */
+export function useMakerStatus(env: Pick<EnvInfo, 'auth' | 'agyPath' | 'agySignedIn'> | null | undefined): MakerStatus[] {
   const groups = useModels();
-  return useMemo(() => makerStatus(env?.auth, groups.codex, groups.openai.length), [env?.auth, groups]);
+  const agy = groups.antigravity?.installed ? groups.antigravity : env?.agyPath ? { signedIn: env.agySignedIn ?? null } : null;
+  return useMemo(() => makerStatus(env?.auth, groups.codex, groups.openai.length, agy), [env?.auth, groups, agy?.signedIn]);
 }

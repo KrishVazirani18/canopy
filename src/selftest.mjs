@@ -15,6 +15,8 @@
 //   plugins        Canopy's two plugins are real folders on disk, where Claude Code and Codex can read them
 //   update helper  the updater's shell script is readable from inside the bundle, and an old copy of the app can be
 //                  cleared away (which Node's own fs cannot do inside Electron)
+//   Antigravity    its chat, helper and adapter are in the build and read agy's updates, and the one way Canopy runs
+//                  agy's own commands refuses anything but its short list (never `agy -p`). No agy is started
 import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -27,6 +29,8 @@ import { canopyPlugin, kitDir } from './core/plugin.mjs';
 import { RELAY_MISSING } from './core/tool-relay.mjs';
 import { POSTHOG_KEY } from './telemetry/config.mjs';
 import { addDays, localDate, summarizeDays } from './telemetry/summary.mjs';
+import { AgySession, agyHistory } from './core/agy-session.mjs';
+import { AgyService, agyCli } from './core/agy-host.mjs';
 
 const require = createRequire(import.meta.url);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -125,6 +129,20 @@ export async function runSelfTest(o) {
       expect(await removeTree(path.join(dir, 'previous'), dir), 'it was not removed');
       expect(!existsSync(path.join(dir, 'previous')), 'it is still there');
     } finally { await removeTree(dir, os.tmpdir()); rmSync(dir, { recursive: true, force: true }); }
+  });
+  await check('Antigravity\'s chat is in the build, and agy runs only what Canopy allows', async () => {
+    expect(typeof AgySession === 'function' && typeof AgyService === 'function', 'the agy modules did not load');
+    const events = agyHistory([
+      { sessionId: 's', update: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'hello' } } },
+      { sessionId: 's', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'hi' } } },
+    ], 's');
+    expect(events.some((e) => e.kind === 'user-text' && e.text === 'hello') && events.some((e) => e.kind === 'assistant-text'), `the adapter read ${JSON.stringify(events).slice(0, 200)}`);
+    let ran = 0;
+    for (const args of [['-p', 'hi'], ['--print', 'hi'], ['--yolo', 'hi']]) {
+      const r = await agyCli('/bin/false', args, { execFn: () => { ran += 1; return null; } });
+      expect(r.code === 'not-allowed', `agy ${args.join(' ')} was not refused: ${r.code}`);
+    }
+    expect(ran === 0, 'a refused command was run');
   });
   await check('the update helper is in the build', () => { expect(typeof SWAP_HELPER === 'string' && SWAP_HELPER.startsWith('#!/bin/sh'), 'app-update-swap.sh could not be read'); return o.update; });
 

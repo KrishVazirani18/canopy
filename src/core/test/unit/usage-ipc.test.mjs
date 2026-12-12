@@ -297,3 +297,27 @@ test('near a limit, the offer: only an account billed per use, switched to by th
   assert.equal(offered(), null);
   assert.ok(!JSON.stringify(t.state.usage).includes('Current session'), 'the plan’s numbers are not kept once it is not the account in use');
 });
+
+test('an Antigravity turn that ends goes in Canopy’s ledger on the account it ran on, and a Gemini key’s spend is priced from it', async () => {
+  const { AgyActivity } = await import('../../../agy-activity.mjs');
+  const NOW = new Date(2026, 11, 11, 12).getTime();
+  const activity = new AgyActivity({ file: () => null, now: () => NOW });
+  const accounts = { resolve: (engine, pin) => pin ?? `${engine}-default`, view: () => ({ inUse: {}, list: [], checking: false }), envFor: () => ({}) };
+  const wired = registerUsage(() => {}, {
+    accounts, chats: () => ({ current: null, liveOn: () => null }), claude: { query: 'q', path: () => null },
+    agy: { quota: { get: async () => ({ ok: false, code: 'skipped' }), last: () => null }, activity },
+    load: () => null, save: () => {}, loadSpend: () => null, saveSpend: () => {}, send: () => {}, now: () => NOW,
+  });
+  const session = { engine: 'antigravity', accountId: 'antigravity-key-1', model: 'gemini-4-neon', effortNow: () => 'high' };
+  const end = { kind: 'turn-end', sid: 's1', at: NOW - 1000, durationMs: 4000, turnId: 'u1', model: null, turnUsage: { inputTokens: 1e6, outputTokens: 1e6, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, thinkingTokens: 5 } };
+  wired.chatEvent(end, { engine: 'antigravity', sessionId: 'chat-a' }, session);
+  wired.chatEvent(end, { engine: 'antigravity', sessionId: 'chat-a' }, session); // the same event again is not a second turn
+  wired.chatEvent({ ...end, turnId: 'u0', history: true }, { engine: 'antigravity', sessionId: 'chat-a' }, session); // a replayed turn was counted when it ran
+  wired.chatEvent({ ...end, turnId: 'u2', turnUsage: null, durationMs: null }, { engine: 'antigravity', sessionId: 'chat-a' }, session); // no tokens, no span: nothing
+  assert.deepEqual(activity.turns(), [{ chat: 'chat-a', account: 'antigravity-key-1', model: 'gemini-4-neon', effort: 'high', from: NOW - 5000, to: NOW - 1000, turn: 'u1', billing: 'api', use: [1e6, 0, 0, 1e6, 5] }]);
+  assert.equal(wired.spend.agy('antigravity-key-1').today, 18);
+  assert.deepEqual(wired.spend.agyChat('chat-a'), { amount: 18, unpriced: 0 });
+  // A Codex or Claude turn is not written to it.
+  wired.chatEvent({ ...end, turnId: 'u3' }, { engine: 'claude', sessionId: 'chat-c' }, { engine: 'claude', accountId: null });
+  assert.equal(activity.turns().length, 1);
+});

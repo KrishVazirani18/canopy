@@ -27,13 +27,13 @@ export const SUPPORTED_SCHEMAS = [1];
 
 // ---------- Vocabularies ----------
 
-export const ENGINES = ['claude', 'codex'];
+export const ENGINES = ['claude', 'codex', 'antigravity'];
 
-/** The permission modes a chat can be in: Claude Code's six. A Codex chat is in one of the same, never dontAsk. */
+/** The permission modes a chat can be in: Claude Code's six. A Codex or Antigravity chat is in one of the same, never dontAsk. */
 export const MODES = ['default', 'acceptEdits', 'plan', 'auto', 'dontAsk', 'bypassPermissions'];
 
-/** Effort levels: the five Claude Code has (low to max), and the three only Codex has (none, minimal, ultra). */
-export const EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+/** Effort levels: the five Claude Code has (low to max), and the four only Codex has (none, minimal, ultra, persistent). */
+export const EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'];
 
 /** Where a message was sent from, for the "Canopy vs the tools people already use" numbers (day_summary). */
 export const SOURCES = [
@@ -49,7 +49,7 @@ export const UPDATE_ACTIONS = ['checked', 'downloaded', 'installed', 'rolled_bac
 /** Why an update stopped: the updater's own codes (src/core/app-update.mjs), plus 'location' (Canopy can't replace itself where it is). */
 export const UPDATE_ERRORS = ['OFFLINE', 'NO_FEED', 'FEED_HTTP', 'BAD_FEED', 'DOWNLOAD_HTTP', 'TOO_BIG', 'WRONG_SIZE', 'WRONG_CHECKSUM', 'UNPACK', 'NOT_CANOPY', 'WRONG_VERSION', 'BROKEN', 'OTHER_SIGNER', 'FAILED', 'location', 'did-not-start'];
 
-export const MILESTONES = ['claude_found', 'claude_signed_in', 'codex_found', 'codex_signed_in', 'first_chat', 'first_message', 'first_reply', 'second_day'];
+export const MILESTONES = ['claude_found', 'claude_signed_in', 'codex_found', 'codex_signed_in', 'agy_found', 'agy_signed_in', 'first_chat', 'first_message', 'first_reply', 'second_day'];
 
 export const WIDGET_KINDS = ['table', 'chart', 'stat', 'choices', 'diff', 'tabs', 'mockup', 'diagram', 'interactive', 'html', 'other'];
 
@@ -66,11 +66,11 @@ export const FEATURES = [
   'tool_details_opened', 'link_opened', 'file_opened', 'reveal_in_finder', 'message_copied', 'palette_opened', 'search_opened',
   // app
   'settings_opened', 'settings_page', 'notification_clicked', 'update_toast_clicked', 'restart_clicked', 'menu_bar_used',
-  'usage_opened', 'whats_sent_opened', 'release_card_tried', 'release_card_dismissed',
+  'usage_opened', 'whats_sent_opened', 'remote_control_on', 'remote_control_off', 'release_card_tried', 'release_card_dismissed',
 ];
 
 /** Settings pages, for feature_used { name: 'settings_page', page }. */
-export const SETTINGS_PAGES = ['you', 'memory', 'chats', 'tools', 'advanced', 'general', 'appearance', 'models', 'shortcuts', 'connectors', 'skills', 'plugins', 'claude', 'codex', 'about', 'privacy', 'accounts', 'other'];
+export const SETTINGS_PAGES = ['you', 'memory', 'chats', 'tools', 'advanced', 'general', 'appearance', 'models', 'shortcuts', 'connectors', 'skills', 'plugins', 'claude', 'codex', 'antigravity', 'about', 'privacy', 'accounts', 'usage', 'other'];
 
 /**
  * The settings whose change is counted, and exactly what each one's value may say: Canopy's own words for that
@@ -146,6 +146,13 @@ const MODEL_SHAPES = [
   // o3, o4-mini, o1-pro
   /^o\d(?:-mini|-pro)?(?:-\d{4}-\d{2}-\d{2})?$/,
   /^codex-mini-latest$/,
+  // Google's, as Antigravity lists them: gemini-3-pro, gemini-3.1-pro-preview, gemini-2.5-flash-lite, gemini-3-pro-high,
+  // and with a release: gemini-2.0-flash-001, gemini-2.5-flash-preview-09-2025
+  /^gemini-\d{1,2}(?:\.\d{1,2})?-(?:pro|flash|flash-lite|flash-8b|ultra|nano)(?:-(?:preview|exp|latest|thinking))?(?:-(?:high|medium|low|minimal))?(?:-\d{3}|-\d{2}-\d{4}|-\d{4}-\d{2}-\d{2})?$/,
+  // the open models Antigravity also offers: gpt-oss-120b, gpt-oss-120b-medium
+  /^gpt-oss-\d{2,3}b(?:-(?:high|medium|low))?$/,
+  // Claude as Antigravity lists its thinking variant: claude-sonnet-4-5-thinking, claude-opus-4-6-thinking
+  new RegExp(`^claude-${CLAUDE_FAMILY}-\\d{1,2}(?:-\\d{1,2})?-thinking$`),
 ];
 // Longer than any public id, with a cloud's wrapping on it.
 const MODEL_ID_MAX = 100;
@@ -204,8 +211,8 @@ const daySources = Object.fromEntries(SOURCES.flatMap((s) => [[`msgs_${s}`, 'cou
 export const EVENTS = {
   /** Canopy started. Versions say what broke for whom; sign-in says who is stuck before their first chat. */
   app_opened: {
-    os_version: 'version', arch: ['arm64', 'x64', 'other'], cc_version: 'version', codex_version: 'version',
-    claude_found: 'bool', claude_signed_in: 'bool', codex_found: 'bool', codex_signed_in: 'bool', first_run: 'bool',
+    os_version: 'version', arch: ['arm64', 'x64', 'other'], cc_version: 'version', codex_version: 'version', agy_version: 'version',
+    claude_found: 'bool', claude_signed_in: 'bool', codex_found: 'bool', codex_signed_in: 'bool', agy_found: 'bool', agy_signed_in: 'bool', first_run: 'bool',
   },
   /** Canopy quit. open_min: wall time; active_min: minutes in front with the person not idle. */
   app_closed: { open_min: 'minutes', active_min: 'minutes' },

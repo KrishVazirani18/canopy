@@ -4,15 +4,23 @@ import { useSyncExternalStore } from 'react';
 import { toast } from 'sonner';
 import { api, type AppUpdateStatus } from './api';
 import { updateToast } from './app-update-words';
+import { openWhatsNew, WHATS_NEW_VERSION, whatsNewSeen } from './new-look';
 
 let status: AppUpdateStatus | null = null;
 const subs = new Set<() => void>();
 // "Canopy updated" waits until you are in: the app loaded, and the new look's intro and What's new behind you (App
-// calls allowUpdateToast then). A note that arrives before that is held and shown at that moment.
+// calls allowUpdateToast then). A note that arrives before that is held and shown at that moment. An update to the
+// version What's new describes opens What's new instead (once), a moment after you are in.
 type Note = NonNullable<AppUpdateStatus['note']>;
 let toastsAllowed = false;
 let heldNote: Note | null = null;
-const showNote = (n: Note) => { const t = updateToast(n); toast(t.title, { id: t.id, description: t.description }); };
+let lastNote = '';
+const WHATS_NEW_AFTER_MS = 1200;
+const showNote = (n: Note) => {
+  if (n.kind === 'updated' && n.version === WHATS_NEW_VERSION && !whatsNewSeen()) { setTimeout(openWhatsNew, WHATS_NEW_AFTER_MS); return; }
+  const t = updateToast(n);
+  toast(t.title, { id: t.id, description: t.description });
+};
 export function allowUpdateToast() {
   if (toastsAllowed) return;
   toastsAllowed = true;
@@ -23,7 +31,11 @@ function set(next: AppUpdateStatus | { error: string } | null | undefined) {
   if (!next || !('supported' in next)) return; // main could not answer: what was known stands
   status = next;
   for (const f of subs) f();
-  if (next.note) { if (toastsAllowed) showNote(next.note); else heldNote = next.note; }
+  // The same note can come twice: sent as the window loaded, and in the answer to its first ask (src/main.mjs).
+  if (next.note && `${next.note.kind} ${next.note.version}` !== lastNote) {
+    lastNote = `${next.note.kind} ${next.note.version}`;
+    if (toastsAllowed) showNote(next.note); else heldNote = next.note;
+  }
 }
 
 /** Null until main has answered, and in a main without an updater. */

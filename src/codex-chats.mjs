@@ -29,6 +29,7 @@
 //    (core/accounts-codex.mjs `chatAccount`). A chat begun on Codex's own login has no such field.
 import path from 'node:path';
 import { adaptHistory } from './core/codex-adapter.mjs';
+import { isEngine } from './core/engines.mjs';
 import { previewOf } from './last-active.mjs';
 
 export const CODEX_CHATS_MAX = 500;
@@ -56,16 +57,24 @@ const soft = async (fn) => { try { return await fn(); } catch { return null; } }
 
 /**
  * Which engine a chat runs on. A saved chat is whatever it was started as (`has` says whether it is one of
- * Canopy's Codex chats); the hint is ignored. A new chat follows the hint, and falls back to Claude when Codex is
- * not on this Mac or is known to be signed out (`signedIn` false; null, "not asked yet", does not count): a chat
- * that could not run is never opened. The caller tells the window which one it got.
- * @param {{ resume?: string | null, engine?: string, has?: (id: string) => boolean, codexPath?: string | null, signedIn?: boolean | null }} o
- * @returns {'claude' | 'codex'}
+ * Canopy's Codex chats; `savedOn`, when given, names the engine another of Canopy's lists has it on); the hint is
+ * ignored. A new chat follows the hint, and falls back to Claude when Codex is not on this Mac or is known to be
+ * signed out (`signedIn` false; null, "not asked yet", does not count), or, for any other engine, when `ready`
+ * does not say it can run: a chat that could not run is never opened. A chat whose engine is not known is a Claude
+ * chat. The caller tells the window which one it got.
+ * @param {{ resume?: string | null, engine?: string, has?: (id: string) => boolean, codexPath?: string | null, signedIn?: boolean | null,
+ *   savedOn?: (id: string) => string | null, ready?: (engine: string) => boolean }} o
+ * @returns {import('./core/engines.mjs').EngineId}
  */
-export function engineFor({ resume, engine, has, codexPath, signedIn } = {}) {
+export function engineFor({ resume, engine, has, codexPath, signedIn, savedOn, ready } = {}) {
   try {
-    if (resume) return typeof has === 'function' && has(resume) === true ? 'codex' : 'claude';
-    return engine === 'codex' && typeof codexPath === 'string' && codexPath && signedIn !== false ? 'codex' : 'claude';
+    if (resume) {
+      if (typeof has === 'function' && has(resume) === true) return 'codex';
+      const saved = typeof savedOn === 'function' ? savedOn(resume) : null;
+      return isEngine(saved) ? saved : 'claude';
+    }
+    if (engine === 'codex') return typeof codexPath === 'string' && codexPath && signedIn !== false ? 'codex' : 'claude';
+    return engine !== 'claude' && isEngine(engine) && typeof ready === 'function' && ready(engine) === true ? engine : 'claude';
   } catch { return 'claude'; }
 }
 
@@ -220,7 +229,7 @@ export class CodexChats {
   /**
    * Keep the list in step with a Codex chat's events. Call it for Codex chats only.
    * @param {object} ev the event
-   * @param {{ sessionId?: string | null, cwd?: string | null, title?: string | null }} [entry] the chat's status entry (src/chats.mjs)
+   * @param {{ sessionId?: string | null, cwd?: string | null, title?: string | null, lastSentAt?: number }} [entry] the chat's status entry (src/chats.mjs)
    * @param {{ model?: string | null, cwd?: string, provider?: string | null, accountId?: string | null }} [session]
    *   the live session, for the model in use and, when its process was started on a pasted key's provider, its account
    */
@@ -266,7 +275,7 @@ export class CodexChats {
         case 'message-start': {
           const e = id ? list.get(id) : null;
           if (!e) break;
-          e.lastPromptAt = this.now(); // a turn starts when you send: this is the sidebar's "updated"
+          e.lastPromptAt = entry?.lastSentAt ?? this.now(); // keep send order even when a cold engine starts its turn later
           if (!e.title && entry?.title) e.title = clip(entry.title, 80);
           if (e.gone) delete e.gone;
           this.#save();
@@ -321,7 +330,7 @@ export class CodexChats {
    * where it really runs. Chats Codex lists that Canopy did not start follow Canopy's own rows; a chat in both is
    * Canopy's row.
    */
-  rows(dirs, { chatsDir } = {}) {
+  rows(dirs, { chatsDir, pinned } = {}) {
     const out = [];
     try {
       const want = Array.isArray(dirs) ? dirs.filter((d) => typeof d === 'string' && d) : null;
@@ -330,13 +339,13 @@ export class CodexChats {
         if (e.gone) continue;
         const loose = e.loose === true && !!chats;
         const at = loose ? chats : str(e.cwd);
-        if (want && !want.some((d) => sameDir(d, at))) continue;
+        if (want && !pinned?.has(id) && !want.some((d) => sameDir(d, at))) continue;
         out.push({
           id, title: str(e.title) ?? 'Untitled chat', updated: this.#updated(e) || this.now(), branch: null,
           cwd: at, preview: str(e.preview), engine: 'codex', ...(loose && { loose: true }),
         });
       }
-      if (this.listed) out.push(...this.listed.rows(dirs, { chatsDir: chats, skip: (id) => this.#own(id) }));
+      if (this.listed) out.push(...this.listed.rows(dirs, { pinned, chatsDir: chats, skip: (id) => this.#own(id) }));
       this.refreshSoon();
     } catch (err) { this.log(`codex chats: ${err?.message ?? err}`); }
     return out;

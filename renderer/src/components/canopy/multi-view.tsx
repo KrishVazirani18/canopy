@@ -22,7 +22,7 @@ import { toast } from 'sonner';
 import { sessionsChanged, useChatStatus } from '@/lib/chats';
 import { choices } from '@/lib/choices';
 import { applyChoices, expectedEngine } from '@/lib/engines';
-import { PaneContext } from '@/lib/pane';
+import { ChatFolderContext, PaneContext } from '@/lib/pane';
 import { carriesChat, draggedChat } from '@/lib/chat-drag';
 import { Store, StoreContext, isContent, useStore } from '@/lib/store';
 import { feature } from '@/lib/telemetry';
@@ -30,6 +30,7 @@ import { cn } from '@/lib/utils';
 import { Composer } from './composer';
 import { EmptyState } from './empty-state';
 import { Logo } from './logo';
+import { ProjectTerminalDrawer } from './project-terminal';
 import { Transcript } from './transcript';
 import { projectName } from '@/lib/project-name';
 
@@ -37,7 +38,11 @@ export const MAX_PANES = 4;
 // cwd null: an empty pane. `replace`: the chat (sid) this pane held when the other maker's model was picked in it;
 // main lets go of that chat if it was never used. `move`: that chat had started, so the new one carries on from it
 // (lib/move.ts); kept until the new chat has its id, so a pane that has to open again before then moves again.
-type Pane = { key: string; cwd: string | null; sessionId: string | null; epoch: number; replace?: string; move?: Move; back?: Back };
+type Pane = { key: string; cwd: string | null; sessionId: string | null; epoch: number; replace?: string; move?: Move; back?: Back; draftCwd?: string };
+/** The pane has chat `id` on screen. A chat moved into a pane keeps the old session's row (and id) until its first
+ *  message, so that id is the pane too. */
+const holds = (p: Pane, id: string) => p.sessionId === id || (!p.sessionId && p.move?.from === id);
+const terminalDraftId = (pane: Pane) => `${pane.key}:${pane.epoch}`;
 const KEY = 'canopy.multi';
 let seq = 0;
 const nextKey = () => `p${Date.now().toString(36)}${++seq}`;
@@ -47,13 +52,13 @@ function loadPanes(): { panes: Pane[]; focus: string | null } | null {
   try {
     const v = JSON.parse(localStorage.getItem(KEY) ?? 'null');
     if (!v || !Array.isArray(v.panes) || !v.panes.length) return null;
-    const panes = (v.panes as Pane[]).slice(0, MAX_PANES).map((p) => ({ key: nextKey(), cwd: p.cwd ?? null, sessionId: p.sessionId ?? null, epoch: 0 }));
+    const panes = (v.panes as Pane[]).slice(0, MAX_PANES).map((p) => ({ key: nextKey(), cwd: p.cwd ?? null, sessionId: p.sessionId ?? null, epoch: 0, draftCwd: typeof p.draftCwd === 'string' ? p.draftCwd : undefined }));
     const i = Math.max(0, (v.panes as Pane[]).findIndex((p) => p.key === v.focus));
     return { panes, focus: panes[i]?.key ?? panes[0].key };
   } catch { return null; }
 }
 function savePanes(panes: Pane[], focus: string | null) {
-  try { localStorage.setItem(KEY, JSON.stringify({ panes: panes.map(({ key, cwd, sessionId }) => ({ key, cwd, sessionId })), focus })); } catch { /* full */ }
+  try { localStorage.setItem(KEY, JSON.stringify({ panes: panes.map(({ key, cwd, sessionId, draftCwd }) => ({ key, cwd, sessionId, draftCwd })), focus })); } catch { /* full */ }
 }
 
 /** The chat on the main screen when Multi mode is turned on: it shows in a pane (focused), next to the panes from
@@ -170,14 +175,14 @@ const EARLY_MAX = 5000; // events held while a pane's chat opens (every chat's: 
 // ---------- one pane's chat ----------
 
 type ChatPaneProps = {
-  pane: Pane; focused: boolean;
+  pane: Pane; focused: boolean; visible: boolean;
   onSid: (key: string, sid: string | null) => void; onSession: (key: string, sessionId: string) => void;
   /** A move into this pane was refused: the pane goes back to the chat it held. */
   onMoveRefused: (key: string, from: string, message: string) => void;
 };
 
 /** A live chat in a pane: opens (or picks up) its chat, keeps the events with its sid, and renders the real chat UI. */
-function ChatPane({ pane, focused, onSid, onSession, onMoveRefused }: ChatPaneProps) {
+function ChatPane({ pane, focused, visible, onSid, onSession, onMoveRefused }: ChatPaneProps) {
   const store = useMemo(() => new Store(null, pane.cwd, true), []); // eslint-disable-line react-hooks/exhaustive-deps
   const [files, setFiles] = useState<string[] | null>(null);
   const [reopen, setReopen] = useState(0); // main let this chat go (idle too long): open it again
@@ -215,7 +220,7 @@ function ChatPane({ pane, focused, onSid, onSession, onMoveRefused }: ChatPanePr
     const back = resume && pane.back?.to === resume ? pane.back : undefined;
     const permissionMode = (move ?? back)?.mode ?? choices.mode;
     const backAsk = back && back.from !== resume ? { from: back.from, fromModel: back.fromModel, toModel: back.toModel } : undefined;
-    const ask: OpenOpts = { ...(!resume && asked === 'codex' && { engine: asked }), ...(replace.current && { replace: replace.current }), ...(move && { move }), ...(backAsk && { back: backAsk }), ...(permissionMode && { permissionMode }) };
+    const ask: OpenOpts = { ...(!resume && asked !== 'claude' && { engine: asked }), ...(replace.current && { replace: replace.current }), ...(move && { move }), ...(backAsk && { back: backAsk }), ...(permissionMode && { permissionMode }) };
     replace.current = undefined;
     (async () => {
       let r: Awaited<ReturnType<NonNullable<typeof api.pane>['open']>>;
@@ -231,18 +236,19 @@ function ChatPane({ pane, focused, onSid, onSession, onMoveRefused }: ChatPanePr
         const live = r.live as LiveSession & { tasks?: unknown[] };
         const st = live.settings ?? {};
         store.setEngine(r.engine ?? live.engine);
-        store.setMeta({ sessionId: live.sessionId, mode: st.permissionMode ?? null, pick: st.model || null, busy: live.busy, fastPref: typeof st.fast === 'boolean' ? st.fast : null, codePref: st.codeMode === true, accountId: live.accountId });
+        store.setMeta({ sessionId: live.sessionId, mode: st.permissionMode ?? null, pick: st.model || null, effortPref: st.effort || null, ultracode: !!st.ultracode, busy: live.busy, fastPref: typeof st.fast === 'boolean' ? st.fast : null, codePref: st.codeMode === true, accountId: live.accountId });
         if (live.meta) store.handle(live.meta);
-        store.loadHistory(live.history ?? []);
+        store.loadHistory(live.history ?? [], live.turn);
         for (const ev of live.pending ?? []) store.handle(ev);
         store.setQueue(live.queue, live.queueV);
         if (Array.isArray(live.tasks)) store.setMeta({ tasks: live.tasks as never });
         if (back) applyChoices(store, r.engine ?? live.engine, null, back.mode); // it takes the model you picked
       } else {
         // A chat starting here takes your current choices for its maker, like opening one on the main screen.
-        const codex = r.engine === 'codex';
-        store.setMeta({ sessionId: resume, mode: (codex ? r.defaults?.mode : permissionMode ?? r.defaults?.mode) ?? null, accountId: r.accountId });
-        applyChoices(store, r.engine, resume && !back ? r.history ?? [] : null, permissionMode);
+        // Another engine than Claude Code (Codex) is started in the mode asked for, and its open says the mode it took.
+        const ownMode = !!r.engine && r.engine !== 'claude';
+        store.setMeta({ sessionId: resume, mode: (ownMode ? r.defaults?.mode : permissionMode ?? r.defaults?.mode) ?? null, accountId: r.accountId });
+        applyChoices(store, r.engine, resume && !back ? r.history ?? [] : null, permissionMode, r.defaults?.picks);
         store.loadHistory(r.history ?? []);
       }
       // Events that came while it opened, except those its snapshot already covers.
@@ -259,8 +265,11 @@ function ChatPane({ pane, focused, onSid, onSession, onMoveRefused }: ChatPanePr
   // A new chat gets its id once Claude Code has saved it: remember it, so the pane comes back to the same chat.
   return (
     <StoreContext.Provider value={store}>
-      <PaneContext.Provider value={{ multi: true, focused, paneKey: pane.key }}>
-        <PaneBody cwd={pane.cwd} files={files} onSession={(id) => onSession(pane.key, id)} />
+      <PaneContext.Provider value={{ multi: true, focused, paneKey: pane.key, draftCwd: pane.draftCwd }}>
+        <ChatFolderContext.Provider value={pane.cwd}>
+          <PaneBody cwd={pane.cwd} files={files} onSession={(id) => onSession(pane.key, id)} />
+          <ProjectTerminalDrawer cwd={pane.cwd} sessionId={pane.sessionId} draftId={terminalDraftId(pane)} visible={visible} focused={focused} />
+        </ChatFolderContext.Provider>
       </PaneContext.Provider>
     </StoreContext.Provider>
   );
@@ -351,9 +360,9 @@ export function MultiView({ sessions, chatsDir, active }: MultiViewProps) {
 
   /** Put a chat (or a new one) into a pane. `replace`: the chat the pane held, for main to let go of if it was never
    *  used. `move`: the new chat carries on from that chat. */
-  const fill = useCallback((key: string, cwd: string, sessionId: string | null, replace?: string, move?: Move, back?: Back) => animate(() => {
+  const fill = useCallback((key: string, cwd: string, sessionId: string | null, opts: Pick<Pane, 'replace' | 'move' | 'back' | 'draftCwd'> = {}) => animate(() => {
     sids.current.delete(key);
-    setPanes((ps) => ps.map((p) => (p.key === key ? { ...p, cwd, sessionId, epoch: p.epoch + 1, replace, move, back } : p)));
+    setPanes((ps) => ps.map((p) => (p.key === key ? { key, cwd, sessionId, epoch: p.epoch + 1, ...opts } : p)));
     setFocus(key);
   }), [setPanes, setFocus]);
   const onMoveRefused = useCallback((key: string, from: string, message: string) => {
@@ -394,13 +403,13 @@ export function MultiView({ sessions, chatsDir, active }: MultiViewProps) {
   // in a pane just gets focus there. Home dispatches these as it reveals the grid, before the active prop updates.
   useEffect(() => {
     const onOpen = (e: Event) => {
-      const { dir, id, paneKey, inPlace } = (e as CustomEvent<{ dir: string; id: string | null; paneKey?: string; inPlace?: boolean }>).detail;
-      const there = id ? panes.find((p) => p.sessionId === id) : undefined;
+      const { dir, id, paneKey, inPlace, keepDraft } = (e as CustomEvent<{ dir: string; id: string | null; paneKey?: string; inPlace?: boolean; keepDraft?: boolean }>).detail;
+      const there = id ? panes.find((p) => holds(p, id)) : undefined;
       if (there) { setFocus(there.key); if (max && max !== there.key) toggleMax(there.key); return; }
       const to = inPlace ? panes.find(p => p.key === (paneKey ?? focus)) : target(panes, focus);
-      if (!to) return;
+      if (!to || (keepDraft && to.sessionId)) return;
       if (max && max !== to.key) setMax(to.key);
-      fill(to.key, dir, id);
+      fill(to.key, dir, id, { draftCwd: keepDraft ? to.draftCwd ?? to.cwd ?? undefined : undefined });
     };
     const onNew = (e: Event) => {
       const dir = (e as CustomEvent<{ dir?: string }>).detail?.dir ?? lastDir.current ?? chatsDir;
@@ -423,8 +432,9 @@ export function MultiView({ sessions, chatsDir, active }: MultiViewProps) {
       const p = panes.find((x) => x.key === focus);
       if (!p?.cwd) return;
       const d = (e as CustomEvent<{ move?: Move; back?: Back } | undefined>).detail;
-      if (d?.back) fill(p.key, p.cwd, d.back.to, sids.current.get(p.key), undefined, d.back);
-      else fill(p.key, p.cwd, null, sids.current.get(p.key), d?.move);
+      const replace = sids.current.get(p.key);
+      if (d?.back) fill(p.key, p.cwd, d.back.to, { replace, back: d.back });
+      else fill(p.key, p.cwd, null, { replace, move: d?.move, draftCwd: p.draftCwd });
     };
     window.addEventListener('canopy:other-maker', on);
     return () => window.removeEventListener('canopy:other-maker', on);
@@ -467,7 +477,8 @@ export function MultiView({ sessions, chatsDir, active }: MultiViewProps) {
     window.addEventListener('dragend', clear); window.addEventListener('drop', clear);
     return () => { window.removeEventListener('dragend', clear); window.removeEventListener('drop', clear); };
   }, []);
-  useEffect(() => { setInfo({ count: panes.length, maximized: !!max, cwd: focusedPane?.cwd ?? null, sessionId: focusedPane?.sessionId ?? null }); }, [panes.length, max, focusedPane?.cwd, focusedPane?.sessionId]);
+  const focusedDraftId = focusedPane ? terminalDraftId(focusedPane) : '';
+  useEffect(() => { setInfo({ count: panes.length, maximized: !!max, cwd: focusedPane?.cwd ?? null, sessionId: focusedPane?.sessionId ?? null, terminalDraftId: focusedDraftId }); }, [panes.length, max, focusedPane?.cwd, focusedPane?.sessionId, focusedDraftId]);
   useEffect(() => () => setInfo(NO_INFO), []);
   useEffect(() => { if (!active) return; const on = () => add(); window.addEventListener('canopy:pane-add', on); return () => window.removeEventListener('canopy:pane-add', on); }, [active, add]);
 
@@ -497,7 +508,7 @@ export function MultiView({ sessions, chatsDir, active }: MultiViewProps) {
               if (!dragKey && !chat) return;
               e.preventDefault(); setOverKey(null);
               if (dragKey) { swap(dragKey, p.key); setDragKey(null); return; }
-              const there = panes.find((x) => x.sessionId === chat!.id);
+              const there = panes.find((x) => holds(x, chat!.id));
               if (there) { setFocus(there.key); return; }
               setFocus(p.key);
               fill(p.key, chat!.dir, chat!.id);
@@ -526,7 +537,7 @@ export function MultiView({ sessions, chatsDir, active }: MultiViewProps) {
 
             <div className="relative flex min-h-0 flex-1 flex-col">
               {p.cwd ? (
-                <ChatPane key={`${p.key}:${p.epoch}`} pane={p} focused={focused && active} onSid={onSid} onSession={onSession} onMoveRefused={onMoveRefused} />
+                <ChatPane key={`${p.key}:${p.epoch}`} pane={p} focused={focused && active} visible={active && (!max || max === p.key)} onSid={onSid} onSession={onSession} onMoveRefused={onMoveRefused} />
               ) : (
                 // An empty pane: start a chat here (in the folder you were working in), or put one that's already going here.
                 <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-4 p-6">
@@ -545,20 +556,20 @@ export function MultiView({ sessions, chatsDir, active }: MultiViewProps) {
 
 // What the window shows about Multi mode, kept in step with the grid: how many panes, whether one is maximized, and
 // the focused pane's chat (the title bar names it, the sidebar highlights it).
-type MultiInfo = { count: number; maximized: boolean; cwd: string | null; sessionId: string | null };
-const NO_INFO: MultiInfo = { count: 0, maximized: false, cwd: null, sessionId: null };
+type MultiInfo = { count: number; maximized: boolean; cwd: string | null; sessionId: string | null; terminalDraftId: string };
+const NO_INFO: MultiInfo = { count: 0, maximized: false, cwd: null, sessionId: null, terminalDraftId: '' };
 let info = NO_INFO;
 const infoSubs = new Set<() => void>();
 function setInfo(next: MultiInfo) {
-  if (next.count === info.count && next.maximized === info.maximized && next.cwd === info.cwd && next.sessionId === info.sessionId) return;
+  if (next.count === info.count && next.maximized === info.maximized && next.cwd === info.cwd && next.sessionId === info.sessionId && next.terminalDraftId === info.terminalDraftId) return;
   info = next; infoSubs.forEach((f) => f());
 }
 export function useMultiInfo() {
   return useSyncExternalStore((f) => { infoSubs.add(f); return () => { infoSubs.delete(f); }; }, () => info);
 }
 /** The focused pane's chat, for when Multi mode is turned off (the main screen shows it). */
-export function focusedPaneChat(): { cwd: string | null; sessionId: string | null } | null {
+export function focusedPaneChat(): Pick<Pane, 'cwd' | 'sessionId' | 'draftCwd'> | null {
   const v = loadPanes();
   const p = v?.panes.find((x) => x.key === v.focus) ?? v?.panes[0];
-  return p?.cwd ? { cwd: p.cwd, sessionId: p.sessionId } : null;
+  return p?.cwd ? { cwd: p.cwd, sessionId: p.sessionId, draftCwd: p.draftCwd } : null;
 }

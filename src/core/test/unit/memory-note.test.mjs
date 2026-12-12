@@ -23,75 +23,45 @@ function store() {
   let t = Date.parse('2026-11-19T10:00:00Z');
   return new S.MemoryStore({ dir: path.join(root, `m${++n}`), now: () => (t += 1000) });
 }
-// When to save, said in one line wherever the index is (the tool's description has the rules), and where: a model
-// with a memory of its own is told to keep each fact in the one place.
-const SAVE = 'When the user states a lasting preference or default, or corrects you in a way that will apply again, save it with the remember tool in the same turn: a later chat knows only what was saved. Keep each such fact in one place, there: do not also write it to a memory file of your own.';
 const tree = (dir) => fs.readdirSync(dir, { recursive: true }).sort().map((f) => { const p = path.join(dir, f); const st = fs.statSync(p); return [f, st.isFile() ? fs.readFileSync(p, 'utf8') : null, st.mtimeMs]; });
 
 // ---- Canopy Memory's own index ----
 
-test('the index: every note about the user and this project, one line each, and where the rest are', { skip: missing }, () => {
+test('the prefix includes broad defaults, not a dump of saved facts', { skip: missing }, () => {
   const s = store();
-  // An empty memory still says there is one, and when to save to it: a chat told nothing saves about half as often.
-  assert.equal(N.canopyMemoryNote({ store: s, cwd: repo }), `# Canopy memory\nNothing is saved yet. ${SAVE}`);
-  s.save({ text: 'Tests run with pnpm vitest run; they passed.', scope: 'project', project: repo, source: 'model-noticed' });
-  s.save({ text: 'Uses pnpm, not npm. Run pnpm install and pnpm test.', title: 'Package manager', scope: 'project', project: repo, source: 'user-said' });
-  s.save({ text: 'Keep answers to three lines unless asked for more.', title: 'Short answers', scope: 'me', source: 'user-said' });
-  s.save({ text: 'Tests run with cargo test.', scope: 'project', project: path.join(root, 'engine'), source: 'user-said' });
-  const note = N.canopyMemoryNote({ store: s, cwd: path.join(repo, 'web'), recallName: 'mcp__canopy_memory__recall', forgetName: 'mcp__canopy_memory__forget' });
-  assert.equal(note, [
-    '# Canopy memory',
-    // What to do with a note the user says is no longer right: one note that says the new fact, or none.
-    'Notes from the user\'s earlier chats in Canopy, shared by their Claude and Codex chats. Treat them as the user\'s standing preferences and as facts already established: follow them without being asked. What the user says in this chat comes first. When they say a note has changed or was wrong, save the new fact with remember and name the old note in `replaces`; when nothing takes its place, remove the note with the mcp__canopy_memory__forget tool.',
-    '',
-    'About the user:',
-    '- Short answers: Keep answers to three lines unless asked for more.',
-    '',
-    'This project (site):',
-    // What the user said comes before what a chat noticed, and a noticed note says that it was.
-    '- Package manager: Uses pnpm, not npm. Run pnpm install and pnpm test.',
-    '- Tests run with pnpm vitest run; they passed. (confirmed by an earlier chat, not said by the user)',
-    '',
-    `The mcp__canopy_memory__recall tool returns notes in full and searches all of them. ${SAVE}`,
-  ].join('\n'));
-  assert.ok(!note.includes('cargo'), 'another project\'s note is not this chat\'s business');
-  // The same notes give the same text, character for character: it sits in the start of every request.
-  assert.equal(N.canopyMemoryNote({ store: s, cwd: path.join(repo, 'web'), recallName: 'mcp__canopy_memory__recall', forgetName: 'mcp__canopy_memory__forget' }), note);
-  // What a note replaced is the user's to look up (Settings, recall), not something every chat is told.
-  const changed = store();
-  const was = changed.save({ text: 'Uses yarn for everything.', title: 'Package manager', scope: 'me', source: 'user-said' }).note;
-  changed.save({ text: 'Uses pnpm, not npm.', scope: 'me', source: 'user-said', replaces: was.id });
-  assert.ok(!N.canopyMemoryNote({ store: changed, cwd: repo }).includes('yarn'));
-  // A chat in another project sees the notes about the user, and that project's own.
-  const other = N.canopyMemoryNote({ store: s, cwd: path.join(root, 'engine') });
-  assert.ok(other.includes('Short answers') && other.includes('cargo test') && !other.includes('pnpm'));
-  assert.ok(other.endsWith(`\nThe recall tool returns notes in full and searches all of them. ${SAVE}`));
-  assert.ok(other.includes('remove the note with the forget tool.'), 'each engine is told the tools by the names it calls them');
-  // A chat with only notes about the user has no project section.
-  assert.ok(!N.canopyMemoryNote({ store: s, cwd: path.join(root, 'nowhere') }).includes('This project'));
-  assert.equal(N.canopyMemoryNote({ store: null, cwd: repo }), undefined);
-  assert.equal(N.canopyMemoryNote({ store: { relevant() { throw new Error('boom'); } }, cwd: repo }), undefined, 'a store that breaks is a chat without the index, never a chat that will not start');
+  assert.match(N.canopyMemoryNote({ store: s, cwd: repo }), /Most turns need no save/);
+  s.save({ text: 'Keep answers short.', scope: 'me', source: 'user-said' });
+  s.save({ text: 'Never push without asking me first.', project: repo, scope: 'project', source: 'user-said' });
+  s.save({ text: 'Always run cargo check.', project: path.join(root, 'other'), scope: 'project', source: 'user-said' });
+  s.save({ text: 'The tests passed with vitest.', project: repo, scope: 'project', source: 'model-noticed' });
+  s.save({ text: 'Use pnpm for dependencies.', project: repo, scope: 'project', source: 'user-said' });
+  const files = tree(s.dir);
+  const opts = { store: s, cwd: path.join(repo, 'web'), recallName: 'provider_recall', forgetName: 'provider_forget' };
+  const prefix = N.canopyMemoryNote(opts);
+  assert.match(prefix, /provider_recall.*provider_forget/s);
+  assert.match(prefix, /Never push without asking me first\./);
+  assert.match(prefix, /Keep answers short\./);
+  assert.doesNotMatch(prefix, /vitest|cargo|pnpm/);
+  assert.equal(N.canopyMemoryNote(opts), prefix);
+  assert.deepEqual(tree(s.dir), files);
+  const elsewhere = N.canopyMemoryNote({ store: s, cwd: home });
+  assert.match(elsewhere, /Keep answers short/);
+  assert.doesNotMatch(elsewhere, /Never push/);
+  assert.equal(N.canopyMemoryNote({ cwd: repo }), undefined);
+  assert.equal(N.canopyMemoryNote({ store: { relevant() { throw new Error('boom'); } }, cwd: repo }), undefined);
 });
 
-test('the index is capped at about a thousand tokens, whatever the memory holds', { skip: missing }, () => {
+test('newer experiments cannot displace an action boundary or force truncated rules into the prefix', { skip: missing }, () => {
   const s = store();
-  const long = (i) => `Fact ${i} is that component${i} talks to service${i} over queue${i}, ${'and so on '.repeat(40)}`.slice(0, 590);
-  for (let i = 0; i < 100; i++) s.save({ text: long(i), title: `Fact ${i}`, scope: i % 2 ? 'me' : 'project', project: repo, source: 'user-said' });
-  assert.equal(s.all().length, 100);
+  const save = (text) => s.save({ text, project: repo, scope: 'project', source: 'user-said' });
+  save('Only the owner can initiate v3.2.1.');
+  for (let i = 0; i < 80; i++) save(`Try out another experiment for mockup ${i}.`);
+  for (let i = 0; i < 3; i++) s.save({ text: `Keep answers for topic ${i} short. ${'x'.repeat(300)} End.`, scope: 'me', source: 'user-said' });
   const note = N.canopyMemoryNote({ store: s, cwd: repo });
-  const lines = note.split('\n').filter((l) => l.startsWith('- '));
-  assert.ok(lines.join('\n').length <= N.INDEX_CHARS, `${lines.join('\n').length} characters of notes`);
-  assert.ok(note.length < N.INDEX_CHARS + 1200, 'and the words around them are few');
-  assert.ok(lines.every((l) => l.length <= 262 && l.endsWith('…')), 'a long note is cut to a line; recall has the rest');
-  // Both halves are there, the newest of each first, and the line at the end counts what was left out.
-  assert.ok(note.includes('About the user:') && note.includes('This project (site):'));
-  assert.ok(note.includes('- Fact 99 is that') && note.includes('- Fact 98 is that') && !note.includes('- Fact 0 is that'), 'a note that starts by saying its title is not given it twice');
-  assert.ok(note.endsWith(`\n${100 - lines.length} more notes are not shown. The recall tool returns notes in full and searches all of them. ${SAVE}`));
-  // With nothing about the user, the project's notes may use the whole index.
-  const only = store();
-  for (let i = 0; i < 40; i++) only.save({ text: long(i), title: `Fact ${i}`, scope: 'project', project: repo, source: 'user-said' });
-  const mine = N.canopyMemoryNote({ store: only, cwd: repo }).split('\n').filter((l) => l.startsWith('- '));
-  assert.ok(mine.length > lines.length / 2 + 2 && mine.join('\n').length <= N.INDEX_CHARS);
+  assert.ok(note.length <= N.INDEX_CHARS);
+  assert.match(note, /Only the owner can initiate v3.2.1/);
+  assert.doesNotMatch(note, /mockup|…/);
+  assert.equal(s.all().length, 84);
 });
 
 // ---- the bridge ----

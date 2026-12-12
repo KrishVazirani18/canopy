@@ -722,7 +722,7 @@ test('the registry: an account Canopy made can be added, updated from an answer 
   assert.deepEqual(reg.remove('claude', made.id), { ok: true, wasActive: true });
   assert.equal(reg.pin('claude'), null);
   assert.deepEqual(saves.at(-1).list.map((x) => x.id), ['own']);
-  assert.deepEqual(saves.at(-1).active, { claude: null, codex: null });
+  assert.deepEqual(saves.at(-1).active, { claude: null, codex: null, antigravity: null });
   assert.throws(() => reg.envFor('claude', { account: made.id }), (err) => err.code === 'account-missing');
   assert.deepEqual(reg.envFor('claude'), { PATH: '/usr/bin' });
   assert.deepEqual([reg.remove('claude', made.id).code, reg.remove('claude', 'own').code, reg.remove('claude', null).code, reg.remove('codex', 'own').code], ['account-missing', 'not-removable', 'account-missing', 'account-missing']);

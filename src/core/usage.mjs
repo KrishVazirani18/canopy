@@ -12,9 +12,12 @@
 //   claudeLimit(report, limit)     one limit update from a chat, folded into the report
 //   codexPlan(answer)              Codex's account/rateLimits/read answer as windows
 //   codexLimits(report, update)    one (sparse) limit update from a Codex chat, folded in
+//   agyPlan(usage, plan)           `agy usage --json`'s data as windows, each with the group of models it is for
+//   agyLimitsFold(report, usage)   a newer reading from an Antigravity chat, folded in
 //   nearLimit(windows)             the window at 90% or more, if any (what may then be offered instead is the
 //                                  window's to say, with the accounts list: renderer/src/lib/account-rules.ts)
 //   claudeSource / codexSource     how each maker's numbers are read: a running chat first, a helper process else
+//   agySource                      Antigravity's: one shared reader of `agy usage --json` (agy-quota.mjs), never a chat
 //   Usage                          the cache, the timing, one read in flight per account, and what the window is told
 //
 // Windows Canopy has no name for are still drawn, under a name made from their key, and noted as drift, so a new
@@ -23,6 +26,8 @@
 //
 // Nothing here touches Electron, a file or a process: the host hands in the chats, the helpers and the counts.
 // Nothing exported throws, and async methods resolve.
+import { ENGINE_IDS } from './engines.mjs';
+import { agyGroup, limitsFromAgy } from './limits.mjs';
 
 export const LIVE_EVERY_MS = 60_000;        // through a chat that is already running
 export const PROBE_EVERY_MS = 5 * 60_000;   // through a process started only to ask
@@ -34,7 +39,8 @@ export const WATCH_LEASE_MS = 90_000;       // the tab counts as on screen for t
 export const CLICK_FRESH_MS = 5_000;        // a click on numbers this new changes nothing, so nothing is started for it
 export const NEAR_LIMIT = 90;
 
-const ENGINES = ['claude', 'codex'];
+// Every engine (src/core/engines.mjs), Claude first: one with no source here, or no account in use, has no section.
+const ENGINES = ENGINE_IDS;
 const isPlain = (o) => o !== null && typeof o === 'object' && !Array.isArray(o);
 const str = (v, max = 80) => (typeof v === 'string' && v ? v.slice(0, max) : null);
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
@@ -233,6 +239,36 @@ export function codexLimits(report, update) {
   return { ...report, windows, ...(credits && { credits }) };
 }
 
+// ---------- Antigravity ----------
+
+/**
+ * `agy usage --json`'s data ({ groups: [{ name, buckets }] }, as AgyService.usage() and agy-quota.mjs give it) as
+ * what the tab draws: { available: false } when it holds no window, else { available: true, plan, windows }.
+ * Each window is one of a group of models' limits ("Gemini 5-hour limit"), with the group as a heading of its own
+ * (`group`: 'Gemini models', 'Claude and GPT models'), in agy's order. `plan`: the plan agy named, if it named one.
+ */
+export function agyPlan(usage, plan = null) {
+  const windows = agyWindows(usage);
+  if (!windows.length) return { available: false };
+  return { available: true, plan: str(plan, 40), windows };
+}
+
+function agyWindows(usage) {
+  return limitsFromAgy(usage).map((l) => ({ key: l.id, label: cap(l.name), percent: l.usedPercent, resetsAt: l.resetsAt, ...(agyGroup(l.id) && { group: agyGroup(l.id) }) }));
+}
+
+/**
+ * A newer reading from an Antigravity chat (the `agy usage --json` data its account's limits were read from) folded
+ * into the report. agy always says every window, so the windows it gives replace the ones there were. The same
+ * report comes back when nothing changed, or when the reading holds no window.
+ */
+export function agyLimitsFold(report, usage) {
+  if (!isPlain(report) || !Array.isArray(report.windows)) return report;
+  const windows = agyWindows(usage);
+  if (!windows.length || JSON.stringify(windows) === JSON.stringify(report.windows)) return report;
+  return { ...report, windows };
+}
+
 // ---------- near a limit ----------
 
 /**
@@ -346,6 +382,49 @@ export function codexSource({ chat, helper, dollars, screen, chatDollars }) {
   };
 }
 
+/**
+ * Antigravity. Its numbers come from `agy usage --json`, a process of its own whoever asks, so a running chat is no
+ * cheaper a way to ask (`live` is never true) and every read goes through one reader that runs it at most every few
+ * minutes, only for agy's own sign-in, and only while it is in use (src/core/agy-quota.mjs).
+ * @param {{
+ *   quota: { get: (opts?: { click?: boolean }) => Promise<object>, last: () => object | null },   an AgyQuota
+ *   screen: (accountId: string) => string | null,   the id of the chat on screen, when it is an Antigravity chat
+ * }} host
+ * A pasted Gemini key has no plan limits; what it spends is Canopy's own count of the turns it ran (account-spend.mjs,
+ * at Google's list prices). Without a count handed in, its section says 'unsupported'.
+ *   dollars?: (accountId: string) => object,        the count: { unit, today, month, since, unpriced? }
+ *   chatDollars?: (chatId: string) => { amount: number, unpriced: number } | null,   one chat's, as counted
+ */
+export function agySource({ quota, screen, dollars, chatDollars }) {
+  const answer = (r, via) => {
+    if (!isPlain(r) || r.ok !== true) {
+      const code = r?.code === 'unsupported' || r?.code === 'skipped' || r?.code === 'timeout' || r?.code === 'no-limits' ? r.code : 'failed';
+      return { ok: false, code, via };
+    }
+    const p = agyPlan(r.usage, r.plan);
+    if (!p.available) return { ok: false, code: 'no-limits', via };
+    const { available: _a, ...report } = p;
+    return { ok: true, via, report, unknown: [], ...(num(r.at) && { at: r.at }) };
+  };
+  return {
+    live: () => false,
+    screen,
+    async limits(_account, { probe: mayProbe, click = false } = {}) {
+      try {
+        // Without leave to start a process, only what was read already: a chat that just read it, say.
+        if (!mayProbe) return answer(quota.last() ?? { ok: false, code: 'skipped' }, 'live');
+        return answer(await quota.get({ click: click === true }), 'probe');
+      } catch (err) { return failed(err, mayProbe ? 'probe' : 'live'); }
+    },
+    async count(account) {
+      if (typeof dollars !== 'function') return { ok: false, code: 'unsupported', via: 'count' };
+      const id = screen(account.id);
+      const c = id && typeof chatDollars === 'function' ? await chatDollars(id) : null;
+      return { ok: true, via: 'count', report: { ...dollars(account.id), chat: id ? { id, amount: num(c?.amount) ?? 0, unpriced: num(c?.unpriced) ?? 0 } : null } };
+    },
+  };
+}
+
 // ---------- the tab's state ----------
 
 /** An account that needs the user before anything can be read for it. "Could not check" is not one of them. */
@@ -360,7 +439,7 @@ function cleanWindows(list) {
   const out = [];
   for (const w of Array.isArray(list) ? list.slice(0, 40) : []) {
     const percent = isPlain(w) ? percentOf(w.percent, 'percent') : null;
-    if (percent !== null && str(w.key, 110) && str(w.label, 100)) out.push({ key: str(w.key, 110), label: str(w.label, 100), percent, resetsAt: num(w.resetsAt) });
+    if (percent !== null && str(w.key, 110) && str(w.label, 100)) out.push({ key: str(w.key, 110), label: str(w.label, 100), percent, resetsAt: num(w.resetsAt), ...(str(w.group, 40) && { group: str(w.group, 40) }) });
   }
   return out;
 }
@@ -380,11 +459,14 @@ function cleanReport(shape, r) {
   return { unit: 'usd', today: size(r.today), month: size(r.month), since: num(r.since), chat, unpriced };
 }
 
+// How a limit update from a chat is folded into its engine's report. An engine with none here keeps its report as it is.
+const LIMIT_FOLDS = { claude: claudeLimit, codex: codexLimits, antigravity: agyLimitsFold };
+
 export class Usage {
   /**
    * @param {{
    *   accounts: () => object,                 the registry's view(): { inUse, list, checking }
-   *   sources: Record<string, object>,        per engine: see claudeSource and codexSource
+   *   sources: Record<string, object>,        per engine: see claudeSource, codexSource and agySource
    *   load?: () => object | null | undefined, save?: (state: object) => unknown,     state.json's `usage`
    *   onChange?: (view: object) => void,      what the tab shows changed, while it is on screen
    *   onDrift?: (label: string, keys: string[]) => void,
@@ -443,7 +525,7 @@ export class Usage {
       const slot = this.#slot(x.engine, x.account);
       if (!slot.error && slot.at !== null && this.now() - slot.at < CLICK_FRESH_MS) continue;
       slot.hold = null;
-      this.#fetch(x.engine, x.account, { probe: true });
+      this.#fetch(x.engine, x.account, { probe: true, click: true });
     }
     return this.view();
   }
@@ -479,7 +561,7 @@ export class Usage {
 
   /**
    * A limit update arrived in a chat on `accountId`: for Claude what Session's onRateLimit hands on, for Codex the
-   * update as it came. Folded into the report at once, tab on screen or not. An update for an account that is not
+   * update as it came, for Antigravity the `agy usage --json` data its chat read (AgySession's onRateLimits). Folded into the report at once, tab on screen or not. An update for an account that is not
    * the one in use is dropped: nothing is kept about it.
    */
   limit(engine, accountId, update) {
@@ -488,7 +570,8 @@ export class Usage {
       if (!x || x.account.id !== accountId || shapeOf(x.account) !== 'plan') return;
       const slot = this.#slot(engine, x.account);
       if (!slot.report) return; // nothing read yet to fold it into: the first read will be newer than this
-      const next = engine === 'claude' ? claudeLimit(slot.report, update) : codexLimits(slot.report, update);
+      const fold = LIMIT_FOLDS[engine];
+      const next = fold ? fold(slot.report, update) : slot.report;
       if (next === slot.report) return;
       slot.report = next;
       this.#save();
@@ -541,10 +624,12 @@ export class Usage {
     return { inUse: isPlain(v?.inUse) ? v.inUse : {}, list: Array.isArray(v?.list) ? v.list.filter(isPlain) : [], checking: v?.checking === true };
   }
 
-  // The account in use per engine, Claude first. An engine with none has no section.
+  // The account in use per engine, Claude first. An engine with none has no section, and neither has one whose
+  // numbers Canopy cannot read yet (no source).
   #shown(v = this.#registry()) {
     const out = [];
     for (const engine of ENGINES) {
+      if (!this.sources[engine]) continue;
       const id = v.inUse[engine];
       const account = typeof id === 'string' ? v.list.find((a) => a.engine === engine && a.id === id) : null;
       if (account) out.push({ engine, account });
@@ -579,12 +664,12 @@ export class Usage {
     if (slot.flying) return;
     const now = this.now();
     const since = (t) => (t === null ? Infinity : now - t);
+    if (slot.hold !== null && now < slot.hold) return;
     if (slot.shape !== 'plan') {
       const moved = (this.#screen(engine, a.id) ?? null) !== (slot.report?.chat?.id ?? null); // another chat is on screen
       if (moved || since(slot.tried) >= COUNT_EVERY_MS) this.#fetch(engine, a, { probe: false });
       return;
     }
-    if (slot.hold !== null && now < slot.hold) return;
     let live = false;
     try { live = src.live(a.id) === true; } catch { live = false; }
     const probe = since(slot.probed) >= (open ? OPEN_FRESH_MS : PROBE_EVERY_MS);
@@ -594,14 +679,15 @@ export class Usage {
   }
 
   // One read at a time per account. `probe`: a process may be started to ask. `quiet`: a failure changes nothing.
-  #fetch(engine, a, { probe, quiet = false }) {
+  // `click`: someone asked for it just now (a source may then read sooner than it otherwise would).
+  #fetch(engine, a, { probe, quiet = false, click = false }) {
     const src = this.sources[engine];
     if (!src || needsAttention(a)) return; // nothing is ever read for an account that needs the user first
     const slot = this.#slot(engine, a);
     if (slot.flying) return;
     const started = this.now();
     const run = (async () => {
-      try { return (slot.shape === 'plan' ? await src.limits({ ...a }, { probe }) : await src.count({ ...a })) ?? { ok: false, code: 'failed' }; }
+      try { return (slot.shape === 'plan' ? await src.limits({ ...a }, { probe, click }) : await src.count({ ...a })) ?? { ok: false, code: 'failed' }; }
       catch (err) { this.log(`${engine}: could not read usage (${err?.message ?? err})`); return { ok: false, code: 'failed' }; }
     })();
     slot.flying = run;
@@ -620,14 +706,16 @@ export class Usage {
     if (r.via === 'probe') slot.probed = started;
     if (r.ok) {
       const report = cleanReport(slot.shape, r.report);
-      if (report) { slot.report = report; slot.at = this.now(); slot.tried = slot.at; slot.error = null; slot.hold = null; this.#save(); }
+      // `at`: when the numbers were read, for a source that hands back a reading it already had (never later than now).
+      const at = num(r.at) && r.at > 0 ? Math.min(r.at, this.now()) : this.now();
+      if (report) { slot.report = report; slot.at = at; slot.tried = this.now(); slot.error = null; slot.hold = null; this.#save(); }
       for (const key of Array.isArray(r.unknown) ? r.unknown.slice(0, 6) : []) this.#drift(`a name for the usage limit ${key}`, [key]);
     } else if (r.code !== 'skipped' && !quiet) {
       slot.tried = this.now();
       slot.error = r.code === 'unsupported' || r.code === 'no-limits' ? r.code : 'unavailable';
       // Nothing to read here: asking again every minute would only start processes for the same answer.
       if (slot.error !== 'unavailable') slot.hold = slot.tried + HOLD_MS;
-      if (r.code === 'unsupported') this.#drift('the usage call (missing from this Claude Code)', []);
+      if (r.code === 'unsupported' && engine === 'claude') this.#drift('the usage call (missing from this Claude Code)', []);
       this.log(`${engine}: usage for ${slot.id} is ${slot.error} (${r.code}${r.via ? `, ${r.via}` : ''})`);
     }
   }

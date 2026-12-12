@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { core } from '../helpers.mjs';
 
-const [T, C, L, R, M, K] = await Promise.all(['tool-registry.mjs', 'canopy-tools.mjs', 'look.mjs', 'read-chat.mjs', 'memory-tools.mjs', 'task-tool.mjs'].map((f) => core(f)));
+const [T, C, L, R, M, K, S] = await Promise.all(['tool-registry.mjs', 'canopy-tools.mjs', 'look.mjs', 'read-chat.mjs', 'memory-tools.mjs', 'task-tool.mjs', 'show-file.mjs'].map((f) => core(f)));
 const missing = [T, C, L, R, M, K].find((m) => m.__missing)?.__missing ?? false;
 const noSdk = missing || (L.LOOK_MISSING || R.READ_CHAT_MISSING || M.MEMORY_MISSING ? 'the Agent SDK cannot load in this build' : false);
 
@@ -117,14 +117,14 @@ test('the Agent SDK is handed the name, the full description, the zod shape and 
 
 // ---- the tools there are ----
 
-test('the list: look, read_chat, the widgets, then memory\'s three, then task, each defined once in its own file', { skip: missing }, () => {
-  assert.deepEqual(C.CANOPY_TOOLS.map((t) => t.name), ['look', 'read_chat', 'show_widget', 'read_me', 'remember', 'recall', 'forget', 'task']);
+test('the list: look, read_chat, the widgets, then memory\'s three, then task and show_file, each defined once in its own file', { skip: missing }, () => {
+  assert.deepEqual(C.CANOPY_TOOLS.map((t) => t.name), ['look', 'read_chat', 'show_widget', 'read_me', 'remember', 'recall', 'forget', 'task', 'show_file']);
   assert.equal(C.CANOPY_TOOLS[0], L.LOOK);
   assert.equal(C.CANOPY_TOOLS[1], R.READ_CHAT);
-  assert.deepEqual(C.CANOPY_TOOLS.slice(4), [M.REMEMBER, M.RECALL, M.FORGET, K.TASK]);
+  assert.deepEqual(C.CANOPY_TOOLS.slice(4), [M.REMEMBER, M.RECALL, M.FORGET, K.TASK, S.SHOW_FILE]);
   // A chat has only the tools that can work for it: no screen, no look; a host that keeps no memory, none of memory's.
-  assert.deepEqual(C.toolsFor({}).map((t) => t.name), ['read_chat', 'show_widget', 'read_me', 'task']);
-  assert.deepEqual(C.toolsFor({ look: {}, memory: {} }).map((t) => t.name), ['look', 'read_chat', 'show_widget', 'read_me', 'remember', 'recall', 'forget', 'task']);
+  assert.deepEqual(C.toolsFor({}).map((t) => t.name), ['read_chat', 'show_widget', 'read_me', 'task', 'show_file']);
+  assert.deepEqual(C.toolsFor({ look: {}, memory: {} }).map((t) => t.name), ['look', 'read_chat', 'show_widget', 'read_me', 'remember', 'recall', 'forget', 'task', 'show_file']);
   assert.ok(Object.isFrozen(C.CANOPY_TOOLS));
   assert.equal(new Set(C.CANOPY_TOOLS.map((t) => t.name)).size, C.CANOPY_TOOLS.length, 'no two tools share a name');
 });
@@ -134,7 +134,7 @@ test('a tool goes by its Claude name in the window, whichever engine called it',
   assert.equal(T.claudeName(L.LOOK), L.LOOK_TOOL);
   assert.equal(T.claudeName(R.READ_CHAT), R.READ_CHAT_TOOL);
   assert.deepEqual([T.claudeName(M.REMEMBER), T.claudeName(M.RECALL), T.claudeName(M.FORGET)], [M.REMEMBER_TOOL, M.RECALL_TOOL, M.FORGET_TOOL]);
-  assert.deepEqual(C.CANOPY_TOOLS.map(T.relayedName), ['mcp__canopy__look', 'mcp__canopy__read_chat', 'mcp__canopy__show_widget', 'mcp__canopy__read_me', 'mcp__canopy__remember', 'mcp__canopy__recall', 'mcp__canopy__forget', 'mcp__canopy__task'], 'what a Codex model calls them');
+  assert.deepEqual(C.CANOPY_TOOLS.map(T.relayedName), ['mcp__canopy__look', 'mcp__canopy__read_chat', 'mcp__canopy__show_widget', 'mcp__canopy__read_me', 'mcp__canopy__remember', 'mcp__canopy__recall', 'mcp__canopy__forget', 'mcp__canopy__task', 'mcp__canopy__show_file'], 'what a Codex model calls them');
   for (const t of C.CANOPY_TOOLS) assert.equal(T.shownName(T.CANOPY_SERVER, t.name), T.claudeName(t), `${t.name} is drawn as a Claude chat's is`);
   assert.equal(T.shownName('canopy', 'something_new'), null, 'a tool with no home keeps the name it was called by');
   assert.equal(T.shownName('github', 'look'), null, 'another server\'s tool of the same name is not Canopy\'s');
@@ -206,8 +206,8 @@ test('which calls ask, and what a yes for the chat then covers', { skip: missing
   assert.equal(L.LOOK.available({ look: {} }), true);
   assert.equal(L.LOOK.available({ look: null }), false);
   assert.equal(L.LOOK.available(undefined), false);
-  assert.deepEqual(C.toolsFor({ look: null }).map((t) => t.name), ['read_chat', 'show_widget', 'read_me', 'task'], 'a host with no screen has no look to offer');
-  assert.deepEqual(C.toolsFor({ look: {} }).map((t) => t.name), ['look', 'read_chat', 'show_widget', 'read_me', 'task']);
+  assert.deepEqual(C.toolsFor({ look: null }).map((t) => t.name), ['read_chat', 'show_widget', 'read_me', 'task', 'show_file'], 'a host with no screen has no look to offer');
+  assert.deepEqual(C.toolsFor({ look: {} }).map((t) => t.name), ['look', 'read_chat', 'show_widget', 'read_me', 'task', 'show_file']);
   const broken = T.defineTool(def({ available: () => { throw new Error('no'); } }));
   assert.deepEqual(C.toolsFor({}, [broken, T.defineTool(def({ name: 'other' }))]).map((t) => t.name), ['other'], 'a tool that cannot say whether it is there is not');
 
@@ -264,7 +264,7 @@ test('the widgets reach a Codex chat as the same two tools, drawn under their Cl
   assert.equal(T.shownName('canopy', 'show_widget'), 'mcp__visualize__show_widget');
   assert.equal(T.shownName('canopy', 'read_me'), 'mcp__visualize__read_me');
   // Every chat has them, with a screen or without.
-  assert.deepEqual(C.toolsFor({ look: null }).map((t) => t.name), ['read_chat', 'show_widget', 'read_me', 'task']);
+  assert.deepEqual(C.toolsFor({ look: null }).map((t) => t.name), ['read_chat', 'show_widget', 'read_me', 'task', 'show_file']);
   const { z } = await import('zod');
   const claude = W.createWidgetServer().instance._registeredTools;
   const rows = Object.fromEntries([W.SHOW_WIDGET, W.READ_ME].map((t) => [t.name, T.mcpTool(t)]));

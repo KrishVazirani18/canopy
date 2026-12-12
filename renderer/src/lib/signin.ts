@@ -11,7 +11,9 @@ import { toast } from 'sonner';
 import { chooseAccount, seedAccounts, useAccounts } from './accounts';
 import { chatAccount, troubleFor, troubles, type Trouble } from './account-rules';
 import { api, type Account, type Engine, type SignInState } from './api';
+import { ENGINES } from './engine-registry';
 import { signInToCodex } from './codex-login';
+import { signInToAntigravity } from './antigravity';
 import { StoreContext } from './store';
 import { ui } from './ui';
 
@@ -87,12 +89,19 @@ export function answerPrompt() {
   if (state.asking) askNext();
 }
 
+// Each engine's own sign-in, when it is not Claude Code's sheet. Codex and Antigravity each have one login and their
+// own sheet (codex-signin.tsx, agy-signin.tsx).
+const OWN_SIGN_IN: Record<Exclude<Engine, 'claude'>, () => Promise<unknown>> = {
+  codex: () => signInToCodex(),
+  antigravity: () => signInToAntigravity(),
+};
+
 /**
  * Open the maker's sign-in: for `account`, or for the login the tool keeps on its own when none is named.
- * The sheet opens when main says the sign-in is ready. Codex has one login and its own sheet (codex-signin.tsx).
+ * The sheet opens when main says the sign-in is ready.
  */
 export async function openSignIn(engine: Engine, account?: Pick<Account, 'id'> | null) {
-  if (engine === 'codex') { await signInToCodex(); return; }
+  if (engine !== 'claude') { await OWN_SIGN_IN[engine]?.(); return; }
   if (!api.signin) return;
   let r: Awaited<ReturnType<NonNullable<typeof api.signin>['begin']>>;
   try { r = await api.signin.begin({ engine, accountId: account?.id ?? null }); } catch (err) { r = { ok: false, message: String((err as Error)?.message ?? err) }; }
@@ -119,7 +128,7 @@ export async function switchTo(engine: Engine, account: Pick<Account, 'id' | 'la
 }
 
 /**
- * A maker's accounts in Settings, where an account's own actions are: they lead the maker's own page (Claude Code,
- * Codex), so that page is what opens.
+ * A maker's accounts in Settings, where an account's own actions are: they lead the maker's own section (Claude Code,
+ * Codex), so that is where Settings opens (Accounts, for an engine Settings has no section for).
  */
-export const openAccounts = (engine: Engine) => ui.openSettings(engine === 'codex' ? 'codex' : 'claude');
+export const openAccounts = (engine: Engine) => ui.openSettings(ENGINES[engine]?.settings ?? 'accounts');

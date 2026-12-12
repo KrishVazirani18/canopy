@@ -31,7 +31,7 @@ function session(opts = {}) {
 }
 const idle = (w, from = 0) => w.waitFor((e) => e.kind === 'busy' && e.busy === false, { ms: 5000, from, label: 'busy:false' });
 const changes = (run) => run.calls.filter((c) => c.method === 'setMcpServers');
-const ALWAYS = ['visualize', 'canopy_look', 'canopy_chats', 'canopy_task'];
+const ALWAYS = ['visualize', 'canopy_look', 'canopy_chats', 'canopy_task', 'canopy_preview'];
 
 // The start of every request is the system prompt and the tools. One server more, fewer or in another place, or one
 // changed character in what Canopy adds to the prompt, and Claude re-reads the whole chat at full price.
@@ -72,7 +72,7 @@ test('what Canopy adds to the system prompt is the facts alone: no tool is named
   assert.equal(off.fake.current.options.systemPrompt.append, append);
   // Only Code Mode's server has a note of its own, and it rides on the server, so it comes with the tool or not at all.
   const notes = Object.fromEntries(Object.entries(on.fake.current.options.mcpServers).map(([k, v]) => [k, v.instance.server._instructions ?? null]));
-  assert.deepEqual(notes, { visualize: null, canopy_look: null, canopy_chats: null, canopy_task: null, canopy: C.CODE_NOTE });
+  assert.deepEqual(notes, { visualize: null, canopy_look: null, canopy_chats: null, canopy_task: null, canopy_preview: null, canopy: C.CODE_NOTE });
 });
 
 test('what is always in front of Claude and what waits behind tool search', { skip: missing }, async () => {
@@ -83,7 +83,7 @@ test('what is always in front of Claude and what waits behind tool search', { sk
     for (const [name, t] of Object.entries(v.instance._registeredTools)) loaded[`mcp__${server}__${name}`] = t._meta?.['anthropic/alwaysLoad'] === true;
   }
   // read_chat is the one that waits: it is for the odd question about another chat, and costs nothing until asked for.
-  assert.deepEqual(loaded, { [W.SHOW_TOOL]: true, [W.GUIDE_TOOL]: true, [L.LOOK_TOOL]: true, [R.READ_CHAT_TOOL]: false, 'mcp__canopy_task__task': true, [C.CODE_TOOL]: true });
+  assert.deepEqual(loaded, { [W.SHOW_TOOL]: true, [W.GUIDE_TOOL]: true, [L.LOOK_TOOL]: true, [R.READ_CHAT_TOOL]: false, 'mcp__canopy_task__task': true, 'mcp__canopy_preview__show_file': true, [C.CODE_TOOL]: true });
 });
 
 test('none of Canopy\'s own tools ask in one chat, except a look beyond this Mac and this app, and where the user said to ask', { skip: missing }, async () => {

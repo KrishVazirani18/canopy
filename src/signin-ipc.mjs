@@ -16,6 +16,7 @@
 // A sign-in into any other folder can only be started from here, in the main process (`signIn({ dir })`).
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { engineFrom } from './core/engines.mjs';
 import { SignIn } from './core/signin.mjs';
 
 const FOCUS_OK_MS = 10 * 60_000;  // nothing is wrong: coming back to the window asks again only after this long
@@ -74,7 +75,7 @@ export function registerSignIn(handle, { accounts, claude, spawn, on, send, sess
     const { all, shown } = chats();
     for (const s of all) {
       try {
-        if (!s || s.closed || s.parked || s.engine === 'codex') continue;
+        if (!s || s.closed || s.parked || engineFrom(s.engine) !== 'claude') continue;
         if (!ids.has(s.accountId ?? found)) continue;
         const onScreen = shown.includes(s);
         if (s.q) { if (onScreen) s.recycle?.('sign-in'); else if (!s.working) s.stop?.(); }
@@ -96,7 +97,7 @@ export function registerSignIn(handle, { accounts, claude, spawn, on, send, sess
   let turnAskedAt = 0;
   /** Every event of every chat passes here: a turn that could not sign in makes Canopy ask Claude Code. */
   function chatEvent(ev, entry) {
-    if (entry?.engine === 'codex' || !authTrouble(ev)) return;
+    if (engineFrom(entry?.engine) !== 'claude' || !authTrouble(ev)) return;
     if (now() - turnAskedAt < TURN_EVERY_MS) return;
     turnAskedAt = now();
     look('a chat could not sign in');
@@ -104,7 +105,7 @@ export function registerSignIn(handle, { accounts, claude, spawn, on, send, sess
 
   /** May this chat be started ahead of its first message? Not when its login is known to be gone. */
   function canWarm(session) {
-    if (!session || session.engine === 'codex') return true;
+    if (!session || engineFrom(session.engine) !== 'claude') return true;
     const a = claudeAccount(session.accountId);
     if (a) return !NEEDS_YOU.has(a.state);
     // No account is listed for it. A chat on whatever Claude Code finds is still held back when the launch's own

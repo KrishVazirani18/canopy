@@ -65,6 +65,15 @@ export const escapeNoteTag = (text) => (typeof text === 'string' && text.include
 export const noteForClaude = (block) => `${REMINDER_OPEN}\n${str(block)}\n${REMINDER_CLOSE}`;
 /** The block as a Codex thread is given it. */
 export const noteForCodex = (block) => str(block);
+/** The block as an Antigravity session is given it: as Codex's, plain text ahead of the message. */
+export const noteForAntigravity = (block) => str(block);
+
+// Context shares the existing hidden envelope. It must never displace an
+// undo, edit or other user action from the bounded queue.
+export function withContext(block, lines) {
+  const start = block ? block.slice(0, -NOTE_CLOSE.length) : `${NOTE_OPEN}\n`;
+  return `${start}${lines.map(defuse).join('\n')}\n${NOTE_CLOSE}`;
+}
 
 /** True when the text opens with a note block (bare, or inside Claude's wrapper). Text that merely quotes the tag further on is not one. */
 export function isNoteText(text) {

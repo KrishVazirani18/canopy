@@ -24,18 +24,20 @@ export function LinkConfirm({ isOpen, onClose, onConfirm, url }: { isOpen: boole
   };
   return (
     <Dialog open={isOpen} onOpenChange={(o) => { if (!o) onClose(); }}>
-      <DialogContent showCloseButton={false} className="w-[min(380px,90vw)] max-w-none gap-0 p-5 sm:max-w-none">
+      <DialogContent showCloseButton={false} className="w-[min(380px,90vw)] max-w-none grid-cols-1 gap-0 p-5 sm:max-w-none">
         <DialogTitle className="text-ui font-medium text-foreground">Open this link?</DialogTitle>
         <DialogDescription className="mt-1.5 line-clamp-3 font-mono text-small break-all text-muted-foreground" title={url}>{url}</DialogDescription>
-        <div className="mt-5 flex items-center gap-2">
+        <div className="mt-5 flex flex-wrap items-center gap-2">
           {host && (
-            <label className="mr-auto flex min-w-0 cursor-pointer items-center gap-2 text-small text-muted-foreground select-none">
-              <input type="checkbox" checked={always} onChange={(e) => setAlways(e.target.checked)} className="size-3.5 shrink-0 accent-[var(--foreground)]" />
-              <span className="truncate">Always open {host}</span>
+            <label className="flex max-w-full min-w-0 cursor-pointer items-start gap-2 text-small text-muted-foreground select-none">
+              <input type="checkbox" checked={always} onChange={(e) => setAlways(e.target.checked)} className="mt-px size-3.5 shrink-0 accent-[var(--foreground)]" />
+              <span className="min-w-0 wrap-anywhere">Always open {host}</span>
             </label>
           )}
-          <button className="ml-auto h-8 shrink-0 rounded-md px-3 text-small text-muted-foreground hover:bg-accent hover:text-foreground" onClick={onClose}>Cancel</button>
-          <button autoFocus className="h-8 shrink-0 rounded-md bg-foreground px-3.5 text-small font-medium text-background hover:opacity-90" onClick={open}>Open</button>
+          <div className="ml-auto flex shrink-0 gap-2">
+            <button className="h-8 rounded-md px-3 text-small text-muted-foreground hover:bg-accent hover:text-foreground" onClick={onClose}>Cancel</button>
+            <button autoFocus className="h-8 rounded-md bg-foreground px-3.5 text-small font-medium text-background hover:opacity-90" onClick={open}>Open</button>
+          </div>
         </div>
       </DialogContent>
     </Dialog>

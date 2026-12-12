@@ -22,17 +22,21 @@ export type EditBlock = 'no-id' | 'unsent' | 'command' | 'nested' | 'boundary' |
  *   loading   the chat is still opening, or another edit is still on its way to the engine
  *   engine    which engine runs the chat. Claude Code cuts a conversation back to any message. An OpenAI (Codex) chat
  *             is cut back a whole turn at a time, so a message you steered into a reply that was already running
- *             can't go on its own. An engine this window doesn't know can't be cut back at all.
+ *             can't go on its own. An Antigravity chat is started again from the conversation it keeps up to the
+ *             message (src/core/agy-session.mjs), a turn at a time like Codex's; agy has slash commands of its own,
+ *             so a command there is one, as in Claude Code. An engine this window doesn't know can't be cut back.
  */
 export function editBlocked(user: UserItem, ctx: { wall?: number; terminal?: boolean; loading?: boolean; engine?: string } = {}): EditBlock | null {
   const codex = ctx.engine === 'codex';
-  if (ctx.engine && ctx.engine !== 'claude' && !codex) return 'engine';
+  const turns = codex || ctx.engine === 'antigravity'; // cut back a whole turn at a time
+  if (ctx.engine && ctx.engine !== 'claude' && !turns) return 'engine';
   if (!user.uuid) return 'no-id';            // not a saved message (yet): nothing to cut back to
   if (user.unsent) return 'unsent';          // its send failed
   if (user.parent) return 'nested';          // said inside an agent's or a tool's own conversation
-  // "/compact" and "! ls" run something in Claude Code. An OpenAI chat has no such commands: there they are words.
+  // "/compact" and "! ls" run something in Claude Code (and agy's own commands in agy). An OpenAI chat has no such
+  // commands: there they are words.
   if (user.fixed || (!codex && isCommandText(user.text))) return 'command';
-  if (codex && user.steered) return 'steered'; // part of the turn it went into
+  if (turns && user.steered) return 'steered'; // part of the turn it went into
   if (ctx.terminal) return 'terminal';
   if (ctx.loading) return 'loading';
   if (itemNumber(user) < (ctx.wall ?? 0)) return 'boundary';

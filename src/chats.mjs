@@ -7,6 +7,7 @@
 //   - the Dock badge (how many chats need you) and a "still working" count for the quit prompt
 //   - the same list, with titles, for the menu bar icon (src/tray.mjs) through onStatus
 import path from 'node:path';
+import { ENGINES, engineFrom, isEngine } from './core/engines.mjs';
 import { SessionManager } from './core/manager.mjs';
 import { previewOf } from './last-active.mjs';
 import { titleCase } from './title-case.mjs';
@@ -46,8 +47,29 @@ const taskLine = (t) => [t.title, t.status].filter(Boolean).join(' · ');
 // The foreground turn can finish while its agents, commands, or workflows are still running.
 const chatState = (s) => s.helpers > 0 && s.state !== 'needs-you' ? 'working' : s.state;
 
-/** A GitHub pull request link in a command's output or a reply, if any. */
-const prLink = (v) => { const m = /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/.exec(typeof v === 'string' ? v : JSON.stringify(v ?? '')); return m ? m[0] : null; };
+const PR_RE = /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/;
+const PR_SCAN_MAX = 65_536;
+/** A GitHub pull request link in a command's output or a reply, if any. Never stringifies arbitrary objects or images. */
+function prLink(v) {
+  if (typeof v === 'string') {
+    const s = v.length > PR_SCAN_MAX ? v.slice(0, PR_SCAN_MAX) : v;
+    if (!s.includes('github.com/')) return null;
+    const m = PR_RE.exec(s);
+    return m ? m[0] : null;
+  }
+  if (Array.isArray(v)) {
+    for (const item of v) {
+      if (!item || typeof item !== 'object' || item.type === 'image') continue;
+      if ((item.type === 'text' || item.type == null) && typeof item.text === 'string') {
+        const hit = prLink(item.text);
+        if (hit) return hit;
+      }
+    }
+    return null;
+  }
+  if (v && typeof v === 'object' && v.type !== 'image' && typeof v.text === 'string') return prLink(v.text);
+  return null;
+}
 
 /** A question for you (AskUserQuestion, or an OpenAI chat's question), not an OK or a plan to look over. */
 const isQuestion = (ask) => !!ask && ask.kind !== 'plan' && (ask.toolName === 'AskUserQuestion' || ask.kind === 'question');
@@ -79,8 +101,8 @@ function askOf(ev) {
 }
 
 const clip = (s, n) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n - 1) + '…' : t; };
-/** Which engine runs a session: a Codex session says so, a Claude one says nothing. */
-export const engineOf = (session) => (session?.engine === 'codex' ? 'codex' : 'claude');
+/** Which engine runs a session: another engine's session says so (Codex's does), a Claude one says nothing. */
+export const engineOf = (session) => engineFrom(session?.engine);
 
 export class ChatHost {
   /**
@@ -126,10 +148,11 @@ export class ChatHost {
   /**
    * Open or switch to a chat. A chat that's still live (even mid-turn) is reused, never restarted.
    * `extra` goes to `create` with the folder and the chat's id: `{ engine: 'codex' }` asks for a Codex chat.
-   * @returns {Promise<{session: object, sid: string, reused: boolean}>}
+   * @returns {Promise<{session: object, sid: string, reused: boolean} | null>}
    */
-  async open(cwd, resume, extra = {}) {
+  async open(cwd, resume, extra = {}, { isCurrent } = {}) {
     if (resume) await this.manager.whenClosed(resume); // one process per transcript
+    if (typeof isCurrent === 'function' && !isCurrent()) return null;
     const r = this.manager.open({ ...extra, cwd, resume: resume || null });
     const st = this.status.get(r.sid) ?? { sid: r.sid, sessionId: resume || null, cwd, state: 'idle', unread: false, title: null, last: null };
     st.engine = engineOf(r.session);
@@ -183,11 +206,14 @@ export class ChatHost {
     this.manager.close(sid, { graceMs: 1500 }).catch(() => {});
     return true;
   }
-  /** A message was sent to a pane's chat (its first message names it until Claude Code does). */
-  noteSentTo(sid, text) {
+  /** Keep a sent prompt's timestamp for the sidebar while the engine saves the conversation. */
+  noteSentTo(sid, text, sent = true) {
     const entry = this.status.get(sid);
-    const t = clip(text, 80);
-    if (entry && !entry.title && t) { entry.title = t; this.#publish(); }
+    if (!entry) return;
+    const title = !entry.title && clip(text, 80);
+    if (title) entry.title = title;
+    if (sent) entry.lastSentAt = Date.now();
+    if (sent || title) this.#publish();
   }
 
   // ---- Message queue: typed while a chat works, sent one at a time when its turn ends ----
@@ -203,7 +229,7 @@ export class ChatHost {
     const q = this.#queue(sid);
     q.items.push({ id: ++this.queueId, text, images: images ?? [] });
     q.v++;
-    this.noteSentTo(sid, text);
+    this.noteSentTo(sid, text, false);
     this.#flushSoon(sid); // the chat may have finished while this was on its way
     return { ok: true, ...this.queueOf(sid) };
   }
@@ -235,7 +261,7 @@ export class ChatHost {
   #flush(sid) {
     const q = this.queues.get(sid);
     const s = this.manager.get?.(sid);
-    if (!q || !q.items.length || !s || s.closed) return;
+    if (!q || !q.items.length || !s || s.closed || s.parked) return;
     if (s.reportedBusy?.() ?? s.busy) return; // still working: the next busy:false tries again
     if (this.editing.has(sid)) return; // an edit stops the reply and sends the new message: the queue goes after that one
     const next = q.items[0];
@@ -243,10 +269,17 @@ export class ChatHost {
     if (!r?.ok) return; // The engine reports the refusal. Keep the original message and attachments in the queue.
     q.items.shift();
     q.v++;
+    this.noteSentTo(sid, next.text);
     try { this.onQueuedSent(sid, next); } catch { /* counting never stops a send */ }
     // The window shows what went out (a chat off screen reads it from its transcript when you come back). `uuid` is
     // the message's id in the conversation, so its bubble can be edited.
     if (this.#visible(sid) || this.cached.has(sid)) this.send('session:event', { sid, kind: 'queue', ...this.queueOf(sid), sent: { ...next, uuid: r?.id ?? null } });
+  }
+  /** Unpark a session after the terminal view closes, and wake any messages queued while it was parked. */
+  unpark(session) {
+    if (!session) return;
+    session.unpark?.();
+    for (const [sid, e] of this.manager.entries) if (e.session === session) this.#flushSoon(sid);
   }
 
   // ---- Edit and resend ----
@@ -266,11 +299,15 @@ export class ChatHost {
       const r = await s.edit(opts);
       // The first message was replaced. A Claude chat is then a new conversation with no name yet, and an OpenAI
       // chat that is still called after its old first message (`replaced`) would be called after words that are no
-      // longer in it. Either way the new message stands in.
+      // longer in it. Either way the new message stands in. (An Antigravity chat starts every edit as a new session,
+      // `fresh`, whichever message it was, and keeps its name: it is renamed only as an OpenAI chat is.)
       const entry = this.status.get(sid);
       const t = clip(opts?.text, 80);
       const standIn = r?.first && typeof r.replaced === 'string' && !!entry?.title && entry.title === clip(r.replaced, 80);
-      if (r?.ok && (r.fresh || standIn) && entry && t) { entry.title = t; this.#publish(); }
+      if (r?.ok && entry) {
+        if (((r.fresh && engineOf(s) === 'claude') || standIn) && t) entry.title = t;
+        this.noteSentTo(sid, opts?.text);
+      }
       return r;
     } finally {
       this.editing.delete(sid);
@@ -332,12 +369,8 @@ export class ChatHost {
     if (changed) this.#publish();
   }
 
-  /** A message was sent to the chat on screen. Until Claude Code has named the chat, its first message stands in. */
-  noteSent(text) {
-    const entry = this.status.get(this.manager.activeSid);
-    const t = clip(text, 80);
-    if (entry && !entry.title && t) { entry.title = t; this.#publish(); }
-  }
+  /** A message was sent to the chat on screen. */
+  noteSent(text, sent = true) { this.noteSentTo(this.manager.activeSid, text, sent); }
 
   /** Today's timeline for a chat: when it worked and when it waited on you. Closes the open span, opens a new one. */
   #span(entry, kind) {
@@ -377,7 +410,7 @@ export class ChatHost {
           this.#homeSoon();
         }
         break;
-      case 'tool-result': { const u = prLink(ev.content); if (u) entry.pr = u; break; }
+      case 'tool-result': if (!ev.parent) { const u = prLink(ev.content); if (u) entry.pr = u; } break;
       case 'thinking-delta': if (!entry.task && entry.activity !== 'Thinking' && !ev.parent) { entry.activity = 'Thinking'; this.#homeSoon(); } break;
       case 'text-delta': if (!entry.task && entry.activity !== 'Writing a reply' && !ev.parent) { entry.activity = 'Writing a reply'; this.#homeSoon(); } break;
       case 'assistant-text': if (!ev.parent) entry.last = ev.text ?? entry.last; break;
@@ -478,7 +511,7 @@ export class ChatHost {
       if (!active && !finish.interrupted) entry.unread = true;
     }
     if (!entry.cwd) entry.cwd = this.manager.get?.(ev.sid)?.cwd ?? null;
-    if (!entry.engine) entry.engine = ev.engine === 'codex' ? 'codex' : engineOf(this.manager.get?.(ev.sid));
+    if (!entry.engine) entry.engine = ev.engine !== 'claude' && isEngine(ev.engine) ? ev.engine : engineOf(this.manager.get?.(ev.sid));
     this.status.set(ev.sid, entry);
 
     // Hidden mounted panes keep up too; visibility alone still controls unread state and completion sounds.
@@ -512,8 +545,7 @@ export class ChatHost {
     } else if (ev.kind === 'permission' && !this.isFocused()) {
       let body;
       if (isQuestion(entry.ask)) {
-        const engine = entry.engine === 'codex' ? 'Codex' : 'Claude';
-        body = entry.ask.question || `${engine} has a question for you.`;
+        body = entry.ask.question || `${ENGINES[engineFrom(entry.engine)].agent} has a question for you.`;
       } else if (ev.type === 'plan') body = 'Canopy has a plan for you to look over.';
       else body = ev.title || `Canopy wants to use ${ev.toolName ?? 'a tool'}.`;
       this.notify({ title: `${clip(name, 60)} needs you`, body: clip(body, 140), onClick: open });
@@ -575,6 +607,7 @@ export class ChatHost {
     return [...this.status.values()].filter((s) => s.sessionId).map((s) => ({
       sid: s.sid, sessionId: s.sessionId, cwd: s.cwd, state: chatState(s), unread: s.unread, helpers: s.helpers || 0, active: s.sid === this.manager.activeSid,
       failed: !!s.failed, line: s.state === 'needs-you' ? askLine(s.ask) : s.failed ?? previewOf(s.last), engine: s.engine ?? 'claude',
+      ...(s.lastSentAt && { lastSentAt: s.lastSentAt }),
       ...(s.backgroundFinish && { backgroundFinish: s.backgroundFinish }),
       asking: s.state === 'needs-you' && isQuestion(s.ask),
     }));

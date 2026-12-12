@@ -4,19 +4,21 @@
 // The model names were saved at the moment of the switch, so the line still reads right after a model is retired.
 import { ArrowRightIcon } from 'lucide-react';
 import type { CanopyEvent } from '@/lib/api';
+import { ENGINES, isEngine, makerOf, type Engine } from '@/lib/engine-registry';
 import { Logo } from './logo';
 import { MakerLogo } from './maker-logo';
 
 type End = { engine?: unknown; model?: unknown };
 const str = (v: unknown) => (typeof v === 'string' ? v : '');
-const makerOf = (end: End | undefined) => (end?.engine === 'codex' ? 'openai' as const : 'claude' as const);
+// An end that names no engine this window knows was a Claude chat, as it always read.
+const engineOf = (end: End | undefined): Engine => { const e = end?.engine; return isEngine(e) ? e : 'claude'; };
 
 function Model({ end }: { end: End | undefined }) {
   const name = str(end?.model);
   return (
     <span className="flex min-w-0 items-center gap-1.5">
-      <MakerLogo maker={makerOf(end)} className="size-3.5 text-foreground" />
-      <span className="truncate text-foreground">{name || (end?.engine === 'codex' ? 'Codex' : 'Claude')}</span>
+      <MakerLogo maker={makerOf(end?.engine)} className="size-3.5 text-foreground" />
+      <span className="truncate text-foreground">{name || ENGINES[engineOf(end)].short}</span>
     </span>
   );
 }

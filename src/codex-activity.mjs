@@ -16,9 +16,10 @@ const cache = new Map();
 const inFlight = new Map();
 const count = (n) => Number.isFinite(n) && n > 0 ? n : 0;
 
-function price(model, tier, usage, at) {
+function tally(model, tier, usage) {
   const cached = count(usage.cached_input_tokens), written = count(usage.cache_write_input_tokens);
-  return codexCost(model, tier, [Math.max(0, count(usage.input_tokens) - cached - written), cached, written, count(usage.output_tokens)], at);
+  const input = count(usage.input_tokens), output = count(usage.output_tokens);
+  return { model, tier, cached, written, input, output };
 }
 
 function parseLine(s, line) {
@@ -32,10 +33,12 @@ function parseLine(s, line) {
       || ((p.thread_source === 'subagent' || !!p.source?.subagent) && !parent)) s.skip = true;
     s.chat = parent ?? p.id ?? s.chat;
     s.provider = p.model_provider ?? s.provider;
+    s.originator = typeof p.originator === 'string' ? p.originator : '';
     return;
   }
   if (r.type === 'turn_context') {
     s.model = p.model ?? s.model;
+    s.lastTurn = { at, model: s.model, effort: p.effort, tier: p.service_tier ?? s.tier };
     if ('service_tier' in p) s.tier = p.service_tier;
     return;
   }
@@ -63,16 +66,14 @@ function parseLine(s, line) {
   }
   if (s.provider && s.provider !== 'openai') return;
   if (r.type === 'token_usage_record' && p.usage && p.response_id) {
-    const usd = price(p.model ?? s.model, s.tier, p.usage, at);
     const turn = p.turn_id ?? s.active;
-    s.requests.set(p.response_id, { usd, at, turn });
+    s.requests.set(p.response_id, { ...tally(p.model ?? s.model, s.tier, p.usage), at, turn });
   } else if (r.type === 'event_msg' && p.type === 'token_count' && p.info?.last_token_usage) {
     const { last_token_usage: last, total_token_usage: total } = p.info;
     const signature = total && JSON.stringify(total);
     if (signature && signature === s.lastTotal) return; // repeated status updates, with no new request
     s.lastTotal = signature;
-    const usd = price(s.model, s.tier, last, at);
-    s.legacy.set(String(at), { usd, at, turn: s.active });
+    s.legacy.set(String(at), { ...tally(s.model, s.tier, last), at, turn: s.active });
   }
 }
 
@@ -125,17 +126,35 @@ async function read(source, since) {
 }
 
 /** The time spans and priced requests in saved Codex chats. A single chat can span multiple rollout files. */
-export async function codexActivity(home, { since = 0, thread = null } = {}) {
+export async function codexActivity(home, { since = 0, thread = null, details = false } = {}) {
   const runs = new Map(), costs = new Map();
   for await (const source of codexRollouts(home, { thread })) {
     const s = await read(source, since);
     if (!s || s.skip) continue;
     for (const [id, run] of s.runs) if (run.to >= since) runs.set(`${s.chat}/${id}`, { chat: s.chat, ...run });
     const recorded = new Set([...s.requests.values()].map((c) => c.turn));
-    for (const [id, c] of s.requests) if (c.at >= since) costs.set(`${s.chat}/${id}`, { chat: s.chat, ...c });
+    // Cache token counts, so a price discovered after this file was read also applies to unchanged rollouts.
+    const record = ({ model, tier, input, cached, written, output, at, turn }) => {
+      const usd = codexCost(model, tier, [Math.max(0, input - cached - written), cached, written, output], at);
+      const cost = { chat: s.chat, usd, at, turn };
+      return details ? { ...cost, originator: s.originator, model, cached, input, output } : cost;
+    };
+    for (const [id, c] of s.requests) if (c.at >= since) costs.set(`${s.chat}/${id}`, record(c));
     for (const [id, c] of s.legacy) {
-      if (c.at >= since && !recorded.has(c.turn)) costs.set(`${s.chat}/${id}`, { chat: s.chat, ...c });
+      if (c.at >= since && !recorded.has(c.turn)) costs.set(`${s.chat}/${id}`, record(c));
     }
   }
   return { runs: [...runs.values()], costs: [...costs.values()] };
+}
+
+// Chats predating per-chat choices: use the last actual turn, never a later settings echo from opening a thread.
+export async function lastCodexPicks(home, thread) {
+  if (!thread) return null;
+  let last;
+  for await (const source of codexRollouts(home, { thread })) {
+    const s = await read(source, 0);
+    if (s?.chat === thread && s.lastTurn && (!last || s.lastTurn.at > last.at)) last = s.lastTurn;
+  }
+  if (!last) return null;
+  return { model: last.model, effort: last.effort, ...(typeof last.tier === 'string' && { fast: last.tier === 'priority' }) };
 }

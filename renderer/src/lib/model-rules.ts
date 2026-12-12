@@ -20,28 +20,29 @@
 // is. Nothing saved is ever pruned.
 //
 // Nothing here reads the window or throws: bad input gives the empty answer. That is what lets a plain node test run
-// this file as it is (src/core/test/unit/model-rules.test.mjs). The one import is written with its `.ts` ending for
-// the same reason: node resolves it as written.
-import type { ClaudeModel, CodexModel, Engine } from './api';
+// this file as it is (src/core/test/unit/model-rules.test.mjs). The imports are written with their `.ts` ending for
+// the same reason: node resolves them as written.
+import type { ClaudeModel, Engine, ListedModel } from './api';
+import { ENGINES, ENGINE_IDS, MAKER_IDS, engineOfMaker, isMaker, makerOf, type Maker } from './engine-registry.ts';
 import { effortName, effortShort } from './engine-rules.ts';
 
 // ---------- makers ----------
 
 /** Who makes a model. The engine that runs it (Claude Code, Codex) is never named on screen; the maker is. */
-export type Maker = 'claude' | 'openai';
-export const MAKERS: Maker[] = ['claude', 'openai'];
-export const MAKER_NAME: Record<Maker, string> = { claude: 'Claude', openai: 'OpenAI' };
-export const makerEngine = (maker: Maker): Engine => (maker === 'openai' ? 'codex' : 'claude');
-export const engineMaker = (engine: Engine | string | null | undefined): Maker => (engine === 'codex' ? 'openai' : 'claude');
+export type { Maker };
+/** Every maker, Claude's first (lib/engine-registry.ts). A maker with no models listed simply has no rows. */
+export const MAKERS: readonly Maker[] = MAKER_IDS;
+export const MAKER_NAME = Object.fromEntries(ENGINE_IDS.map((e) => [ENGINES[e].maker, ENGINES[e].makerName])) as Record<Maker, string>;
+export const makerEngine = (maker: Maker): Engine => engineOfMaker(maker);
+export const engineMaker = (engine: Engine | string | null | undefined): Maker => makerOf(engine);
 
 // ---------- effort: one scale for both makers ----------
 
-/** The six stops, in order. A model shows only the ones it offers. */
-export const EFFORT_SCALE = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
+// Claude has a fixed scale. Listed models opt into each stop through their own catalog.
+const CLAUDE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
+export const EFFORT_SCALE = [...CLAUDE_EFFORTS, 'persistent'] as const;
 export type Effort = (typeof EFFORT_SCALE)[number];
 const isEffort = (v: unknown): v is Effort => typeof v === 'string' && (EFFORT_SCALE as readonly string[]).includes(v);
-// Claude Code offers every stop on every model, and rests on High (what the slider has always shown).
-const CLAUDE_EFFORTS: Effort[] = [...EFFORT_SCALE];
 const CLAUDE_DEFAULT_EFFORT: Effort = 'high';
 
 // ---------- one list of models ----------
@@ -79,7 +80,7 @@ export const modelKey = (maker: Maker, id: string) => `${maker}:${id}`;
 export function parseKey(key: unknown): { maker: Maker; id: string } | null {
   const s = text(key), at = s.indexOf(':');
   const maker = s.slice(0, at);
-  return at > 0 && (maker === 'claude' || maker === 'openai') ? { maker, id: s.slice(at + 1) } : null;
+  return at > 0 && isMaker(maker) ? { maker, id: s.slice(at + 1) } : null;
 }
 
 /** A Claude row's name: "Opus 5.5 · Best for…" → "Opus 5.5"; "Use the default model (currently Opus 5.5)" → "Opus 5.5". */
@@ -159,15 +160,18 @@ function familyOfKey(key: string): string | null {
 }
 
 /**
- * Every model of both makers, Claude's first, each maker's in its own order.
+ * Every model of every maker, Claude's first, each maker's in its own order.
  * `claude` are Claude Code's picker rows (lib/engines.ts `claudeRows`), `openai` the rows read from Codex (empty
- * when Codex is missing or signed out: the list is then Claude's alone).
+ * when Codex is missing or signed out: the list is then Claude's alone), `google` the rows Antigravity lists (left
+ * out or empty without Antigravity: then there are no Google rows at all). Antigravity's rows are all Google's, the
+ * Claude and GPT models a Google plan runs too: they run on Antigravity, so they are its maker's rows.
  *
  * Claude: the "default" row is not a row of its own; the model it runs is marked `isDefault` instead, as the menu has
  * always drawn it. With nothing listed yet there is one row, "Default", with the empty id.
- * OpenAI: a model's stops are the ones of the scale it reports; a level outside the scale is not offered.
+ * OpenAI and Google: a model's stops are the ones of the scale it reports; a level outside the scale (agy's `none`)
+ * is not offered.
  */
-export function allModels(claude: unknown, openai: unknown): Model[] {
+export function allModels(claude: unknown, openai: unknown, google?: unknown): Model[] {
   const out: Model[] = [];
   const seen = new Set<string>();
   const add = (m: Model) => { if (!seen.has(m.key)) { seen.add(m.key); out.push(m); } };
@@ -185,40 +189,49 @@ export function allModels(claude: unknown, openai: unknown): Model[] {
     if (isDefault) marked = true;
     add({
       key: modelKey('claude', m.value), id: m.value, maker: 'claude', engine: 'claude', label: claudeLabel(m), description: text(m.description),
-      isDefault, efforts: CLAUDE_EFFORTS, defaultEffort: CLAUDE_DEFAULT_EFFORT, fast: !fastKnown || m.supportsFastMode === true,
+      isDefault, efforts: [...CLAUDE_EFFORTS], defaultEffort: CLAUDE_DEFAULT_EFFORT, fast: !fastKnown || m.supportsFastMode === true,
       ...modelFamily('claude', m.value, resolved), resolved,
     });
   }
   if (!own.length) {
     add({
       key: modelKey('claude', ''), id: '', maker: 'claude', engine: 'claude', label: 'Default', description: '',
-      isDefault: true, efforts: CLAUDE_EFFORTS, defaultEffort: CLAUDE_DEFAULT_EFFORT, fast: true, family: '', version: null, resolved: text(def?.resolvedModel) || null,
+      isDefault: true, efforts: [...CLAUDE_EFFORTS], defaultEffort: CLAUDE_DEFAULT_EFFORT, fast: true, family: '', version: null, resolved: text(def?.resolvedModel) || null,
     });
   }
 
-  for (const m of rowsOf<CodexModel>(openai)) {
-    const levels = m.supportsEffort === false || !Array.isArray(m.supportedEffortLevels) ? [] : m.supportedEffortLevels;
-    const efforts = EFFORT_SCALE.filter((e) => levels.includes(e));
-    add({
-      key: modelKey('openai', m.value), id: m.value, maker: 'openai', engine: 'codex', label: text(m.displayName) || m.value, description: text(m.description),
-      isDefault: m.isDefault === true, efforts, defaultEffort: isEffort(m.defaultEffort) && efforts.includes(m.defaultEffort) ? m.defaultEffort : null,
-      fast: m.supportsFastMode === true, ...modelFamily('openai', m.value), resolved: null,
-    });
-  }
+  const listed = (maker: Exclude<Maker, 'claude'>, list: unknown) => {
+    for (const m of rowsOf<ListedModel>(list)) {
+      const levels = m.supportsEffort === false || !Array.isArray(m.supportedEffortLevels) ? [] : m.supportedEffortLevels;
+      const efforts = EFFORT_SCALE.filter((e) => levels.includes(e));
+      add({
+        key: modelKey(maker, m.value), id: m.value, maker, engine: engineOfMaker(maker), label: text(m.displayName) || m.value, description: text(m.description),
+        isDefault: m.isDefault === true, efforts, defaultEffort: isEffort(m.defaultEffort) && efforts.includes(m.defaultEffort) ? m.defaultEffort : null,
+        fast: m.supportsFastMode === true, ...modelFamily(maker, m.value), resolved: null,
+      });
+    }
+  };
+  listed('openai', openai);
+  listed('google', google);
   return out;
 }
 
 // ---------- the menu's four rows ----------
 
-/** How many model rows the menu has. Never fewer while there are that many models, never more. */
+/** Number of automatic rows before the user edits their favorites. */
 export const MENU_ROWS = 4;
 
 /** Whose model each of the four is before you have arranged them, and the families that come first for each maker.
  *  Together: Opus, GPT Sol, Fable, GPT Astra, each as its newest version. A maker's list that no longer has one of
  *  these families gives the row to its next one (for OpenAI the family of Codex's own default), so this never has to
- *  be kept up for the menu to stay full. */
+ *  be kept up for the menu to stay full.
+ *  With Antigravity's models listed too, Google's first model in line takes the third row and Claude's second the
+ *  fourth (Opus, GPT Sol, Gemini, Fable): each maker has a row, Claude's two still lead. */
 const DEFAULT_MAKERS: Maker[] = ['claude', 'openai', 'claude', 'openai'];
-const FIRST_FAMILIES: Record<Maker, string[]> = { claude: ['opus', 'fable'], openai: ['gpt-sol', 'gpt-astra'] };
+const DEFAULT_THREE: Maker[] = ['claude', 'openai', 'google', 'claude'];
+const defaultMakers = (list: Model[]): Maker[] => (list.some((m) => m.maker === 'google') ? DEFAULT_THREE : DEFAULT_MAKERS);
+// Google's are not named yet: its models come in its own order, after the families of its default.
+const FIRST_FAMILIES: Record<Maker, string[]> = { claude: ['opus', 'fable'], openai: ['gpt-sol', 'gpt-astra'], google: [] };
 
 /**
  * One of the four rows, as saved: the model that was put there. The row is its family's and shows the family's
@@ -228,6 +241,8 @@ export type Slot = { key: string; exact?: boolean };
 
 /** What is kept about the menu: only what you arranged by hand. Keys, never rows. */
 export type SavedModels = {
+  /** Explicit bookmarks, in order. Missing means the four rows from the previous menu. */
+  favorites?: Slot[];
   /** The four rows in your order, from the first time you dragged one. Empty: the default four. */
   slots: Slot[];
   /**
@@ -239,11 +254,13 @@ export type SavedModels = {
 export const NO_SAVED_MODELS: SavedModels = { slots: [], before: null };
 const SAVED_MAX = 200;
 const keys = (v: unknown): string[] => (Array.isArray(v) ? [...new Set(v.filter((k): k is string => !!parseKey(k)))].slice(-SAVED_MAX) : []);
-function slotsOf(v: unknown, most = SAVED_MAX): Slot[] {
+function slotsOf(v: unknown, most = SAVED_MAX, keepExact = false): Slot[] {
   const out: Slot[] = [];
   for (const o of Array.isArray(v) ? v : []) {
-    if (!isPlain(o) || !parseKey(o.key) || out.some((x) => x.key === o.key)) continue;
-    out.push(o.exact === true ? { key: o.key as string, exact: true } : { key: o.key as string });
+    if (!isPlain(o) || typeof o.key !== 'string' || !parseKey(o.key)) continue;
+    const exact = o.exact === true;
+    if (out.some(slot => slot.key === o.key && (!keepExact || !!slot.exact === exact))) continue;
+    out.push(exact ? { key: o.key, exact } : { key: o.key });
   }
   return out.slice(0, most);
 }
@@ -256,11 +273,20 @@ function slotsOf(v: unknown, most = SAVED_MAX): Slot[] {
 export function readSaved(raw: unknown): SavedModels {
   const o = isPlain(raw) ? raw : {};
   const slots = slotsOf(o.slots, MENU_ROWS);
-  if (slots.length) return { slots, before: null };
+  const favorites = Array.isArray(o.favorites) ? { favorites: slotsOf(o.favorites, SAVED_MAX, true) } : {};
+  if (slots.length) return { slots, before: null, ...favorites };
   const b = isPlain(o.before) ? o.before : null;
   const on = b ? slotsOf(b.on) : slotsOf([...keys(o.followed).map((key) => ({ key })), ...keys(o.added).map((key) => ({ key, exact: true }))]);
   const off = keys(b ? b.off : o.hidden);
-  return { slots: [], before: on.length || off.length ? { on, off } : null };
+  return { slots: [], before: on.length || off.length ? { on, off } : null, ...favorites };
+}
+
+function resolveSlot(list: Model[], newest: ReturnType<typeof newestOfEach>, slot: Slot): Model | null {
+  return (slot.exact ? list.find(model => model.key === slot.key) : newest.get(familyOfKey(slot.key) ?? '')) ?? null;
+}
+
+function slotFor(model: Model, newest: ReturnType<typeof newestOfEach>): Slot {
+  return newest.get(familyKey(model)) === model ? { key: model.key } : { key: model.key, exact: true };
 }
 
 // "fable[1m]" is the long-context Fable: for "Claude's Fable row" it counts as Fable.
@@ -290,9 +316,9 @@ function inLine(list: Model[]): Model[] {
  * to take from, tried in turn): one of that maker's when the list has any, else the other maker's. That is what
  * keeps four rows on screen when a maker has nothing to offer (Codex missing: four Claude rows).
  */
-function seat(wants: (Model | Maker)[], lines: Model[][]): Model[] {
+function seat(wants: (Model | Maker)[], lines: Model[][], defaults: Maker[] = DEFAULT_MAKERS): Model[] {
   const rows = wants.slice(0, MENU_ROWS);
-  while (rows.length < MENU_ROWS) rows.push(DEFAULT_MAKERS[rows.length]);
+  while (rows.length < MENU_ROWS) rows.push(defaults[rows.length]);
   const seated = new Set<Model>();
   // A model named twice keeps its first row; the second is its maker's to fill.
   rows.forEach((r, i) => { if (typeof r === 'string') return; if (seated.has(r)) rows[i] = r.maker; else seated.add(r); });
@@ -312,11 +338,12 @@ function seat(wants: (Model | Maker)[], lines: Model[][]): Model[] {
 }
 
 /**
- * The menu's four rows, in order.
+ * The explicit favorites when present, otherwise the four automatic rows in order.
  *
  * Nothing saved: the default four, Claude's first model in line, OpenAI's first, Claude's second, OpenAI's second
  * (Opus, GPT Sol, Fable, GPT Astra today), each the newest version of its family. With no OpenAI models to offer
- * the rows go to Claude's next ones: Opus, Fable, Sonnet, Haiku.
+ * the rows go to Claude's next ones: Opus, Fable, Sonnet, Haiku. With Google's listed too: Opus, GPT Sol, Google's
+ * first (Antigravity's default family), Fable.
  * Arranged by you (`slots`): each row is the model you put there, as its family's newest version unless it was an
  * older one when you put it there. A row whose model is not listed right now is filled, in place, by the next model
  * in line of the same maker when there is one. Nothing is saved about that, so the row is yours again when its
@@ -329,20 +356,22 @@ function seat(wants: (Model | Maker)[], lines: Model[][]): Model[] {
 export function menuRows(all: Model[], saved: SavedModels = NO_SAVED_MODELS): Model[] {
   const list = Array.isArray(all) ? all : [];
   const s = readSaved(saved);
-  const line = inLine(list);
   const newest = newestOfEach(list);
-  const find = (slot: Slot): Model | null => (slot.exact ? list.find((m) => m.key === slot.key) : newest.get(familyOfKey(slot.key) ?? '')) ?? null;
-  if (s.slots.length) return seat(s.slots.map((slot) => find(slot) ?? parseKey(slot.key)!.maker), [line, list]);
-  if (!s.before) return seat(DEFAULT_MAKERS, [line, list]);
+  const find = (slot: Slot) => resolveSlot(list, newest, slot);
+  if (s.favorites) return [...new Set(s.favorites.map(find).filter((m): m is Model => !!m))];
+  const line = inLine(list);
+  const defaults = defaultMakers(list);
+  if (s.slots.length) return seat(s.slots.map((slot) => find(slot) ?? parseKey(slot.key)!.maker), [line, list], defaults);
+  if (!s.before) return seat(defaults, [line, list], defaults);
   const on = s.before.on.map(find).filter((m): m is Model => !!m).slice(-MENU_ROWS);
   const off = new Set(s.before.off.map(familyOfKey));
   const kept = (m: Model) => !off.has(familyKey(m));
   // The rows that menu showed by itself: every Claude model and OpenAI's first two families.
   const shown = line.filter((m) => m.maker === 'claude' || line.filter((x) => x.maker === 'openai').indexOf(m) < 2);
-  return seat([...DEFAULT_MAKERS.slice(0, MENU_ROWS - on.length), ...on], [shown.filter(kept), line.filter(kept), line, list]);
+  return seat([...defaults.slice(0, MENU_ROWS - on.length), ...on], [shown.filter(kept), line.filter(kept), line, list], defaults);
 }
 
-/** The menu, split: its four `rows`, and `more`, every other model in the makers' own order (the More models submenu). */
+/** The menu's favorites and every other model in the makers' own order. */
 export function splitMenu(all: Model[], saved: SavedModels = NO_SAVED_MODELS): { rows: Model[]; more: Model[] } {
   const list = Array.isArray(all) ? all : [];
   const rows = menuRows(list, saved);
@@ -389,13 +418,42 @@ export function dragModel(rows: Model[], all: Model[], dragged: string, onto: Dr
  */
 export function slotsFor(rows: Model[], all: Model[]): SavedModels {
   const newest = newestOfEach(Array.isArray(all) ? all : []);
-  const slots = (Array.isArray(rows) ? rows : []).slice(0, MENU_ROWS).map((m): Slot => (newest.get(familyKey(m)) === m ? { key: m.key } : { key: m.key, exact: true }));
+  const slots = (Array.isArray(rows) ? rows : []).slice(0, MENU_ROWS).map(model => slotFor(model, newest));
   return { slots, before: null };
+}
+
+/** The first bookmark edit starts with the existing menu. Keep saved models that are temporarily unavailable. */
+export function toggleModelFavorite(model: Model, all: Model[], saved: SavedModels): SavedModels {
+  const newest = newestOfEach(all);
+  const resolve = (slot: Slot) => resolveSlot(all, newest, slot);
+  const previous = saved.slots.length ? saved.slots : saved.before?.on ?? [];
+  const favorites = saved.favorites ?? [
+    ...menuRows(all, saved).map(row => slotFor(row, newest)),
+    ...previous.filter(slot => !resolve(slot)),
+  ];
+  const matches = (slot: Slot) => resolve(slot)?.key === model.key;
+  return { ...saved, favorites: favorites.some(matches) ? favorites.filter(slot => !matches(slot)) : [...favorites, slotFor(model, newest)] };
+}
+
+/** Reorder the visible favorites while leaving unavailable ones in their saved positions. */
+export function arrangeFavoriteRows(rows: Model[], all: Model[], saved: SavedModels): SavedModels {
+  const savedFavorites = saved.favorites;
+  if (!savedFavorites) return slotsFor(rows, all);
+  const newest = newestOfEach(all);
+  const resolve = (slot: Slot) => resolveSlot(all, newest, slot);
+  const stored = new Map(savedFavorites.map(slot => [resolve(slot)?.key, slot]));
+  const pending = rows.map(model => stored.get(model.key) ?? slotFor(model, newest));
+  const favorites = savedFavorites.flatMap(slot => {
+    if (!resolve(slot)) return [slot];
+    const next = pending.shift();
+    return next ? [next] : [];
+  });
+  return { ...saved, favorites: [...favorites, ...pending] };
 }
 
 // ---------- search ----------
 
-const MAKER_WORDS: Record<Maker, string[]> = { claude: ['claude', 'anthropic'], openai: ['openai', 'gpt', 'chatgpt', 'codex'] };
+const MAKER_WORDS: Record<Maker, string[]> = { claude: ['claude', 'anthropic'], openai: ['openai', 'gpt', 'chatgpt', 'codex'], google: ['google', 'gemini', 'antigravity'] };
 // "GPT-6.1-Sol" → gpt, 6.1, sol. A dot between digits stays, so "5.5" is one word and never matches 5.6.
 const words = (s: string): string[] => s.toLowerCase().replace(/[^a-z0-9.]+/g, ' ').replace(/\.(?!\d)|(?<!\d)\./g, ' ').split(' ').filter(Boolean);
 
@@ -431,12 +489,27 @@ export function searchModels(all: Model[], query: unknown): Model[] {
 
 // ---------- your picks ----------
 
-/** The saved choices these rules read (the shape of lib/choices.ts). Top-level ones are Claude's; `codex` holds OpenAI's. */
+/** One maker's picks, when they are kept under a key of their own. */
+export type OwnPicks = { model?: string; effort?: string; fast?: boolean };
+/** The saved choices these rules read (the shape of lib/choices.ts). Top-level ones are Claude's; every other maker's
+ *  are under the key the registry names (`picks`): `codex` holds OpenAI's, `antigravity` Google's. */
 export type Picks = {
-  engine?: 'codex'; model?: string; effort?: string; fast?: boolean; ultracode?: boolean;
-  codex?: { model?: string; effort?: string; fast?: boolean };
+  engine?: Exclude<Engine, 'claude'>; model?: string; effort?: string; fast?: boolean; ultracode?: boolean;
+  codex?: OwnPicks; antigravity?: OwnPicks;
 };
 const picksOf = (p: Picks | null | undefined): Picks => (isPlain(p) ? p : {});
+
+/** Your picks for a maker that keeps them under a key of their own (empty when nothing is picked yet); null for
+ *  Claude, whose picks are the top level. */
+export function ownPicks(picks: Picks | null | undefined, maker: Maker): OwnPicks | null {
+  const key = ENGINES[engineOfMaker(maker)].picks;
+  if (!key) return null;
+  const own = picksOf(picks)[key];
+  return isPlain(own) ? own : {};
+}
+
+/** The model you picked for this maker, if any ('' and nothing are the same: the maker's own default). */
+export const pickedModel = (picks: Picks | null | undefined, maker: Maker): string | undefined => (ownPicks(picks, maker) ?? picksOf(picks)).model;
 
 /**
  * The stop you chose for this model's maker, if the model offers it. Null: nothing chosen (the model's own default).
@@ -445,7 +518,8 @@ const picksOf = (p: Picks | null | undefined): Picks => (isPlain(p) ? p : {});
 export function pickedEffort(model: Pick<Model, 'maker' | 'efforts'> | null | undefined, picks: Picks | null | undefined): Effort | null {
   if (!model) return null;
   const p = picksOf(picks);
-  const level = model.maker === 'openai' ? p.codex?.effort : p.ultracode ? 'ultra' : p.effort;
+  const own = ownPicks(p, model.maker);
+  const level = own ? own.effort : p.ultracode ? 'ultra' : p.effort;
   return isEffort(level) && model.efforts.includes(level) ? level : null;
 }
 
@@ -469,7 +543,7 @@ export function effortLevel(model: Pick<Model, 'maker' | 'efforts' | 'defaultEff
  * `ultracode` is only in the answer for Claude: it is never sent to an OpenAI chat.
  */
 export function effortSettings(model: Pick<Model, 'maker'>, level: Effort | null): { effort: string; ultracode?: boolean } {
-  if (model.maker === 'openai') return { effort: level ?? '' };
+  if (model.maker !== 'claude') return { effort: level ?? '' }; // ultracode is Claude Code's own switch
   return level === 'ultra' ? { effort: 'max', ultracode: true } : { effort: level ?? '', ultracode: false };
 }
 
@@ -503,7 +577,7 @@ export const effortLabel = (level: Effort): string => effortName(level);
  *  faster tier is never on. */
 export function pickedFast(model: Pick<Model, 'maker' | 'fast'> | null | undefined, picks: Picks | null | undefined): boolean | null {
   if (!model) return null;
-  const v = model.maker === 'openai' ? picksOf(picks).codex?.fast : picksOf(picks).fast;
+  const v = (ownPicks(picks, model.maker) ?? picksOf(picks)).fast;
   return typeof v === 'boolean' ? v && model.fast : null;
 }
 
@@ -532,7 +606,8 @@ export function chatModel(all: Model[], chat: { engine?: Engine | string | null;
   const p = picksOf(picks);
   const byId = (id: string | null | undefined) => (id ? rows.find((m) => m.id === id) ?? null : null);
   const fallback = () => rows.find((m) => m.isDefault) ?? null;
-  if (maker === 'openai') return byId(p.codex?.model) ?? byId(chat?.model) ?? (p.codex?.model || chat?.model ? null : fallback());
+  const own = ownPicks(p, maker);
+  if (own) return byId(own.model) ?? byId(chat?.model) ?? (own.model || chat?.model ? null : fallback());
   if (p.model) return byId(p.model);
   return (chat?.model ? rows.find((m) => m.resolved === chat.model) : null) ?? fallback();
 }
@@ -544,7 +619,8 @@ export function chatModel(all: Model[], chat: { engine?: Engine | string | null;
  */
 export function startsWith(all: Model[], picks: Picks | null | undefined): { maker: Maker; model: Model | null; effort: Effort | null; level: Effort | null; fast: boolean | null } {
   const list = Array.isArray(all) ? all : [];
-  const maker: Maker = picksOf(picks).engine === 'codex' && list.some((m) => m.maker === 'openai') ? 'openai' : 'claude';
+  const picked = makerOf(picksOf(picks).engine); // nothing picked reads as Claude
+  const maker: Maker = list.some((m) => m.maker === picked) ? picked : 'claude';
   const model = chatModel(list, { engine: makerEngine(maker), model: null }, picks);
   return { maker, model, effort: pickedEffort(model, picks), level: effortLevel(model, picks), fast: pickedFast(model, picks) };
 }
@@ -578,11 +654,15 @@ export type MakerStatus = {
  * When what OpenAI's chats use is an API key pasted into Canopy and that key needs the user (`signedIn` false with
  * the key's `method`), the line says so and no sign-in is offered: Codex's sign-in would not fix a key, and the
  * key's own row on Settings' Codex page has the way out.
+ * Google: a line only once main says Antigravity is on this Mac (`google` given): without it there are the two lines
+ * there always were. Signed out, its one row is Antigravity's own sign-in, as Codex's is. What is not known yet is not
+ * said here either.
  */
 export function makerStatus(
   claude: { loggedIn?: boolean | null; method?: string | null } | null | undefined,
   codex: { installed?: boolean; signedIn?: boolean | null; method?: string | null; fixedList?: string | null } | null | undefined,
   openaiModels = 0,
+  google?: { signedIn?: boolean | null } | null,
 ): MakerStatus[] {
   const withKey = (method: unknown) => /api.?key/i.test(text(method));
   const signed = (method: unknown) => (withKey(method) ? 'Signed in with an API key' : 'Signed in');
@@ -603,5 +683,10 @@ export function makerStatus(
   else openaiLine = openai(false, 'Not answering', `Codex is installed but did not list its models. ${later}`);
   const fixed = text(x?.fixedList).trim();
   if (fixed && openaiModels > 0) openaiLine = { ...openaiLine, fixedList: fixed };
-  return [claudeLine, openaiLine];
+  if (!isPlain(google)) return [claudeLine, openaiLine];
+  const g = google.signedIn;
+  const googleLine: MakerStatus = g === false
+    ? { maker: 'google', name: MAKER_NAME.google, ready: false, line: 'Not signed in', setup: 'Sign in to Antigravity', hint: 'Its models show up here once Antigravity is signed in.', signIn: true }
+    : { maker: 'google', name: MAKER_NAME.google, ready: g === true, line: g === true ? 'Signed in' : '', setup: null, hint: null };
+  return [claudeLine, openaiLine, googleLine];
 }

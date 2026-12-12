@@ -41,6 +41,35 @@ const openaiRow = (value, extra = {}) => ({
   supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], defaultEffort: 'low', supportsFastMode: true, isDefault: false, ...extra,
 });
 
+test('bookmarks begin with the existing menu order and can grow or be cleared', () => {
+  const legacy = M.slotsFor(M.menuRows(ALL).toReversed(), ALL);
+  const oldOrder = M.menuRows(ALL, legacy);
+  const other = byKey('claude:haiku');
+  let saved = M.readSaved(M.toggleModelFavorite(other, ALL, legacy));
+  assert.deepEqual(M.menuRows(ALL, saved), [...oldOrder, other]);
+
+  for (const model of M.menuRows(ALL, saved)) saved = M.readSaved(M.toggleModelFavorite(model, ALL, saved));
+  assert.deepEqual(M.menuRows(ALL, saved), []);
+});
+
+test('favoriting and reordering available models retain an unavailable favorite', () => {
+  const claudeOnly = M.allModels(CLAUDE, []);
+  const legacy = M.slotsFor([byKey('openai:gpt-6.1-sol'), byKey('claude:opus')], ALL);
+  const edited = M.readSaved(M.toggleModelFavorite(byKey('claude:haiku', claudeOnly), claudeOnly, legacy));
+  const reversed = M.menuRows(claudeOnly, edited).toReversed();
+  const reordered = M.readSaved(M.arrangeFavoriteRows(reversed, claudeOnly, edited));
+  assert.deepEqual(M.menuRows(claudeOnly, reordered), reversed);
+  assert.ok(M.menuRows(ALL, reordered).includes(byKey('openai:gpt-6.1-sol')));
+  assert.ok(reordered.favorites.some(slot => slot.key === 'openai:gpt-6.1-sol'));
+});
+
+test('an older version can be bookmarked alongside the bookmark that follows its family', () => {
+  const all = M.allModels(CLAUDE, [...OPENAI, openaiRow('gpt-6.2-sol')]);
+  const legacy = M.readSaved({ favorites: [{ key: 'openai:gpt-6.1-sol' }] });
+  const saved = M.readSaved(M.toggleModelFavorite(byKey('openai:gpt-6.1-sol', all), all, legacy));
+  assert.deepEqual(ids(M.menuRows(all, saved)), ['gpt-6.2-sol', 'gpt-6.1-sol']);
+});
+
 // ---------- one list ----------
 
 test('one list of both makers: Claude first, each in its own order, every row in one shape', () => {
@@ -383,9 +412,10 @@ test('search: by maker, under any of the names people use for it', () => {
 // ---------- effort ----------
 
 test('one scale for both makers; a model shows only the stops it offers, in scale order', () => {
-  assert.deepEqual([...M.EFFORT_SCALE], ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
+  const standard = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+  assert.deepEqual([...M.EFFORT_SCALE], [...standard, 'persistent']);
   for (const m of ALL.filter((x) => x.maker === 'claude')) {
-    assert.deepEqual(m.efforts, [...M.EFFORT_SCALE], `${m.label}: all six, as today`);
+    assert.deepEqual(m.efforts, standard, `${m.label}: all six, as today`);
     assert.equal(m.defaultEffort, 'high');
   }
   const stops = Object.fromEntries(ALL.filter((x) => x.maker === 'openai').map((m) => [m.id, [m.efforts.join(' '), m.defaultEffort]]));
@@ -404,6 +434,25 @@ test('one scale for both makers; a model shows only the stops it offers, in scal
   assert.deepEqual(odd.efforts, ['low', 'medium', 'high']);
   assert.equal(odd.defaultEffort, null, 'a default outside the scale is no default');
   assert.deepEqual(M.allModels([], [openaiRow('gpt-none', { supportsEffort: false })]).at(-1).efforts, []);
+});
+
+test('Persistent follows the model catalog, including when switching away from Astra', () => {
+  const levels = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'];
+  const [astra, sol, older] = M.allModels([], [
+    openaiRow('gpt-6.3-astra', { supportedEffortLevels: levels }),
+    openaiRow('gpt-6.2-sol'), openaiRow('gpt-6.2-astra'),
+  ]).filter((m) => m.maker === 'openai');
+  const picks = { codex: { effort: 'persistent' } };
+  const slider = M.effortSlider(astra, picks);
+  assert.deepEqual(slider.stops, levels);
+  assert.deepEqual([slider.index, slider.labels[6], slider.ultraAt, slider.isDefault], [6, 'Persistent', 5, false]);
+  assert.equal(M.effortLabel(slider.stops[6]), 'Persistent');
+  assert.deepEqual(M.effortSettings(astra, slider.stops[6]), { effort: 'persistent' });
+  assert.equal(M.effortLevel(astra, {}, 'persistent'), 'persistent');
+  for (const m of [sol, older]) {
+    assert.equal(M.pickedEffort(m, picks), null);
+    assert.equal(M.effortSlider(m, picks).stops.at(-1), 'ultra');
+  }
 });
 
 test('where the slider sits: your pick, else what the chat reports, else the model\'s default, else the middle', () => {
@@ -606,4 +655,62 @@ test('OpenAI on a fixed model list (model_catalog_json): the status carries the 
   assert.equal(openai({ installed: true, signedIn: true, fixedList: '  ' }, 8).fixedList, undefined);
   assert.equal(openai({ installed: true, signedIn: true }, 8).fixedList, undefined);
   assert.equal(openai({ installed: true, signedIn: false, fixedList: '/x.json' }, 0).fixedList, undefined, 'signed out: signing in is what to say');
+});
+
+// ---------- Antigravity, a third maker ----------
+
+// Antigravity's picker as main hands it out (models:list `google`): Gemini's own, and a Claude model a Google plan runs.
+const agyRow = (value, displayName, extra = {}) => ({
+  value, displayName, description: '', engine: 'antigravity', maker: 'google',
+  supportsEffort: true, supportedEffortLevels: ['low', 'high'], defaultEffort: 'high', supportsFastMode: false, isDefault: false, ...extra,
+});
+const GOOGLE = [
+  agyRow('gemini-4-neon', 'Gemini 4 Neon', { isDefault: true }), agyRow('gemini-4-carbon', 'Gemini 4 Carbon'),
+  agyRow('gemini-3.8-flash', 'Gemini 3.8 Flash', { defaultEffort: 'low' }), agyRow('claude-opus-5-5', 'Claude Opus 5.5'),
+];
+
+test('Antigravity: its models come last, as Antigravity’s, the Claude ones it runs included', () => {
+  const all = M.allModels(CLAUDE, OPENAI, GOOGLE);
+  assert.deepEqual(all.slice(ALL.length).map((m) => [m.key, m.maker, m.engine]), GOOGLE.map((g) => [`google:${g.value}`, 'google', 'antigravity']));
+  assert.deepEqual(all.slice(0, ALL.length).map((m) => m.key), ALL.map((m) => m.key), 'nothing of the other two moves');
+  // A Claude model Antigravity runs is its own row, never Claude Code's.
+  assert.notEqual(byKey('google:claude-opus-5-5', all), undefined);
+  assert.equal(byKey('google:claude-opus-5-5', all).engine, 'antigravity');
+  // Without Antigravity's list (or an empty one) the list is the two makers' as before.
+  assert.deepEqual(ids(M.allModels(CLAUDE, OPENAI, [])), ids(ALL));
+  assert.deepEqual(ids(M.allModels(CLAUDE, OPENAI, undefined)), ids(ALL));
+});
+
+test('Antigravity: with its models listed, the default four make room for its default, and without them nothing changes', () => {
+  const all = M.allModels(CLAUDE, OPENAI, GOOGLE);
+  assert.deepEqual(labels(M.menuRows(all)), ['Opus 5.5', 'GPT-6.1-Sol', 'Gemini 4 Neon', 'Fable 5.2']);
+  assert.deepEqual(four(), ['Opus 5.5', 'GPT-6.1-Sol', 'Fable 5.2', 'GPT-6-Astra'], 'no Antigravity: the four as before');
+  // Everything else waits under More models.
+  const { rows, more } = M.splitMenu(all);
+  assert.equal(rows.length + more.length, all.length);
+  assert.ok(more.some((m) => m.key === 'google:gemini-4-carbon'));
+});
+
+test('Antigravity: search finds its models by maker, by tool and by Gemini', () => {
+  const all = M.allModels(CLAUDE, OPENAI, GOOGLE);
+  for (const q of ['gemini', 'google', 'antigravity']) assert.ok(M.searchModels(all, q).some((m) => m.key === 'google:gemini-4-neon'), q);
+  assert.deepEqual(M.searchModels(all, 'neon').map((m) => m.key), ['google:gemini-4-neon']);
+});
+
+test('Antigravity: its status line, only once main has said anything about it', () => {
+  const google = (agy) => M.makerStatus({ loggedIn: true }, { installed: true, signedIn: true }, 8, agy)[2];
+  assert.equal(M.makerStatus({ loggedIn: true }, { installed: true, signedIn: true }, 8, null).length, 2, 'not on this Mac: no line at all');
+  assert.equal(M.makerStatus({ loggedIn: true }, { installed: true, signedIn: true }, 8).length, 2);
+  assert.deepEqual(google({ signedIn: false }),
+    { maker: 'google', name: 'Antigravity', ready: false, line: 'Not signed in', setup: 'Sign in to Antigravity', hint: 'Its models show up here once Antigravity is signed in.', signIn: true });
+  assert.deepEqual(google({ signedIn: true }), { maker: 'google', name: 'Antigravity', ready: true, line: 'Signed in', setup: null, hint: null });
+  assert.deepEqual(google({ signedIn: null }), { maker: 'google', name: 'Antigravity', ready: false, line: '', setup: null, hint: null }, 'not known yet');
+});
+
+test('Antigravity: new chats start on it when it was picked last, and on Claude when its models are gone', () => {
+  const all = M.allModels(CLAUDE, OPENAI, GOOGLE);
+  const s = M.startsWith(all, { engine: 'antigravity', antigravity: {} });
+  assert.equal(s.maker, 'google');
+  assert.equal(s.model?.key, 'google:gemini-4-neon');
+  assert.equal(M.startsWith(ALL, { engine: 'antigravity', antigravity: {} }).maker, 'claude');
 });

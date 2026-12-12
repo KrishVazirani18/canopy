@@ -224,6 +224,16 @@ test('the same notice reads the same whichever maker\'s chat says it', () => {
     'Full Access is off for this chat. Turn on bypass permissions in Claude Code settings first.');
 });
 
+test('Codex drops legacy API-key billing notices on replay and keeps account changes', () => {
+  const s = new S.Store();
+  s.setEngine('codex');
+  s.loadHistory([
+    { kind: 'notice', code: 'api-key-billing', text: 'This conversation is billed to an API key, not your ChatGPT plan.' },
+    { kind: 'notice', code: 'account', text: 'This chat uses Work key.' },
+  ]);
+  assert.deepEqual(s.items.map(item => item.text), ['This chat uses Work key.']);
+});
+
 test('a compaction notice is a wall for editing in either chat', () => {
   const s = new S.Store();
   s.handle({ kind: 'notice', text: 'Conversation compacted', code: 'compacted' });

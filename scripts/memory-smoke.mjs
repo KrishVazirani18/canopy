@@ -25,7 +25,7 @@ import path from 'node:path';
 import { CodexSession } from '../src/core/codex-session.mjs';
 import { CodexService, codexEnv, codexVersion, findCodex } from '../src/core/codex-host.mjs';
 import { CANOPY_FACTS_NEUTRAL } from '../src/core/facts.mjs';
-import { canopyMemoryNote } from '../src/core/memory.mjs';
+import { canopyMemoryNote, TurnMemory } from '../src/core/memory.mjs';
 import { MemoryStore } from '../src/core/memory-store.mjs';
 import { FORGET, FORGET_TOOL, FORGOT_RE, saidByUser, RECALL, RECALL_TOOL, REMEMBER, REMEMBER_TOOL, SAVED_RE } from '../src/core/memory-tools.mjs';
 import { ToolRelay } from '../src/core/tool-relay.mjs';
@@ -132,7 +132,7 @@ async function main() {
   relay = new ToolRelay({ log: (level, msg, data) => console.log(`      relay ${level}: ${msg}${data ? ` ${brief(data)}` : ''}`) });
 
   // ---------- free: the note and the tools, as Codex has them ----------
-  section('A new Codex chat starts out with the note and the two tools (no model call)');
+  section('A new Codex chat starts out with the note and the three tools (no model call)');
   const tap = tapped();
   const logs = [];
   const s = new CodexSession({ cwd: work, codexPath, env, spawnFn: tap.spawnFn, tools: relay, memory, memoryBridge: false, ...bare, log: (level, msg, data) => logs.push({ level, msg, data }) });
@@ -142,7 +142,7 @@ async function main() {
   if (!check('warm() starts the process and opens the chat', warmed.ok === true, warmed.ok ? `${warmed.startupMs} ms` : `${warmed.code}: ${warmed.message}`)) return;
   const start = tap.seen.opens[0];
   const index = canopyMemoryNote({ store: memory, cwd: work, recallName: `mcp__${CANOPY_SERVER}__recall`, forgetName: `mcp__${CANOPY_SERVER}__forget` });
-  check('the thread is opened with the facts and then the note a Claude chat saved', start?.developerInstructions?.endsWith(`${CANOPY_FACTS_NEUTRAL}\n\n${index}`) && index.includes('- Package manager: Uses pnpm, not npm.'), `${index.length} characters of memory`);
+  check('the thread is opened with the facts and then the note a Claude chat saved', start?.developerInstructions?.endsWith(`${CANOPY_FACTS_NEUTRAL}\n\n${index}`) && index.includes(fromClaude.text), `${index.length} characters of memory`);
   check('nothing of Claude Code\'s own notes or the user\'s real memory is in it', !/Claude Code memory|\.claude\//.test(start?.developerInstructions ?? ''));
   const proc = s.q;
   const threadId = s.threadId;
@@ -150,7 +150,7 @@ async function main() {
   let why = '';
   try { listed = await proc.request('mcpServerStatus/list', { threadId, serverName: CANOPY_SERVER, detail: 'toolsAndAuthOnly' }, { timeoutMs: 20000 }); } catch (err) { why = String(err?.message ?? err); }
   const tools = listed?.data?.find((d) => d.name === CANOPY_SERVER)?.tools ?? {};
-  check('Codex lists remember, recall and forget beside read_chat', Object.keys(tools).sort().join() === 'forget,read_chat,recall,remember', why || Object.keys(tools).join(', '));
+  check('Codex lists remember, recall and forget beside read_chat', ['remember', 'recall', 'forget', 'read_chat'].every((key) => tools[key]), why || Object.keys(tools).join(', '));
   check('each as the registry defines it: remember in its short wording, with note and scope required', tools.remember?.description === mcpTool(REMEMBER).description && tools.recall?.description === mcpTool(RECALL).description
     && tools.forget?.description === mcpTool(FORGET).description && JSON.stringify(tools.remember?.inputSchema?.required) === '["note","scope"]' && JSON.stringify(tools.forget?.inputSchema?.required) === '["note"]',
   `${tools.remember?.description?.length ?? 0}, ${tools.recall?.description?.length ?? 0} and ${tools.forget?.description?.length ?? 0} characters`);
@@ -158,6 +158,11 @@ async function main() {
   const callTool = async (tool, args) => { try { return await proc.request('mcpServer/tool/call', { threadId, server: CANOPY_SERVER, tool, arguments: args }, { timeoutMs: 30000 }); } catch (err) { return { failed: String(err?.message ?? err) }; } };
   const read = await callTool('recall', { query: 'package manager' });
   check('recall, called by Codex, returns the Claude chat\'s note in full', !read.failed && !read.isError && textOf(read).includes(fromClaude.text) && /this project · the user said it/.test(textOf(read)), read.failed ?? textOf(read).split('\n')[0]);
+  // Exercise the real relay with synthetic turn evidence but no live model.
+  const beforeInput = await callTool('remember', { note: 'We use this for every build.', scope: 'project' });
+  check('a model cannot write without a user turn', beforeInput.isError === true && memory.all().length === 1);
+  const input = (text) => s.turnMemory.delivery({ id: 'smoke', text }, 'started');
+  input('Remember: Deploys go out with make ship, never by hand.');
   const saved = await callTool('remember', { note: 'Deploys go out with make ship, never by hand.', title: 'Deploys', scope: 'project', source: 'user-said' });
   const id = SAVED_RE.exec(textOf(saved))?.[2];
   const kept = id ? memory.get(id) : null;
@@ -165,14 +170,20 @@ async function main() {
   const secret = await callTool('remember', { note: 'The deploy token is ghp_abcdefghijklmnopqrstuvwxyz0123456789', scope: 'me' });
   check('a note that looks like a credential is refused through Codex too', secret.isError === true && /never keeps secrets/.test(textOf(secret)) && memory.all().length === 2, secret.failed ?? textOf(secret).slice(0, 80));
   // A fact that changed takes the old note's place, and a note that is wrong is taken out: both through Codex.
-  const day = SAVED_RE.exec(textOf(await callTool('remember', { note: 'Releases are cut on Fridays only.', title: 'Release day', scope: 'project', source: 'model-noticed' })))?.[2];
-  const moved = await callTool('remember', { note: 'Releases are cut on Mondays now.', scope: 'project', source: 'model-noticed', replaces: 'Release day' });
+  input('Releases are cut on Fridays only.');
+  const day = SAVED_RE.exec(textOf(await callTool('remember', { note: 'Releases are cut on Fridays only.', title: 'Release day', scope: 'project', source: 'user-said' })))?.[2];
+  input('Remember: Releases are cut on Mondays now.');
+  const moved = await callTool('remember', { note: 'Releases are cut on Mondays now.', scope: 'project', source: 'user-said', replaces: 'Release day' });
   check('remember with `replaces`, called by Codex, puts the new fact in the old note\'s place and records what it said', SAVED_RE.exec(textOf(moved))?.[2] === day && memory.get(day)?.replaced === 'Releases are cut on Fridays only.' && memory.all().length === 3, moved.failed ?? textOf(moved).slice(0, 120));
+  input('Forget the release day.');
   const gone = await callTool('forget', { note: 'Release day' });
   check('forget, called by Codex, takes that note out and leaves it restorable', FORGOT_RE.exec(textOf(gone))?.[1] === day && memory.all().length === 2 && memory.state(day).removed === true, gone.failed ?? textOf(gone).slice(0, 120));
   check('nobody was asked about any of it', w.events.filter((e) => e.kind === 'permission').length === 0);
-  // The note Codex saved is what a Claude chat opened next would be told.
-  check('a Claude chat opened next would start out knowing what Codex saved', canopyMemoryNote({ store: memory, cwd: work }).includes('- Deploys go out with make ship, never by hand.'));
+  // A later provider receives the rule on a relevant turn.
+  const next = new TurnMemory(memory, work);
+  const memo = canopyMemoryNote({ store: memory, cwd: work });
+  const context = next.attach(null, 'How do deploys work?', { cwd: work, memo }, 'test');
+  check('another engine gets the deployment rule exactly once', [memo, context].filter((t) => t?.includes('Deploys go out with make ship, never by hand.')).length === 1);
   check('nothing was saved for this chat', s.sessionId === null, 'no turn was made');
   await s.dispose({ graceMs: 2000 });
   sessions.delete(s);
@@ -220,7 +231,7 @@ async function main() {
   check('the note is about the user, says they said it, and is drawn in the window as a Claude chat\'s save is', mine.length === 1 && mine[0].scope === 'me' && mine[0].source === 'user-said' && !rows.some((e) => e.name === `mcp__${CANOPY_SERVER}__remember`), brief(mine.map((n) => ({ scope: n.scope, source: n.source, text: n.text }))));
   check('no card was raised for a save, a look-up or a removal', cards.filter((c) => c.toolName === REMEMBER_TOOL || c.toolName === RECALL_TOOL || c.toolName === FORGET_TOOL).length === 0, `${cards.length} cards in all`);
   // The note is the user's own words: the chat kept what they wrote, and remember checked the note against it.
-  check('the chat heard both messages, and the note holds nothing the user did not write', live.heard.length === 2 && mine.length === 1 && saidByUser(mine[0].text, live.heard).added.length === 0, brief({ heard: live.heard.length, note: mine[0]?.text }));
+  check('the current user message supports the saved note', live.turnMemory.heard.length === 1 && mine.length === 1 && saidByUser(mine[0].text, live.turnMemory.heard).added.length === 0, brief({ heard: live.turnMemory.heard.length, note: mine[0]?.text }));
   const errors = lw.events.filter((e) => e.kind === 'error' || (e.kind === 'notice' && e.level === 'error') || (e.kind === 'raw' && e.label === 'adapter-error'));
   check('no error, and nothing the adapter did not know', errors.length === 0, errors.length ? brief(errors[0]) : '');
   await live.dispose({ graceMs: 2500 });

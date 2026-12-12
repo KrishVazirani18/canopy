@@ -102,6 +102,7 @@ const CHATTER = [
   /^Skill descriptions were shortened/i,
   /\bunrecognized configuration settings?\b/i,
   /^clamping \S+ hook timeout\b/i,
+  /^(?:Codex )?could not update marketplace .+: (?:installed marketplace .+ changed while auto-upgrade was in flight|git ls-remote marketplace source failed)\b/i,
   /\/\.codex\/\S+\.(?:toml|json)\b/i,
 ];
 
@@ -792,6 +793,11 @@ function errorNotice(error, at, history) {
 function errorEvents(p, ctx) {
   const e = isObj(p.error) ? p.error : {};
   if (p.willRetry === true) {
+    // A disconnected attempt may never close its message. Do not let turnCompleted
+    // flush that abandoned text after the replacement answer. Tools stay open.
+    if (ctx.state) for (const [id, rec] of ctx.state.items) {
+      if (rec.type === 'agentMessage' || rec.type === 'plan') ctx.state.items.delete(id);
+    }
     return [{ kind: 'status', status: 'retrying', attempt: null, maxRetries: null, retryDelayMs: null, errorStatus: errorInfo(e).http, error: brief(strip(e.message)) || null }];
   }
   if (ctx.state) ctx.state.errorSaid = true;

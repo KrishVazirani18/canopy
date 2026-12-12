@@ -1,12 +1,13 @@
 // Settings → About Canopy, and what the pages about the programs Canopy runs share: a path with the home folder
 // folded to "~", a tool's version without its name, and opening a file or folder. (Claude Code's page is
-// claude-page.tsx, Codex's is codex-page.tsx.)
+// claude-page.tsx, Codex's is codex-page.tsx, Antigravity's is antigravity-page.tsx.)
 import { useState } from 'react';
 import { RefreshCwIcon } from 'lucide-react';
 import { toast } from 'sonner';
 import { api, type EnvInfo } from '@/lib/api';
 import { appUpdate, useAppUpdate } from '@/lib/app-update';
 import { MOVE_HINT, updateAction, updateLine } from '@/lib/app-update-words';
+import { useAgy } from '@/lib/antigravity';
 import { useModels } from '@/lib/engines';
 import { feature } from '@/lib/telemetry';
 import { useUpkeep } from '@/lib/upkeep';
@@ -29,12 +30,16 @@ export async function open(path: string | undefined, what: string, reveal = fals
 
 export function About({ env }: { env: EnvInfo | null }) {
   const up = useUpkeep();
-  const { codex } = useModels();
+  const { codex, antigravity } = useModels();
+  const agy = useAgy();
   const codexVersion = (codex?.version ?? env?.codexVersion)?.replace(/^codex-cli\s*/, '') ?? null;
+  // Antigravity only when it is on this Mac. Upkeep's version is current after an update.
+  const agyVersion = agy.path ? up?.antigravity?.version ?? antigravity?.version ?? agy.version ?? null : null;
   const versions: [string, string][] = [
     ['Canopy', env?.appVersion ?? '—'],
     ['Claude Code', claudeVersion(env, up?.version) ?? '—'],
     ...(codex?.installed !== false && codexVersion ? [['Codex', codexVersion] as [string, string]] : []),
+    ...(agyVersion ? [['Antigravity', agyVersion] as [string, string]] : []),
   ];
   // Canopy's own updates (src/core/app-update.mjs). Not there at all in a copy that never updates itself (a run from source).
   const update = useAppUpdate();
@@ -48,7 +53,7 @@ export function About({ env }: { env: EnvInfo | null }) {
     <Page title="About Canopy">
       <Identity mark={<span className="flex size-11 shrink-0 items-center justify-center"><Logo className="size-10 text-brand" /></span>}
         title={<>Canopy {env?.appVersion && <span className="font-normal text-muted-foreground">{env.appVersion}</span>}</>}
-        detail="Runs the Claude Code and Codex you already have"
+        detail={agy.path ? 'Runs the Claude Code, Codex and Antigravity you already have' : 'Runs the Claude Code and Codex you already have'}
         actions={<Button onClick={copy}>{copied ? 'Copied' : 'Copy Versions'}</Button>} />
       {update?.supported && (
         <Section title="Updates" footer={!update.canInstall ? MOVE_HINT : update.auto ? 'Canopy downloads updates in the background and installs them when you restart or quit.' : 'Canopy tells you when there is an update and leaves the rest to you.'}>
@@ -61,7 +66,7 @@ export function About({ env }: { env: EnvInfo | null }) {
           </Row>
         </Section>
       )}
-      <Section title="Versions" footer="Not affiliated with Anthropic or OpenAI.">
+      <Section title="Versions" footer={agy.path ? 'Not affiliated with Anthropic, OpenAI or Google.' : 'Not affiliated with Anthropic or OpenAI.'}>
         {versions.map(([k, v]) => <Pair key={k} label={k}><span className="font-mono text-code text-muted-foreground">{v}</span></Pair>)}
       </Section>
       {env?.logFile && (

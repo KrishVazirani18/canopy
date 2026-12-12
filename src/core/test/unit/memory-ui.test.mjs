@@ -26,6 +26,8 @@ test('the window knows the three tools by the names the engine gives them', { sk
   assert.ok(chats.includes(`if (name === '${M.FORGET_TOOL}') return 'Removing from memory';`));
 });
 
+const requested = (args, ctx) => M.remember(args, { ...ctx, said: () => [`Remember: ${args.note}`] });
+
 test('the Saved to memory row reads the note\'s id out of exactly what remember answers', { skip: missing }, () => {
   const row = read('renderer/src/components/canopy/memory-row.tsx');
   const theirs = /const SAVED = (\/.*\/);/.exec(row)?.[1];
@@ -33,12 +35,12 @@ test('the Saved to memory row reads the note\'s id out of exactly what remember 
   const dir = fs.mkdtempSync(path.join(fs.realpathSync('/tmp'), 'canopy-memory-ui-'));
   try {
     const ctx = { memory: new S.MemoryStore({ dir }), cwd: dir, sessionId: 'c', engine: 'claude' };
-    const first = M.remember({ note: 'Uses pnpm, not npm.', title: 'Package manager', scope: 'me' }, ctx).content[0].text;
-    const again = M.remember({ note: 'Uses pnpm 10, not npm.', title: 'Package manager', scope: 'me' }, ctx).content[0].text;
+    const first = requested({ note: 'Uses pnpm, not npm.', title: 'Package manager', scope: 'me' }, ctx).content[0].text;
+    const again = requested({ note: 'Uses pnpm 10, not npm.', title: 'Package manager', scope: 'me', replaces: 'Package manager' }, ctx).content[0].text;
     const re = new RegExp(theirs.slice(1, -1));
     assert.deepEqual([re.exec(first)[1], re.exec(again)[1]], ['Saved to', 'Updated in'], 'a new note is undone by removing it, a replaced one by putting the old words back');
     assert.equal(re.exec(first)[2], re.exec(again)[2]);
-    assert.equal(re.exec(M.remember({ note: 'The key is sk-live-9f8e7d6c5b4a3f2e1d0c', scope: 'me' }, ctx).content[0].text), null, 'a refused save has no row');
+    assert.equal(re.exec(requested({ note: 'The key is sk-live-9f8e7d6c5b4a3f2e1d0c', scope: 'me' }, ctx).content[0].text), null, 'a refused save has no row');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   // The row stays in view when a turn's work folds away, and is drawn by the row, not as a generic step: a save
   // and a removal alike.
@@ -56,13 +58,13 @@ test('the row reads a removal, what a save replaced and what a removed note said
   try {
     const ctx = { memory: new S.MemoryStore({ dir }), cwd: dir, sessionId: 'c', engine: 'claude' };
     const text = (r) => r.content[0].text;
-    const id = M.SAVED_RE.exec(text(M.remember({ note: 'Sign emails as "Sam R." on its own line.', title: 'Email sign-off', scope: 'me' }, ctx)))[2];
+    const id = M.SAVED_RE.exec(text(requested({ note: 'Sign emails as "Sam R." on its own line.', title: 'Email sign-off', scope: 'me' }, ctx)))[2];
     // A save that replaced a note: the row's hover says what the note said before, quotes and full stops and all.
-    const changed = text(M.remember({ note: 'Sign emails as "Samuel Rivera".', scope: 'me', replaces: 'Email sign-off' }, ctx));
+    const changed = text(requested({ note: 'Sign emails as "Samuel Rivera".', scope: 'me', replaces: 'Email sign-off' }, ctx));
     assert.equal(pattern('REPLACED').exec(changed)[1], 'Sign emails as "Sam R." on its own line.');
-    assert.equal(pattern('REPLACED').exec(text(M.remember({ note: 'Keep answers to three lines.', scope: 'me' }, ctx))), null, 'a new note replaced nothing');
+    assert.equal(pattern('REPLACED').exec(text(requested({ note: 'Keep answers to three lines.', scope: 'me' }, ctx))), null, 'a new note replaced nothing');
     // A removal: the note's id (for Undo), its title (what the row says), and what it said (the row's hover).
-    const gone = text(M.forget({ note: 'Email sign-off' }, ctx));
+    const gone = text(M.forget({ note: 'Email sign-off' }, { ...ctx, said: () => ['Forget the email sign-off.'] }));
     assert.deepEqual(pattern('FORGOT').exec(gone).slice(1), [id, 'Email sign-off']);
     assert.equal(pattern('IT_SAID').exec(gone)[1], 'Sign emails as "Samuel Rivera".');
     assert.equal(pattern('FORGOT').exec(text(M.forget({ note: 'no such note' }, ctx))), null, 'a removal that did not happen has no row');
@@ -95,17 +97,17 @@ test('Settings opens Memory from You, the page\'s cap is the store\'s, and the b
 });
 
 // One maker's notes about the user go to the other maker's model only when the user said so.
-test('sharing Claude Code\'s and Codex\'s own memory is on unless the user turns it off, and the page says what it sends where', { skip: missing }, () => {
+test('sharing Claude Code\'s and Codex\'s own memory requires an explicit opt-in, and the page says what it sends where', { skip: missing }, () => {
   const main = read('src/main.mjs');
-  assert.ok(main.includes('function bridgeOn() { return loadState().memoryBridge !== false; }'), 'only a saved no turns it off: a new install has it on');
+  assert.ok(main.includes('function bridgeOn() { return loadState().memoryBridge === true; }'), 'only a saved yes enables the provider bridge');
   assert.ok(main.includes('function memoryOn() { return loadState().memory !== false; }'), 'Canopy Memory itself is on unless turned off');
   assert.ok(main.includes("handle('memory:bridge', (on) => { saveState({ memoryBridge: on === true });"), 'what the user chose is kept as they chose it');
   const page = read('renderer/src/components/canopy/settings/memory-page.tsx');
-  assert.ok(page.includes('const [bridge, setBridge] = useState(true);'), 'the switch is drawn on until main says otherwise');
+  assert.ok(page.includes('const [bridge, setBridge] = useState(false);'), 'the switch is drawn off until main says otherwise');
   // The explanation is on the page whether the switch is on or off, and names both makers.
-  assert.ok(page.includes('That sends what Claude Code noted about you to OpenAI and what Codex noted to Anthropic. Turn it off to keep each maker’s notes to itself.'));
-  assert.match(page, /<Switch label="Share Claude Code’s and Codex’s own memory with each other" on=\{bridge\} onChange=\{flipBridge\} disabled=\{on !== true\} \/>/, 'one click turns it off');
+  assert.ok(page.includes('This sends those notes to Anthropic, OpenAI and Google.'));
+  assert.match(page, /<Switch label="Share provider memory" on=\{bridge\} onChange=\{flipBridge\} disabled=\{on !== true\} \/>/, 'one click turns it off');
   assert.ok(page.includes('A chat keeps what it started with, so the switch is for new chats.'));
   // The window's stand-in starts the same way.
-  assert.ok(read('scripts/ui-harness.mjs').includes("let memoryBridge = q.get('bridge') !== '0';"));
+  assert.ok(read('scripts/ui-harness.mjs').includes("let memoryBridge = q.get('bridge') === '1';"));
 });

@@ -1,0 +1,106 @@
+<style>
+.fp { --wire: var(--color-border-primary); max-width:740px; margin:auto; color:var(--color-text-primary); }
+.fp [hidden] { display:none!important; }
+.fp .paper { padding:18px 22px; background:var(--color-background-secondary); border:1px solid var(--color-border-tertiary); border-radius:12px; }
+.fp textarea { display:block; field-sizing:content; min-height:0; height:auto; max-height:170px; resize:none; overflow-y:auto; border:1px solid transparent; background:transparent; color:inherit; padding:3px 5px; font:400 18px/1.45 var(--font-sans); letter-spacing:-.025em; }
+.fp textarea:focus-visible { border-color:var(--color-border-primary); outline:none; }
+.fp .branches { position:relative; display:grid; gap:9px; margin:10px 14px; padding-inline:24px; }
+.fp .branch { position:relative; display:flex; gap:9px; align-items:center; padding:3px 7px; background:var(--color-background-primary); border:1px solid var(--color-border-secondary); border-radius:7px; }
+.fp .branch:before,.fp .branch:after { content:""; position:absolute; width:19px; height:calc(50% + 6px); pointer-events:none; border:0 solid var(--wire); }
+.fp .branch:before { right:100%; } .fp .branch:after { left:100%; }
+.fp .first:before { top:50%; border-width:1.5px 0 0 1.5px; border-top-left-radius:11px; }
+.fp .first:after { top:50%; border-width:1.5px 1.5px 0 0; border-top-right-radius:11px; }
+.fp .second:before { bottom:50%; border-width:0 0 1.5px 1.5px; border-bottom-left-radius:11px; }
+.fp .second:after { bottom:50%; border-width:0 1.5px 1.5px 0; border-bottom-right-radius:11px; }
+.fp .letter { flex:none; width:20px; text-align:center; font:500 11px/20px var(--font-mono); color:var(--color-text-secondary); }
+.fp .branch textarea { font-size:16px; letter-spacing:-.01em; }
+.fp .actions { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin-top:17px; border-top:1px solid var(--color-border-tertiary); padding-top:11px; }
+.fp .actions button { height:30px; font-size:12px; }
+.fp .quiet { border-color:transparent; padding-inline:4px; color:var(--color-text-secondary); }
+.fp .actions .primary { margin-left:auto; }
+.fp .comparison { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+.fp .comparison article { min-width:0; display:flex; flex-direction:column; gap:10px; border-left:2px solid var(--color-border-secondary); padding-left:12px; }
+.fp .comparison p { margin:0; flex:1; font-size:15px; line-height:1.5; white-space:pre-wrap; overflow-wrap:anywhere; }
+.fp .comparison mark { color:inherit; background:var(--color-background-tertiary); text-decoration:underline; text-underline-offset:3px; text-decoration-color:var(--color-border-primary); }
+.fp .comparison button { align-self:flex-start; height:27px; font-size:12px; }
+.fp #single { min-height:88px; }
+.fp .hint { font-size:12px; margin:7px 0 0; color:var(--color-text-secondary); }
+@media(max-width:420px) {
+ .fp .paper { padding:12px; }
+ .fp .branches { margin-inline:0; }
+ .fp .comparison { grid-template-columns:1fr; gap:16px; }
+ .fp .branch { gap:2px; }
+}
+</style>
+<div class="fp"><div class="paper">
+  <div id="fork">
+    <textarea id="before" aria-label="Shared opening" rows="1" placeholder="Shared opening">Explore a composer that </textarea>
+    <div class="branches">
+      <div class="branch first"><span class="letter" aria-hidden="true">A</span><textarea id="a" aria-label="Version A phrase" rows="1">unfolds from the caret</textarea></div>
+      <div class="branch second"><span class="letter" aria-hidden="true">B</span><textarea id="b" aria-label="Version B phrase" rows="1">appears wherever I point</textarea></div>
+    </div>
+    <textarea id="after" aria-label="Shared ending" rows="1" placeholder="Shared ending"> while I’m reading a reply.</textarea>
+    <div class="actions"><button id="plain" class="quiet">Edit as one prompt</button><button id="compare" class="primary">Compare drafts</button></div>
+  </div>
+  <div id="edit" hidden>
+    <textarea id="single" aria-label="Single draft" rows="2"></textarea>
+    <p class="hint">Select the words you want to vary.</p>
+    <div class="actions"><button id="back" class="quiet">Back to branches</button><button id="split" class="primary" disabled>Split phrase</button></div>
+  </div>
+  <div id="preview" hidden>
+    <div class="comparison">
+      <article><p id="result-a"></p><button id="keep-a">Keep A</button></article>
+      <article><p id="result-b"></p><button id="keep-b">Keep B</button></article>
+    </div>
+    <div class="actions"><button id="revise" class="quiet">Back to branches</button></div>
+  </div>
+</div></div>
+<script>
+const el = id => document.getElementById(id);
+let view = canopy.state.view || 'fork';
+function draw() {
+  for (const id of ['fork','edit','preview']) el(id).hidden = id !== view;
+  for (const side of ['a','b']) {
+    const mark = document.createElement('mark');
+    mark.textContent = el(side).value;
+    el('result-'+side).replaceChildren(el('before').value,mark,el('after').value);
+  }
+  el('compare').disabled = !el('a').value.trim() || !el('b').value.trim();
+  updateSelection();
+}
+function updateSelection() {
+  el('split').disabled = el('single').selectionStart === el('single').selectionEnd;
+}
+function go(next, focus) {
+  view = next; canopy.setState({view}); draw();
+  if (focus) el(focus).focus();
+}
+function write(id,value) {
+  el(id).value = value;
+  el(id).dispatchEvent(new Event('input',{bubbles:true}));
+}
+function edit(side, selectPhrase) {
+  const start = el('before').value.length;
+  write('single',el('before').value + el(side).value + el('after').value);
+  go('edit','single');
+  const end = start + el(side).value.length;
+  el('single').setSelectionRange(selectPhrase ? start : end, end); draw();
+}
+el('plain').onclick = () => edit('a',true);
+el('compare').onclick = () => go('preview','keep-a');
+el('revise').onclick = el('back').onclick = () => go('fork','a');
+el('keep-a').onclick = () => edit('a',false);
+el('keep-b').onclick = () => edit('b',false);
+el('split').onclick = () => {
+  const field = el('single');
+  const from = field.selectionStart, to = field.selectionEnd;
+  if (from === to) return;
+  const phrase = field.value.slice(from,to);
+  write('before',field.value.slice(0,from)); write('after',field.value.slice(to));
+  write('a',phrase); write('b',phrase);
+  go('fork','b'); el('b').select();
+};
+document.addEventListener('selectionchange',updateSelection);
+document.addEventListener('input',draw);
+draw();
+</script>

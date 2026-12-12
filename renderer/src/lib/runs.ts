@@ -4,6 +4,7 @@
 // goes to Claude as your next message (or after the turn it's on, if Claude is working); one you stop does not.
 import { useSyncExternalStore } from 'react';
 import { api } from './api';
+import { chats } from './chats';
 import { runReport } from './run-report';
 import type { Store } from './store';
 
@@ -11,8 +12,19 @@ export type RunStatus = 'running' | 'done' | 'stopped' | 'error';
 export type Run = { key: string; id: string; code: string; status: RunStatus; exitCode: number | null; error?: string };
 
 const KEEP = 256 * 1024; // characters of output kept for a block that remounts
+const MAX_FINISHED = 50; // finished runs kept across long sessions so 256 KB buffers don't accumulate unboundedly
+const noop = () => {};
 
-type Entry = Run & { out: string; stopping: boolean; store: Store };
+type Entry = Run & {
+  out: string;
+  stopping: boolean;
+  store: Store;
+  shown: number;
+  pane: boolean;
+  originSid: string | null;
+  sessionId: string | null;
+  untrack: () => void;
+};
 const runs = new Map<string, Entry>();    // key -> its latest run
 const byId = new Map<string, Entry>();
 const sinks = new Map<string, Set<(data: string) => void>>(); // key -> the terminals drawing it (one per mounted block)
@@ -20,11 +32,49 @@ const subs = new Set<() => void>();
 let version = 0;
 const changed = () => { version++; subs.forEach((f) => f()); };
 
-/** One command in one chat. A chat that has no id yet is known by its store until it gets one. */
-const ids = new WeakMap<Store, string>();
+function trimFinished() {
+  let finished = 0;
+  for (const x of runs.values()) if (x.status !== 'running') finished++;
+  if (finished <= MAX_FINISHED) return;
+  for (const [k, x] of runs) {
+    if (finished <= MAX_FINISHED) break;
+    if (x.status !== 'running' && !sinks.get(k)?.size) {
+      runs.delete(k);
+      finished--;
+    }
+  }
+  for (const [k, x] of runs) {
+    if (finished <= MAX_FINISHED) break;
+    if (x.status !== 'running') {
+      runs.delete(k);
+      finished--;
+    }
+  }
+}
+
+function resolveSid(store: Store, pane: boolean, sessionId: string | null): string | null {
+  if (store.sid) return store.sid;
+  const fromSession = chats.get(sessionId)?.sid;
+  if (fromSession) return fromSession;
+  if (pane) return null;
+  if (!chats.isActive({ sid: '\0' })) {
+    return chats.all().find((s) => chats.isActive(s))?.sid ?? null;
+  }
+  return chats.all().find((s) => s.active)?.sid ?? null;
+}
+
+/** One command in one chat. A chat that has no id yet is known by its store and shown epoch until it gets one. */
+const ids = new WeakMap<Store, { shown: number; id: string }>();
 export function runKey(store: Store, code: string) {
-  let chat = store.meta.sessionId ?? ids.get(store);
-  if (!chat) { chat = `new-${crypto.randomUUID()}`; ids.set(store, chat); }
+  let chat = store.meta.sessionId;
+  if (!chat) {
+    let cur = ids.get(store);
+    if (!cur || cur.shown !== store.shown) {
+      cur = { shown: store.shown, id: `new-${crypto.randomUUID()}` };
+      ids.set(store, cur);
+    }
+    chat = cur.id;
+  }
   return `${chat}\n${code}`;
 }
 
@@ -41,9 +91,11 @@ function wire() {
   api.run.onExit(({ id, exitCode }) => {
     const e = byId.get(id);
     if (!e) return;
+    e.untrack();
     byId.delete(id);
     e.exitCode = exitCode;
     e.status = e.stopping ? 'stopped' : 'done';
+    trimFinished();
     changed();
     if (!e.stopping) tell(e);
   });
@@ -52,8 +104,18 @@ function wire() {
 /** What it printed goes to Claude, as you'd have pasted it. */
 function tell(e: Entry) {
   const text = runReport(e.code, e.exitCode, e.out);
-  if (e.store.meta.busy) e.store.enqueue(text, []);
-  else e.store.dispatch(text, [], false);
+  if (e.pane || e.store.shown === e.shown) {
+    if (e.store.meta.busy) e.store.enqueue(text, []);
+    else e.store.dispatch(text, [], false);
+    return;
+  }
+  // Switched to another chat (or ⌘N) before this command finished: route only to the originating chat's session.
+  const sid = e.originSid ?? chats.get(e.sessionId)?.sid ?? null;
+  if (!sid || !api.pane) return;
+  const st = chats.all().find((s) => s.sid === sid) ?? chats.get(e.sessionId);
+  const busy = st?.state === 'working' || st?.state === 'needs-you';
+  if (busy) void api.pane.queue(sid, text, []).catch(noop);
+  else void api.pane.send(sid, text, []).catch(noop);
 }
 
 export const canRun = () => !!api.run;
@@ -65,15 +127,43 @@ export async function startRun(store: Store, code: string, size: { cols: number;
   const key = runKey(store, code);
   const prev = runs.get(key);
   if (prev?.status === 'running') return prev;
-  const e: Entry = { key, id: crypto.randomUUID(), code, status: 'running', exitCode: null, out: '', stopping: false, store };
+  prev?.untrack();
+  runs.delete(key);
+  const shown = store.shown;
+  const pane = store.pane;
+  const sessionId = store.meta.sessionId;
+  const originSid = resolveSid(store, pane, sessionId);
+  const e: Entry = {
+    key, id: crypto.randomUUID(), code, status: 'running', exitCode: null, out: '', stopping: false,
+    store, shown, pane, originSid, sessionId, untrack: noop,
+  };
+  if (!originSid) {
+    const sync = () => {
+      if (e.store.shown === e.shown && !e.sessionId && e.store.meta.sessionId) {
+        e.sessionId = e.store.meta.sessionId;
+      }
+      if (!e.originSid) {
+        e.originSid = e.store.shown === e.shown
+          ? resolveSid(e.store, e.pane, e.sessionId)
+          : chats.get(e.sessionId)?.sid ?? null;
+        if (e.originSid) e.untrack();
+      }
+    };
+    const offStore = store.subscribe(sync);
+    const offChats = chats.subscribe(sync);
+    e.untrack = () => { offStore(); offChats(); e.untrack = noop; };
+  }
   runs.set(key, e);
   byId.set(e.id, e);
+  trimFinished();
   changed();
-  const r = await api.run.start(e.id, { sid: store.sid, cwd: store.cwd, code, cols: size.cols, rows: size.rows }).catch((err) => ({ error: String(err?.message ?? err) }));
+  const r = await api.run.start(e.id, { sid: e.originSid, cwd: store.cwd, code, cols: size.cols, rows: size.rows }).catch((err) => ({ error: String(err?.message ?? err) }));
   if (r?.error) {
+    e.untrack();
     byId.delete(e.id);
     e.status = 'error';
     e.error = r.error;
+    trimFinished();
     changed();
   }
   return e;

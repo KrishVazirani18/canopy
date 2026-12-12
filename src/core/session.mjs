@@ -16,7 +16,7 @@
 //    after it are gone, anything the host hands note()) is told once, as a hidden first block of the next message
 //    (notes.mjs). The system prompt and the tools are never changed for it.
 import { EventEmitter } from 'node:events';
-import { canopyMemoryNote, codexMemoryNote, personalMemoryNote } from './memory.mjs';
+import { TurnMemory, reusableMemory, canopyMemoryNote, codexMemoryNote, personalMemoryNote } from './memory.mjs';
 import { toolIcons } from './tool-icons.mjs';
 import { CANOPY_FACTS } from './facts.mjs';
 import { spawn } from 'node:child_process';
@@ -38,7 +38,7 @@ const [envMod, trustMod, redactMod, channelMod, codeMod, widgetsMod, transcriptM
   soft('./env.mjs'), soft('./trust.mjs'), soft('./redact.mjs'), soft('./control-channel.mjs'), soft('./code-mode.mjs'), soft('./widgets.mjs'),
   soft('./transcript.mjs'), soft('./read-chat.mjs'),
 ]);
-const [lookMod, pluginMod, memoryMod, taskMod] = await Promise.all([soft('./look.mjs'), soft('./plugin.mjs'), soft('./memory-tools.mjs'), soft('./task-tool.mjs')]);
+const [lookMod, pluginMod, memoryMod, taskMod, showFileMod] = await Promise.all([soft('./look.mjs'), soft('./plugin.mjs'), soft('./memory-tools.mjs'), soft('./task-tool.mjs'), soft('./show-file.mjs')]);
 
 export const CORE_DEGRADED = [!trustMod.folderTrustSync && 'trust', !redactMod.makeRedactor && 'redact', !envMod.scrubEnv && 'env'].filter(Boolean);
 // The engine contract's version: tests check it before running against a scratch copy of core (CANOPY_TEST_CORE).
@@ -53,9 +53,6 @@ const MODES = new Set(['default', 'acceptEdits', 'plan', 'auto', 'dontAsk', 'byp
 const SAFE_START_MODES = new Set(['default', 'plan', 'dontAsk']);
 const EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
 const THINKING = new Set(['summarized', 'omitted', 'off']);
-// How much of what the user wrote to a chat is kept for remember's check (see `heard`): messages, and characters of one.
-const HEARD_MAX = 200;
-const HEARD_CHARS = 20_000;
 const LIVE_KEYS = new Set(['model', 'permissionMode', 'effort', 'fast', 'ultracode', 'codeMode', 'outputStyle', 'agent']);
 const START_KEYS = new Set(['thinking', 'suggestions', 'fallbackModel', 'maxBudgetUsd', 'maxTurns', 'additionalDirectories']);
 // How many files of one change travel in its approval card. The rest are counted, not shown.
@@ -210,9 +207,7 @@ export class Session extends EventEmitter {
     // to the other maker's model, so it is only ever on because the user turned it on.
     this.memoryStore = memory && typeof memory.save === 'function' ? memory : null;
     this.memoryBridge = memoryBridge === true;
-    // The user's own words to this chat, as far as this object saw them: what remember checks a note filed as
-    // "the user said" against (memory-tools.mjs saidByUser). The newest HEARD_MAX, each cut at HEARD_CHARS.
-    this.heard = [];
+    this.turnMemory = new TurnMemory(this.memoryStore, this.cwd);
     this.claudePath = claudePath;
     this.env = env; // object, or a getter resolved at each start (a getter that fails stops the start: see resolveEnv)
     // The host's name for the login this chat was started on (null: whatever Claude Code finds on its own). It never
@@ -227,11 +222,6 @@ export class Session extends EventEmitter {
     // (limit, accountId): every limit update Claude Code sends, in full (see rateLimitOf).
     this.onRateLimit = typeof onRateLimit === 'function' ? onRateLimit : null;
     this.sessionId = isUuid(resume) ? resume : null;
-    // A chat reopened has said things before this object: what the user wrote is read back from its transcript, so
-    // remember's check (memory-tools.mjs saidByUser) knows the whole conversation and not only what comes after.
-    // Until that is read back, the check has only part of the conversation, so it is not made (see `said`).
-    this.heardAll = !this.sessionId;
-    if (this.sessionId) queueMicrotask(() => { void this.hearPast(); });
     this.allowBypass = allowBypass === true;
     // Unset values mean "whatever the user's Claude Code settings say", same as the terminal.
     this.settings = {
@@ -318,7 +308,7 @@ export class Session extends EventEmitter {
     this.covered = new Map();
     // What the user did in the app that the model has not been told yet (notes.mjs): it goes with the next message.
     this.notes = new NoteQueue({ cwd });
-    this.outbox = new Outbox({ onChange: (e, state) => { this.event({ kind: 'send-state', id: e.id, state }); this.cutWatch(e.id, state); this.leadWatch(e.id, state); this.notes.settle(e.id, state); } });
+    this.outbox = new Outbox({ onChange: (e, state) => { this.event({ kind: 'send-state', id: e.id, state }); this.cutWatch(e.id, state); this.leadWatch(e.id, state); this.notes.settle(e.id, state); this.turnMemory.delivery(e, state); } });
     this.budget = new RestartBudget({ max: 3, windowMs: 60000 });
     this.turn = [];
     this.tasks = new Map();
@@ -382,34 +372,6 @@ export class Session extends EventEmitter {
     return this.post(id, buildMsg(id, text, images, { ...opts, lead: this.takeLead(id), note: this.takeNote(id, text) }), text, images.length);
   }
 
-  // What the user wrote earlier in a reopened chat, read back once from its saved transcript and put before anything
-  // heard since. Best effort: a chat with no saved file yet, or one that can't be read, just starts with nothing.
-  async hearPast() {
-    if (this.heardPast) return;
-    this.heardPast = true;
-    try {
-      const rows = await this.readTranscript(this.sessionId);
-      if (!Array.isArray(rows)) return;
-      const past = [];
-      for (const r of rows) {
-        if (r?.type !== 'user' || r.isSidechain || r.isMeta || r.isCompactSummary || r.toolUseResult !== undefined) continue;
-        const c = r.message?.content;
-        if (Array.isArray(c) && c.some((b) => b?.type === 'tool_result')) continue;
-        const t = typeof c === 'string' ? c : Array.isArray(c) ? c.filter((b) => b?.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('\n') : '';
-        if (t.trim() && !t.trimStart().startsWith('<') && !t.trimStart().startsWith('[Request interrupted')) past.push(t.slice(0, HEARD_CHARS));
-      }
-      this.heard.unshift(...past);
-      if (this.heard.length > HEARD_MAX) this.heard.splice(0, this.heard.length - HEARD_MAX);
-      this.heardAll = true;
-    } catch { /* nothing read back: the check stays off for this chat rather than judge from half of it */ }
-  }
-
-  // The user wrote this to the chat: a message, or what they typed or picked on a card.
-  hear(...texts) {
-    for (const t of texts) if (typeof t === 'string' && t.trim()) this.heard.push(t.slice(0, HEARD_CHARS));
-    if (this.heard.length > HEARD_MAX) this.heard.splice(0, this.heard.length - HEARD_MAX);
-  }
-
   // Something the user did in the app that the model did not see, as notes.mjs lists them ({ kind: 'undo', files },
   // { kind: 'text', text: 'The user …' }). It is told with the next message this chat sends, once, and forgotten if
   // the chat is closed first.
@@ -421,7 +383,7 @@ export class Session extends EventEmitter {
   // The notes for the message `id` to carry, as the block Claude is handed. Null when there is nothing to tell, or
   // the message is a command.
   takeNote(id, text) {
-    const block = isCommand(text) ? null : this.notes.take(id);
+    const block = isCommand(text) ? null : this.turnMemory.attach(this.notes.take(id), text, this, id);
     if (!block) return null;
     this.log('info', 'the model is told what the user did', { id, lines: block.split('\n').length - 2 });
     return noteForClaude(block);
@@ -454,7 +416,6 @@ export class Session extends EventEmitter {
   // Put a built message in the outbox and hand it to Claude Code (send() and edit() both end here).
   post(id, msg, text, images) {
     this.toolsFixed = true; // the conversation has begun: it keeps the tools it has now
-    this.hear(text);
     this.hostStopped = false;
     this.budget.reset();
     this.outbox.add(id, msg, text, images);
@@ -617,6 +578,22 @@ export class Session extends EventEmitter {
     const q = this.q;
     if (!q?.mcpServerStatus) return [];
     try { return (await withTimeout(q.mcpServerStatus(), TIMEOUTS.mcp, 'mcpStatus')).map(mcpRow); } catch { return []; }
+  }
+
+  /**
+   * Starts a connector's sign-in (OAuth) in this Claude Code, the way its own /mcp screen does: Claude Code answers
+   * with the page to open and waits on a localhost port for the browser to come back, then connects the server by
+   * itself. Answers { ok, authUrl } (authUrl null: nothing to open, it is already signed in) or { ok: false, code, message }.
+   */
+  async mcpSignIn(name) {
+    const q = this.q;
+    if (!q?.mcpAuthenticate) return { ok: false, code: 'no-session', message: 'Claude Code is not running.' };
+    if (typeof name !== 'string' || !name) return { ok: false, code: 'invalid-input', message: 'An MCP server name is required.' };
+    try {
+      const r = await withTimeout(q.mcpAuthenticate(name), 30000, 'mcp sign-in');
+      const url = typeof r?.authUrl === 'string' && /^https:\/\//i.test(r.authUrl) ? r.authUrl : null;
+      return { ok: true, authUrl: url, waiting: !!(url && r?.callbackExpected !== false) };
+    } catch (err) { return { ok: false, code: err?.code === 'timeout' ? 'timeout' : 'mcp', message: this.redact(errText(err)) }; }
   }
 
   // toggle: arg = enabled (boolean). reconnect: no arg. set: arg = 'default' | 'auto' | null, a
@@ -829,7 +806,7 @@ export class Session extends EventEmitter {
     } finally {
       if (held) this.release(start);
       this.editing = false;
-      if (!posted) this.notes.settle(id, 'failed'); // the new message never went out: what it would have carried waits on
+      if (!posted) { this.notes.settle(id, 'failed'); this.turnMemory.settle(id, 'failed'); } // the new message never went out: what it would have carried waits on
     }
   }
 
@@ -900,6 +877,25 @@ export class Session extends EventEmitter {
     if (typeof q?.renameSession !== 'function' || !this.sessionId || !name) return false;
     try { await withTimeout(q.renameSession(name, this.sessionId), TIMEOUTS.set, 'rename'); return true; }
     catch (err) { this.log('warn', 'rename failed', { error: this.redact(errText(err)) }); return false; }
+  }
+
+  /**
+   * Remote Control (/rc): this same chat, reachable from claude.ai/code and the Claude app, the way Claude Code's own
+   * /remote-control does it. Claude Code keeps the connection; turning it off (or the chat ending) closes it.
+   * Answers { ok, url } (the chat's page on claude.ai) or { ok: false, code, message }.
+   */
+  async remoteControl(on, name) {
+    if (!this.q && !on) return { ok: true, on: false, url: null }; // no process, so nothing is connected
+    // A chat reopened from the sidebar has no Claude Code running until you send: /rc starts it, as sending would.
+    if (!this.q && this.sessionId) { const w = await this.warm(); if (w?.ok === false) return { ok: false, code: w.code ?? 'no-session', message: w.message }; }
+    const q = this.q;
+    if (typeof q?.enableRemoteControl !== 'function') return { ok: false, code: q ? 'unsupported' : 'no-session', message: q ? 'This Claude Code can’t do Remote Control.' : 'Claude Code is not running.' };
+    const title = typeof name === 'string' ? name.replace(/\s+/g, ' ').trim().slice(0, 120) : '';
+    try {
+      const r = await withTimeout(q.enableRemoteControl(!!on, on && title ? title : undefined), 30000, 'remote control');
+      const url = typeof r?.session_url === 'string' && /^https:\/\//i.test(r.session_url) ? r.session_url : null;
+      return { ok: true, on: !!on, url: on ? url : null };
+    } catch (err) { return { ok: false, code: err?.code === 'timeout' ? 'timeout' : 'remote', message: this.redact(errText(err)) }; }
   }
 
   // Claude Code's own chat titler (the small model it names chats with), run on text the host picks. Nothing is
@@ -1039,6 +1035,7 @@ export class Session extends EventEmitter {
   event(ev) {
     if (!ev || this.closed) return;
     if (ev.kind === 'turn-end') this.keepMemo();
+    if (ev.kind === 'notice' && ev.code === 'compacted') this.turnMemory.compact();
     const gate = KIND_GATE[ev.kind];
     if (gate && !this.ext.has(gate)) return;
     if (ev.kind === 'raw' && !this.debug && ev.label !== 'adapter-error') return;
@@ -1438,7 +1435,7 @@ export class Session extends EventEmitter {
   // other two wait behind tool search. Null when the host keeps no memory, or this build cannot offer the tools.
   memoryServer(run) {
     if (!this.memoryStore || !memoryMod.createMemoryServer || memoryMod.MEMORY_MISSING) return null;
-    run.memory ??= memoryMod.createMemoryServer({ chat: () => ({ cwd: this.cwd, sessionId: this.sessionId, memory: this.memoryStore, said: () => (this.heardAll ? this.heard : null) }) });
+    run.memory ??= memoryMod.createMemoryServer({ chat: () => ({ cwd: this.cwd, sessionId: this.sessionId, memory: this.memoryStore, said: () => this.turnMemory.heard, startedAt: this.turnMemory.startedAt }) });
     return run.memory;
   }
 
@@ -1450,6 +1447,14 @@ export class Session extends EventEmitter {
     if (!taskMod.createTaskServer || taskMod.TASK_MISSING) return null;
     run.task ??= taskMod.createTaskServer();
     return run.task;
+  }
+
+  // Claude's show_file (show-file.mjs): opens a file beside the chat. One server for the life of the process, in every
+  // chat. Null when this build cannot offer it.
+  showFileServer(run) {
+    if (!showFileMod.createShowFileServer || showFileMod.SHOW_FILE_MISSING) return null;
+    run.showFile ??= showFileMod.createShowFileServer({ chat: () => ({ cwd: this.cwd }) });
+    return run.showFile;
   }
 
   // Every app-provided MCP server this process should have. setMcpServers takes the whole set each time, so the servers
@@ -1466,6 +1471,8 @@ export class Session extends EventEmitter {
     if (memory) out[memoryMod.MEMORY_SERVER] = memory;
     const task = this.taskServer(run);
     if (task) out[taskMod.TASK_SERVER] = task;
+    const showFile = this.showFileServer(run);
+    if (showFile) out[showFileMod.SHOW_FILE_SERVER] = showFile;
     if (code) out[codeMod.CODE_SERVER] = this.codeServer(run);
     if (this.chrome) out[CHROME_SERVER] = this.chrome;
     return out;
@@ -1591,6 +1598,8 @@ export class Session extends EventEmitter {
     if ((name === memoryMod.REMEMBER_TOOL || name === memoryMod.RECALL_TOOL || name === memoryMod.FORGET_TOOL) && this.run?.memory && !told) return yes();
     // Reporting a task never asks: it changes nothing, it only draws the card.
     if (name === taskMod.TASK_TOOL && this.run?.task) return yes();
+    // Showing a file never asks either: it only opens it beside the chat.
+    if (name === showFileMod.SHOW_FILE_TOOL && this.run?.showFile) return yes();
     return this.askAbout(name, input, ctx);
   }
 
@@ -1708,7 +1717,7 @@ export class Session extends EventEmitter {
     const allow = (updatedInput, cls = 'user_temporary', extra) => { p.done({ behavior: 'allow', updatedInput, ...tag(cls), ...extra }); this.cover(p, { behavior: 'allow' }); };
     const deny = (message, stop) => { p.done({ behavior: 'deny', message, ...(stop && { interrupt: true }), ...tag('user_reject') }); this.cover(p, { behavior: 'deny', message }); };
     // What they typed on the card is theirs as much as a message is: feedback, or the answers to a question.
-    this.hear(a.message, ...(isPlain(a.answers) ? Object.values(a.answers).flat() : []));
+    this.turnMemory.hear(a.message, ...(isPlain(a.answers) ? Object.values(a.answers).flat() : []));
 
     if (kind === 'elicitation') {
       // A form's values go back as the server asked for them; a form whose fields could not be read takes what was typed.
@@ -1922,12 +1931,12 @@ export class Session extends EventEmitter {
     if (this.memo === undefined) {
       const home = env?.HOME || undefined;
       const shared = this.memoryStore && memoryMod.RECALL_TOOL;
-      // A chat opened again within the hour (it was let go for sitting idle, or Canopy was restarted) is told what
-      // it was told before, word for word, whatever was saved since: the memory keeps that text (memory-store.mjs).
-      const kept = shared && this.sessionId ? this.memoryStore.told(this.sessionId) : undefined;
+      // Reuse warm prompts only while the shared defaults still match.
+      const opening = shared && canopyMemoryNote({ store: this.memoryStore, cwd: this.cwd, recallName: memoryMod.RECALL_TOOL, forgetName: memoryMod.FORGET_TOOL });
+      const kept = reusableMemory(this, opening);
       this.memo = kept !== undefined ? kept || null : [
         this.personalMemory !== false && personalMemoryNote(this.cwd, { home, configDir: this.configHome(env) }),
-        shared && canopyMemoryNote({ store: this.memoryStore, cwd: this.cwd, recallName: memoryMod.RECALL_TOOL, forgetName: memoryMod.FORGET_TOOL }),
+        opening,
         shared && this.memoryBridge && codexMemoryNote(this.cwd, { home, codexHome: env?.CODEX_HOME || undefined }),
       ].filter(Boolean).join('\n\n') || null;
       this.keepMemo();
@@ -1939,7 +1948,7 @@ export class Session extends EventEmitter {
   // What this chat was told of memory is kept under its id for an hour past its last turn (see promptAppend): said
   // again when the chat gets its id, changes it, and at the end of every turn.
   keepMemo() {
-    if (this.memoryStore && this.memo !== undefined && this.sessionId) this.memoryStore.tell(this.sessionId, this.memo ?? '');
+    this.turnMemory.keep(this.sessionId, this.memo);
   }
 
   buildOptions(env, restricted, risky, run) {
@@ -2270,7 +2279,7 @@ export class Session extends EventEmitter {
       });
       return;
     }
-    if (m.type === 'conversation_reset') { this.resetConversation(); this.notes.clear(); } // `/clear`: nothing is left for a note to be about
+    if (m.type === 'conversation_reset') { this.resetConversation(); this.turnMemory.compact(); this.notes.clear(); } // `/clear`: nothing is left for a note to be about
     if (sys === 'init') this.onInit(m, run);
     else if (sys === 'status') {
       if (m.permissionMode) this.rememberMode(m.permissionMode);

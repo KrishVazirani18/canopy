@@ -6,8 +6,8 @@
 // given, so node tests them as they are. Nothing here throws.
 import type { UpkeepStatus } from './api';
 
-/** The status of one tool: Claude Code's, or Codex's (`UpkeepStatus.codex`). */
-export type ToolUpkeep = Omit<UpkeepStatus, 'codex'>;
+/** The status of one tool: Claude Code's, Codex's (`UpkeepStatus.codex`) or Antigravity's (`UpkeepStatus.antigravity`). */
+export type ToolUpkeep = Omit<UpkeepStatus, 'codex' | 'antigravity'>;
 export type UpkeepNote = NonNullable<UpkeepStatus['note']>;
 export type DriftRow = ToolUpkeep['drift'][number];
 

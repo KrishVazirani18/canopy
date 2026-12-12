@@ -1,0 +1,127 @@
+.consult-root {
+  --consult-rule: color-mix(in srgb, var(--foreground) 13%, transparent);
+  --consult-soft: color-mix(in srgb, var(--background) 58%, var(--card));
+  --consult-ink: var(--foreground);
+  display: flex; flex-direction: column; height: 100%; min-height: 0; color: var(--consult-ink);
+  background: var(--background); font-size: 15px; line-height: 1.48; container-type: inline-size;
+}
+.consult-root button:not(:disabled), .consult-root summary { cursor: pointer; }
+.consult-root button:focus-visible, .consult-root summary:focus-visible { outline: 2px solid var(--brand); outline-offset: 3px; }
+.consult-top, .consult-top > strong, .consult-top > span, .consult-kicker, .consult-byline, .consult-chips, .consult-chip, .consult-pair,
+.consult-card-head, .consult-actions, .consult-thread-title, .consult-participants, .consult-tabs, .consult-tabs button,
+.consult-link-label, .consult-link-foot, .consult-ended, .consult-notice, .consult-demo summary, .consult-end-actions, .consult-end-actions button { display: flex; align-items: center; }
+.consult-top { flex: 0 0 49px; gap: 15px; border-bottom: 1px solid var(--consult-rule); padding: 0 23px; background: var(--consult-soft); }
+.consult-top > strong { gap: 7px; font-size: 16px; letter-spacing: -.4px; font-weight: 650; }
+.consult-top > strong svg { width: 23px; height: 23px; color: var(--brand); }
+.consult-top > i { font-style: normal; color: var(--faint); opacity: .66; }
+.consult-top > span { gap: 7px; color: var(--muted-foreground); font-size: 13px; }
+.consult-demo { margin-left: auto; position: relative; }
+.consult-demo summary { gap: 5px; color: var(--muted-foreground); font-size: 12px; list-style: none; }
+.consult-demo summary::-webkit-details-marker { display: none; }
+.consult-menu { position: absolute; z-index: 3; top: 27px; right: 0; display: grid; gap: 12px; padding: 15px; width: 206px; background: var(--card); border: 1px solid var(--consult-rule); border-radius: 9px; box-shadow: 0 8px 24px #0002; }
+.consult-menu label { display: grid; gap: 3px; font-size: 12px; color: var(--muted-foreground); }
+.consult-menu select { padding: 5px; border: 1px solid var(--consult-rule); border-radius: 5px; color: var(--foreground); background: var(--card); }
+.consult-split { min-height: 0; flex: 1; display: flex; }
+.consult-parent, .consult-thread { min-height: 0; min-width: 0; display: flex; flex-direction: column; }
+.consult-parent { flex: 1; }
+.consult-scroll, .consult-thread-scroll, .consult-file-list { flex: 1; min-height: 0; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--consult-rule) transparent; }
+.consult-page { width: 100%; max-width: 730px; margin: 0 auto; padding: clamp(25px, 4.1vh, 49px) clamp(20px, 3.3vw, 52px) 24px; }
+.consult-kicker { gap: 7px; color: var(--muted-foreground); font-size: 13px; font-weight: 500; }
+.consult-page h1 { margin: 5px 0 0; font-size: clamp(29px, 3vw, 42px); line-height: 1.18; font-weight: 630; letter-spacing: -.052em; }
+.consult-date { display: flex; align-items: center; gap: 12px; margin: 21px 0 25px; color: var(--muted-foreground); font-size: 11.5px; }
+.consult-date::after { content: ''; height: 1px; flex: 1; background: var(--consult-rule); }
+.consult-message { display: flex; align-items: flex-start; gap: 11px; }
+.consult-page > .consult-message + .consult-message, .consult-page > .consult-thread-link + .consult-message { margin-top: 23px; }
+.consult-avatar { display: inline-grid; place-items: center; flex: 0 0 auto; width: 33px; height: 33px; border-radius: 9px; border: 1px solid var(--consult-rule); }
+.consult-avatar svg { width: 23px; height: 23px; }
+.consult-claude { background: color-mix(in srgb, #cc785c 11%, var(--card)); color: color-mix(in srgb, #d78060 78%, var(--foreground)); }
+.consult-codex { background: var(--secondary); color: var(--foreground); }
+.consult-you { background: color-mix(in srgb, #69937a 15%, var(--card)); color: color-mix(in srgb, #58876c 60%, var(--foreground)); font-weight: 650; font-size: 15px; }
+.consult-mini { width: 21px; height: 21px; border-radius: 6px; }
+.consult-mini svg { width: 15px; height: 15px; }
+.consult-pair { gap: 3px; }
+.consult-copy { min-width: 0; flex: 1; }
+.consult-byline { gap: 8px; line-height: 19px; }
+.consult-byline strong { font-size: 14px; font-weight: 650; }
+.consult-byline > span { color: var(--muted-foreground); font-size: 11px; }
+.consult-copy p, .consult-request p { margin: 3px 0 0; overflow-wrap: anywhere; }
+.consult-copy p + p { margin-top: 8px; }
+.consult-request, .consult-thread-link { margin: 21px 0 0 44px; border: 1px solid var(--consult-rule); background: var(--card); border-radius: 12px; }
+.consult-request { padding: 18px 20px 19px; }
+.consult-card-head, .consult-link-label { gap: 8px; color: var(--muted-foreground); font-size: 12px; }
+.consult-request h2 { font-weight: 635; letter-spacing: -.032em; font-size: 21px; margin: 10px 0 0; }
+.consult-request p { font-size: 14px; color: var(--muted-foreground); }
+.consult-request blockquote { margin: 13px 0 10px; padding-left: 11px; border-left: 2px solid var(--consult-rule); font-size: 14px; font-weight: 530; }
+.consult-chips { flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.consult-chip { padding: 4px 8px; gap: 5px; font-size: 12px; font-weight: 500; max-width: 100%; overflow-wrap: anywhere; border: 1px solid var(--consult-rule); background: var(--consult-soft); border-radius: 5px; }
+.consult-chip svg, .consult-compose button, .consult-link-label > svg { color: var(--muted-foreground); flex-shrink: 0; }
+.consult-chip:hover, .consult-file-list button:hover, .consult-end-actions button:hover, .consult-thread-title button:hover, .consult-ended button:hover { background: var(--accent); }
+.consult-actions { gap: 7px; margin-top: 18px; }
+.consult-actions button { min-width: 74px; }
+.consult-parent-bottom { width: 100%; max-width: 730px; margin: 0 auto; padding: 12px clamp(20px, 3.3vw, 52px) 21px; }
+.consult-compose { display: flex; align-items: center; gap: 5px; background: var(--card); padding: 7px; border: 1px solid var(--consult-rule); border-radius: 11px; }
+.consult-compose:focus-within { border-color: var(--muted-foreground); }
+.consult-compose input:not([hidden]) { background: transparent; min-width: 0; flex: 1; padding: 4px 6px; font-size: 14px; outline: none; }
+.consult-compose button, .consult-thread-title button, .consult-file-dialog header button { width: 29px; height: 29px; border-radius: 6px; display: grid; place-items: center; }
+.consult-compose .consult-send { color: var(--primary-foreground); background: var(--primary); }
+.consult-compose .consult-send:disabled { color: var(--muted-foreground); background: var(--secondary); }
+.consult-thread-link { width: calc(100% - 44px); text-align: left; padding: 14px 17px; }
+.consult-thread-link:hover { border-color: var(--muted-foreground); }
+.consult-thread-link > strong { display: block; font-weight: 610; margin: 9px 0 10px; letter-spacing: -.012em; font-size: 16px; }
+.consult-link-foot { gap: 6px; color: var(--muted-foreground); font-size: 12px; }
+.consult-link-foot .consult-pair { margin-right: 3px; }
+.consult-link-foot > svg { margin-left: auto; }
+.consult-sep { color: var(--faint); }
+.consult-status { display: inline-flex; align-items: center; gap: 5px; color: var(--muted-foreground); font-weight: 500; font-size: 11.5px; }
+.consult-link-label .consult-status { margin-left: auto; }
+.consult-live::before { content: ''; width: 6px; height: 6px; border-radius: 100%; background: var(--brand); }
+.consult-thread { flex: 0 0 clamp(375px, 41%, 620px); border-left: 1px solid var(--consult-rule); background: var(--card); }
+.consult-thread-title { justify-content: space-between; padding: 17px 23px 0; }
+.consult-thread-title .consult-kicker { color: var(--foreground); font-size: 14px; font-weight: 620; }
+.consult-thread-title .consult-status { margin-left: 4px; padding-left: 11px; border-left: 1px solid var(--consult-rule); }
+.consult-thread-title button, .consult-file-dialog header button { color: var(--muted-foreground); }
+.consult-topic { padding: 11px 26px 0; }
+.consult-topic h2 { margin: 0; font-size: clamp(21px, 2vw, 28px); line-height: 1.22; font-weight: 615; letter-spacing: -.038em; text-wrap: balance; }
+.consult-participants { gap: 4px; margin-top: 10px; font-size: 12px; color: var(--muted-foreground); }
+.consult-participants .consult-pair { margin-right: 4px; }
+.consult-tabs { flex-shrink: 0; gap: 22px; padding: 0 26px; margin-top: 14px; border-bottom: 1px solid var(--consult-rule); }
+.consult-tabs button { gap: 6px; padding: 9px 0; border-bottom: 2px solid transparent; color: var(--muted-foreground); font-size: 13px; }
+.consult-tabs button[aria-pressed=true] { border-color: var(--foreground); color: var(--foreground); font-weight: 570; }
+.consult-tabs button span { font-size: 11px; background: var(--secondary); border-radius: 4px; padding: 0 5px; }
+.consult-thread-feed { padding: 21px 26px; }
+.consult-thread-feed .consult-message + .consult-message { margin-top: 21px; }
+.consult-thread-feed .consult-copy p { font-size: 14px; line-height: 1.48; }
+.consult-thread-bottom { padding: 10px 20px 12px; }
+.consult-end-actions { justify-content: space-between; padding-top: 7px; }
+.consult-end-actions button, .consult-ended button { gap: 5px; font-size: 12px; padding: 3px 5px; border-radius: 4px; color: var(--muted-foreground); }
+.consult-ended, .consult-notice { gap: 7px; font-size: 13px; color: var(--muted-foreground); }
+.consult-ended { border-top: 1px solid var(--consult-rule); padding: 13px 22px; }
+.consult-ended button { margin-left: auto; }
+.consult-notice { align-items: baseline; margin: 15px 0 0 44px; }
+.consult-file-list { padding: 8px 25px; }
+.consult-file-list button { width: 100%; display: flex; align-items: center; gap: 10px; text-align: left; padding: 13px 1px; border-bottom: 1px solid var(--consult-rule); }
+.consult-doc-icon { width: 36px; height: 41px; display: grid; place-items: center; border: 1px solid var(--consult-rule); border-radius: 5px; background: var(--consult-soft); }
+.consult-file-list strong, .consult-file-list small { display: block; }
+.consult-file-list strong { font-size: 14px; font-weight: 570; overflow-wrap: anywhere; }
+.consult-file-list small, .consult-file-dialog small { color: var(--muted-foreground); font-size: 12px; }
+.consult-file-list button > svg { margin-left: auto; color: var(--muted-foreground); }
+.consult-file-dialog { margin: auto; width: min(440px, 92vw); background: var(--card); color: var(--foreground); border: 1px solid var(--consult-rule); border-radius: 12px; box-shadow: 0 10px 50px #0002; }
+.consult-file-dialog::backdrop { background: #0004; }
+.consult-file-dialog > div { padding: 20px; }
+.consult-file-dialog header { display: flex; align-items: center; gap: 8px; }
+.consult-file-dialog header button { margin-left: auto; }
+.consult-file-dialog p { white-space: pre-line; font-size: 14px; margin-top: 14px; }
+@container (max-width: 780px) {
+  .consult-open .consult-parent { display: none; }
+  .consult-thread { flex: 1; border-left: 0; }
+  .consult-thread-title, .consult-topic, .consult-tabs, .consult-thread-feed, .consult-file-list { padding-left: 20px; padding-right: 20px; }
+}
+@container (max-width: 480px) {
+  .consult-page { padding: 21px 16px; }
+  .consult-parent-bottom { padding: 9px 16px 15px; }
+  .consult-top { padding: 0 16px; }
+  .consult-request, .consult-thread-link { margin-left: 0; }
+  .consult-thread-link { width: 100%; }
+  .consult-file-list, .consult-thread-feed { padding-left: 16px; padding-right: 16px; }
+}
+.consult-typing { margin: 15px 0 0 44px; color: var(--muted-foreground); font-size: 12px; }

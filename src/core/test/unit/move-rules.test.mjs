@@ -42,6 +42,15 @@ test('which chat a move carries: this one once it is saved, else the one it was 
   assert.equal(R.moveSource(null), null);
 });
 
+test('a chat moved here with no message yet is still the chat it came from: opening that one stays here', () => {
+  assert.equal(R.movedHereFrom(chat({ sessionId: null }, [cameFrom]), 'old-chat'), true, 'its row in the sidebar is the old chat until the first message');
+  assert.equal(R.movedHereFrom(chat({ sessionId: null }, [cameFrom]), 'other-chat'), false);
+  assert.equal(R.movedHereFrom(chat({}, [cameFrom, user])), false, 'once saved it has a row of its own');
+  assert.equal(R.movedHereFrom(chat({}, [cameFrom, user]), 'old-chat'), false);
+  assert.equal(R.movedHereFrom(chat({ sessionId: null }), 'old-chat'), false, 'a new chat that was not moved');
+  assert.equal(R.movedHereFrom(chat({ sessionId: null }, [cameFrom]), null), false);
+});
+
 test('a chat can be moved when it is saved, idle and waiting on nothing', () => {
   assert.equal(R.movable(chat(), true), 'ok');
   assert.equal(R.movable(chat({}, [user, ask('tool', true), ask('question', true)]), true), 'ok', 'answered cards do not hold it');

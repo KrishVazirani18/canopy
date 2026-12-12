@@ -99,6 +99,8 @@ test('a chat is recorded when its first turn starts, then kept in step with its 
     'the folder is the one Canopy opened, not Codex\'s spelling of it');
 
   tick(1000);
+  entry.lastSentAt = now();
+  tick(2000); // the reply can start after a more recent prompt was sent to another chat
   chats.onEvent({ kind: 'message-start' }, entry);
   assert.equal(state.codexChats[ID].lastPromptAt, created + 1000);
   tick(5000);

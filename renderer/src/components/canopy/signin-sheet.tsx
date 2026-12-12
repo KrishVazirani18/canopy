@@ -10,7 +10,8 @@
 // The sheet reads top to bottom like a Mac sign-in: whose sign-in it is (the maker's mark, the title, one line),
 // the two things to do, Claude Code's own prompt in a panel of the sheet's colours, and one line that says where it
 // stands. Once the sign-in is over, or has gone to Terminal, the panel is gone and the sheet is a small one.
-// The parts both makers' sheets are built from are at the top of this file (Codex's sheet: codex-signin.tsx).
+// The parts every maker's sheet is built from are at the top of this file (Codex's sheet: codex-signin.tsx,
+// Antigravity's: agy-signin.tsx).
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
@@ -70,7 +71,7 @@ export function SheetTop({ engine, title, mark, children }: { engine: Maker; tit
 }
 
 /** One thing to do, numbered: a few plain words, and a line of help under them. Goes in an `<ol>`. */
-function Step({ n, title, children }: { n: number; title: string; children: ReactNode }) {
+export function Step({ n, title, children }: { n: number; title: string; children: ReactNode }) {
   return (
     <li className="flex gap-3">
       <span aria-hidden className="mt-px flex size-5 shrink-0 items-center justify-center rounded-full bg-accent text-micro font-medium text-muted-foreground tabular-nums">{n}</span>
@@ -85,12 +86,32 @@ function Step({ n, title, children }: { n: number; title: string; children: Reac
 // ---------- Claude Code's sheet ----------
 
 type TermHandle = { start(how?: { console: boolean }): void };
+/** Where a sign-in terminal's bytes go and come from: main's sign-in, by its id. Claude Code's is `api.signin`. */
+export type TermIO = {
+  attach(id: string, cols: number, rows: number, how?: { console: boolean }): Promise<unknown> | undefined;
+  input(id: string, data: string): void;
+  resize(id: string, cols: number, rows: number): void;
+  onData(cb: (id: string, data: string) => void): (() => void) | undefined;
+};
+const claudeIO: TermIO = {
+  attach: (id, cols, rows, how) => api.signin?.attach(id, cols, rows, how),
+  input: (id, data) => api.signin?.input(id, data),
+  resize: (id, cols, rows) => api.signin?.resize(id, cols, rows),
+  onData: (cb) => api.signin?.onData(cb),
+};
+// The sign-in page Claude Code prints (for Open Page Again).
+const CLAUDE_LINK = /https:\/\/[^\s"'<>]*oauth\/authorize\?[^\s"'<>]*?state=[A-Za-z0-9_-]+/;
 
 /**
- * The terminal Claude Code's sign-in runs in. `onReady` hands back the one thing the sheet does to it: start again.
- * `live`: the sign-in is running, so there is a prompt to type at (the caret is only drawn then).
+ * The terminal a maker's own sign-in runs in: Claude Code's (`claude auth login`), or Antigravity's own screen
+ * (`engine` 'antigravity', with its `io`). `onReady` hands back the one thing the sheet does to it: start again.
+ * `live`: the sign-in is running, so there is a prompt to type at (the caret is only drawn then). `link`: what a
+ * sign-in page the tool prints looks like, so `onLink` can offer it again. `className`: the panel's height.
  */
-function SignInTerminal({ id, live, onReady, onLink }: { id: string; live: boolean; onReady: (t: TermHandle | null) => void; onLink?: (url: string) => void }) {
+export function SignInTerminal({ id, live, onReady, onLink, engine = 'claude', io = claudeIO, link = CLAUDE_LINK, className }: {
+  id: string; live: boolean; onReady: (t: TermHandle | null) => void; onLink?: (url: string) => void;
+  engine?: Maker; io?: TermIO; link?: RegExp; className?: string;
+}) {
   const host = useRef<HTMLDivElement>(null);
   useEffect(() => {
     let cancelled = false;
@@ -124,22 +145,22 @@ function SignInTerminal({ id, live, onReady, onLink }: { id: string; live: boole
       // The one thing read from what Claude Code prints: the sign-in page's address, so "Open Page Again" can open it
       // (it is the page Claude Code asks you to visit; nothing else is read, nothing is kept).
       let seen = '';
-      const offData = api.signin?.onData((from, d) => {
+      const offData = io.onData((from, d) => {
         if (from !== id) return;
         term.write(d);
         if (onLink) {
           seen = (seen + d.replace(/\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07/g, '').replace(/[\r\n]+/g, ' ')).slice(-4000);
-          const m = seen.match(/https:\/\/[^\s"'<>]*oauth\/authorize\?[^\s"'<>]*?state=[A-Za-z0-9_-]+/);
+          const m = seen.match(link);
           if (m) onLink(m[0]);
         }
       }) ?? (() => {});
-      term.onData((d) => api.signin?.input(id, d));
-      term.onResize(({ cols, rows }) => api.signin?.resize(id, cols, rows));
+      term.onData((d) => io.input(id, d));
+      term.onResize(({ cols, rows }) => io.resize(id, cols, rows));
       const ro = new ResizeObserver(() => { try { fit.fit(); } catch { /* ignore */ } });
       ro.observe(el);
       const start = (how?: { console: boolean }) => {
         term.reset();
-        api.signin?.attach(id, term.cols, term.rows, how).catch(() => {}); // how it went comes back as the sign-in's state
+        Promise.resolve(io.attach(id, term.cols, term.rows, how)).catch(() => {}); // how it went comes back as the sign-in's state
         term.focus();
       };
       start();
@@ -151,9 +172,9 @@ function SignInTerminal({ id, live, onReady, onLink }: { id: string; live: boole
   return (
     // Part of the sheet, and plainly Claude Code's: its name over its own prompt. The edge darkens while it has the
     // keyboard, as the message box does.
-    <div className={cn(sheetWell, 'flex h-[132px] min-h-[124px] shrink flex-col overflow-hidden transition-[border-color] duration-150 focus-within:border-foreground/25')}>
+    <div className={cn(sheetWell, 'flex h-[132px] min-h-[124px] shrink flex-col overflow-hidden transition-[border-color] duration-150 focus-within:border-foreground/25', className)}>
       <div className="flex h-8 shrink-0 items-center gap-1.5 border-b border-hairline pr-3 pl-2.5 text-small text-muted-foreground">
-        <ProviderLogo engine="claude" size={16} />Claude Code
+        <ProviderLogo engine={engine} size={16} />{engine === 'antigravity' ? 'Antigravity' : 'Claude Code'}
       </div>
       {/* The space around the text is the terminal's own padding, which FitAddon leaves out of the grid (padding on
           this host it would count as room). The right side is narrower by the 14px xterm keeps for its scrollbar.

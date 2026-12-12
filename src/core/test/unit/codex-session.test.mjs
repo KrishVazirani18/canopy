@@ -29,7 +29,6 @@ const CAP = { config: { 'skills.max_context_tokens': 4000 } };
 
 const open = [];
 const fakes = [];
-let billingNotices = 0;
 afterEach(async () => {
   for (const s of open.splice(0)) { try { await within(s.dispose({ graceMs: 50 }), 4000, 'dispose'); } catch { /* reported by the test itself */ } }
   const left = fakes.splice(0).flatMap((f) => f.alive());
@@ -44,7 +43,6 @@ function make(opts = {}, script = {}) {
     cwd: work, codexPath: '/fake/codex', env: baseEnv(), spawnFn: fake.spawnFn, log: (level, msg, data) => logs.push({ level, msg, data }),
     ...opts, timeouts: { restart: 15, secondPress: 0, ...opts.timeouts },
   });
-  s.on('event', (ev) => { if (ev.kind === 'notice' && ev.code === 'api-key-billing') billingNotices += 1; });
   open.push(s);
   return { s, fake, w: watch(s), logs };
 }
@@ -2510,12 +2508,7 @@ test('no public method throws, whatever it is given', async () => {
   assert.equal(w.of('turn-end').at(-1).subtype, 'success', 'and the session still works');
 });
 
-test('the API-key billing notice is said once per app process, not once per chat', async () => {
-  const a = make();
-  await a.s.warm();
-  const b = make();
-  await b.s.warm();
-  assert.equal(billingNotices, 1);
+test('the startup and turn timeouts allow for a slow Codex process', () => {
   assert.equal(CODEX_SESSION_TIMEOUTS.init, 30000);
   assert.equal(CODEX_SESSION_TIMEOUTS.thread, 90000);
   assert.equal(CODEX_SESSION_TIMEOUTS.turn, 30000);

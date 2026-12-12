@@ -11,8 +11,10 @@ import { api } from '@/lib/api';
 import { useStore } from '@/lib/store';
 import { setting } from '@/lib/telemetry';
 import { cn } from '@/lib/utils';
-import { themes, paperPalettes, setTheme, setPaperPalette, useThemePreference, usePaperPalette, type Theme } from '@/themes/theme';
+import { themes, setTheme, useThemePreference, usePaperPalette, type Theme } from '@/themes/theme';
 import { IconButton, Page, Row, Section, Select, Status, Switch } from './kit';
+import { MonkeytypeThemeSection } from './monkeytype-themes';
+import { PaperSwatch } from './paper-swatch';
 
 // ---------- General ----------
 const send = (key: string, value: unknown) => window.dispatchEvent(new CustomEvent('canopy:control', { detail: { key, value, stay: true } }));
@@ -58,21 +60,6 @@ export function General({ part, defaultMode }: { part?: 'chats' | 'advanced'; de
 const PAPER = { stock: '#efeee8', back: '#f9f7f1', sheet: '#fffdf8', ink: '#292923' };
 const PAPER_DARK = { stock: 'var(--paper-rail)', back: 'var(--paper-page)', sheet: 'var(--paper-card)', ink: 'var(--paper-ink)' };
 
-function PaperSwatch({ dark }: { dark: boolean }) {
-  const c = dark ? PAPER_DARK : PAPER;
-  return (
-    <svg aria-hidden="true" viewBox="0 0 160 100" className="absolute inset-0 size-full" style={{ background: c.stock, color: c.ink }}>
-      <rect x="30" y="19" width="93" height="65" transform="rotate(-7 76 52)" fill={c.back} stroke="currentColor" strokeOpacity=".38" />
-      <path d="M38 12h77l13 13v57H38Z" fill={c.sheet} stroke="currentColor" strokeOpacity=".6" />
-      <path d="M115 12v13h13" fill={c.back} stroke="currentColor" strokeOpacity=".6" />
-      <path d="M50 27h29" fill="none" stroke="currentColor" strokeWidth="3.5" />
-      <path d="M50 39.5h60m-60 6h48m-48 6h55" fill="none" stroke="currentColor" strokeOpacity=".6" strokeWidth="1.5" />
-      <path d="M50 68.5h54" stroke="currentColor" strokeOpacity=".35" />
-      <path d="M109.5 64.5h8v8h-8Z" fill="none" stroke="currentColor" strokeOpacity=".7" />
-    </svg>
-  );
-}
-
 export function Appearance() {
   const theme = useThemePreference();
   const palette = usePaperPalette();
@@ -85,20 +72,15 @@ export function Appearance() {
             <button key={t.id} role="radio" aria-checked={theme === t.id} onClick={e => pick(t.id, e.currentTarget)} className="group text-center outline-none">
               <div data-paper-palette={t.id === 'paper-dark' ? palette : undefined} className={cn('relative aspect-[16/10] overflow-hidden rounded-lg border border-hairline ring-2 ring-offset-2 ring-offset-card transition-shadow',
                 theme === t.id ? 'ring-foreground' : 'ring-transparent group-hover:ring-foreground/15 group-focus-visible:ring-foreground/30')}>
-                <PaperSwatch dark={t.id === 'paper-dark'} />
-                {t.id === 'system' && <div data-paper-palette={palette} className="absolute inset-0" style={{ clipPath: 'polygon(55% 0, 100% 0, 100% 100%, 45% 100%)' }}><PaperSwatch dark /></div>}
+                <PaperSwatch {...(t.id === 'paper-dark' ? PAPER_DARK : PAPER)} />
+                {t.id === 'system' && <div data-paper-palette={palette} className="absolute inset-0" style={{ clipPath: 'polygon(55% 0, 100% 0, 100% 100%, 45% 100%)' }}><PaperSwatch {...PAPER_DARK} /></div>}
               </div>
               <div className={cn('mt-2.5 text-small', theme === t.id ? 'text-foreground' : 'text-muted-foreground')}>{t.label}</div>
             </button>
           ))}
         </div>
-        <Row label="Dark palette">
-          <div className="grid w-28 [&>button]:justify-between">
-            <Select label="Dark palette" value={palette} onChange={setPaperPalette} width="w-40"
-              options={paperPalettes.map(p => ({ value: p, label: p }))} />
-          </div>
-        </Row>
       </Section>
+      <MonkeytypeThemeSection />
     </Page>
   );
 }

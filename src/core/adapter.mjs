@@ -95,7 +95,7 @@ const noticeText = (text) => notice(text, 'Claude Code');
 
 // ---- tool results ----
 
-function resultParts(content, keepImages) {
+export function resultParts(content, keepImages) {
   if (content == null) return { text: '', images: [], omitted: 0 };
   if (typeof content === 'string') return { text: content, images: [], omitted: 0 };
   if (!Array.isArray(content)) {

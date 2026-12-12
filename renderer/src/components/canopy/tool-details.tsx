@@ -63,7 +63,11 @@ export const GUIDE_TOOL = 'mcp__visualize__read_me';
 export const LOOK_TOOL = 'mcp__canopy_look__look';
 /** task (src/core/task-tool.mjs): Claude reports long work. Drawn as one card per turn, never as rows. */
 export const TASK_TOOL = 'mcp__canopy_task__task';
+/** show_file (src/core/show-file.mjs): the model opens a file beside the chat (lib/preview.ts). */
+export const SHOW_FILE_TOOL = 'mcp__canopy_preview__show_file';
 /** What a look is of: the app window's name, or the page's address without the "http://". */
+/** The file show_file opens, by its name. */
+const shownName = (i: Record<string, unknown>) => str(i.path).trim().split('/').filter(Boolean).at(-1) ?? '';
 const lookAt = (i: Record<string, unknown>) => str(i.window).trim() || str(i.url).trim().replace(/^https?:\/\//, '').replace(/\/$/, '');
 /** Claude's read_chat (src/core/read-chat.mjs): the user's other chats in this project, listed or read. */
 export const READ_CHAT_TOOL = 'mcp__canopy_chats__read_chat';
@@ -143,6 +147,7 @@ export function toolSummary(name: string, i: Record<string, unknown>): string {
     case RECALL_TOOL: return str(i.query).trim();
     case FORGET_TOOL: return str(i.note).trim();
     case SEND_TOOL: return str(i.summary).trim();
+    case SHOW_FILE_TOOL: return [shownName(i), typeof i.page === 'number' ? `page ${i.page}` : ''].filter(Boolean).join('  ');
     case LOOK_TOOL: return [lookAt(i), !i.window && typeof i.width === 'number' ? `${i.width} wide` : '', i.fullPage === true ? 'full page' : ''].filter(Boolean).join('  ');
     default: {
       if (name.startsWith('mcp__')) {
@@ -182,6 +187,7 @@ export function toolTitle(name: string, i: Record<string, unknown>): string {
     case SHOW_TOOL: return str(i.title).trim() ? `Draw ${str(i.title).trim()}` : 'Draw a widget';
     case GUIDE_TOOL: return 'Read the widget guide';
     case LOOK_TOOL: return i.window ? 'Look at a window' : 'Look at a page';
+    case SHOW_FILE_TOOL: return shownName(i) ? `Show ${shownName(i)}` : 'Show a file';
     case READ_CHAT_TOOL: return str(i.chat).trim() ? 'Read another chat' : 'List your other chats';
     case REMEMBER_TOOL: return 'Save to memory';
     case RECALL_TOOL: return 'Check memory';
@@ -217,6 +223,7 @@ export function toolActivity(name: string, i: Record<string, unknown>): string {
     case SHOW_TOOL: return str(i.title).trim() ? `Drawing ${str(i.title).trim()}` : 'Drawing';
     case GUIDE_TOOL: return 'Getting ready to draw';
     case LOOK_TOOL: return lookAt(i) ? `Looking at ${lookAt(i)}` : 'Taking a screenshot';
+    case SHOW_FILE_TOOL: return shownName(i) ? `Showing ${shownName(i)}` : 'Showing a file';
     case READ_CHAT_TOOL: return str(i.chat).trim() ? 'Reading another chat' : 'Listing your other chats';
     case REMEMBER_TOOL: return 'Saving to memory';
     case RECALL_TOOL: return 'Checking memory';
@@ -303,9 +310,8 @@ export function ToolInputView({ name, input }: { name: string; input: Record<str
     case 'MultiEdit':
       return (
         <div className="space-y-2">
-          {/* The input is as the model wrote it: a list that came as a string (a step Claude Code then refused) draws nothing. */}
-          {(Array.isArray(input.edits) ? input.edits : []).map((e, n) => (
-            <Code key={n} code={unifiedDiff(file, str(e?.old_string), str(e?.new_string))} lang="diff" />
+          {((input.edits as { old_string: string; new_string: string }[]) ?? []).map((e, n) => (
+            <Code key={n} code={unifiedDiff(file, e.old_string, e.new_string)} lang="diff" />
           ))}
         </div>
       );
@@ -316,12 +322,12 @@ export function ToolInputView({ name, input }: { name: string; input: Record<str
         <ul className="flex flex-col gap-1 text-ui">
           {/* Why the list changed, when the model said (an OpenAI chat's to-do list can carry it). */}
           {typeof input.explanation === 'string' && input.explanation.trim() && <li className="text-muted-foreground">{input.explanation}</li>}
-          {(Array.isArray(input.todos) ? input.todos : []).map((t, n) => (
+          {((input.todos as { content: string; status: string }[]) ?? []).map((t, n) => (
             <li key={n} className="flex items-start gap-2">
-              {t?.status === 'completed' ? <CheckCircle2Icon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
-                : t?.status === 'in_progress' ? <CircleDotIcon className="mt-0.5 size-3.5 shrink-0 text-foreground" />
+              {t.status === 'completed' ? <CheckCircle2Icon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
+                : t.status === 'in_progress' ? <CircleDotIcon className="mt-0.5 size-3.5 shrink-0 text-foreground" />
                 : <CircleIcon className="mt-0.5 size-3.5 shrink-0 text-faint" />}
-              <span className={t?.status === 'completed' ? 'text-muted-foreground line-through' : undefined}>{str(t?.content)}</span>
+              <span className={t.status === 'completed' ? 'text-muted-foreground line-through' : undefined}>{t.content}</span>
             </li>
           ))}
         </ul>
@@ -437,27 +443,72 @@ export function ToolResultView({ name, input, result, isError, images }: { name:
   );
 }
 
+type EditStatsValue = { file: string; add: number; del: number } | null;
+type EditStatsCacheEntry = {
+  name: string;
+  filePath: unknown;
+  diff: unknown;
+  oldString: unknown;
+  newString: unknown;
+  edits: unknown;
+  editsLen: number;
+  content: unknown;
+  value: EditStatsValue;
+};
+const editStatsCache = new WeakMap<object, EditStatsCacheEntry>();
+
 /** Lines added/removed by an edit tool call, for change chips and the Changes tab. */
-export function editStats(name: string, input: Record<string, unknown>): { file: string; add: number; del: number } | null {
-  const file = str(input.file_path);
-  if (!file) return null;
-  const count = (oldS: string, newS: string) => {
-    let add = 0, del = 0;
-    for (const h of structuredPatch(file, file, oldS, newS, '', '', { context: 0 }).hunks) {
-      for (const l of h.lines) { if (l[0] === '+') add++; else if (l[0] === '-') del++; }
-    }
-    return { add, del };
-  };
-  const diff = ownDiff(input);
-  if (name === 'Edit' && diff) return { file, ...diffStats(diff) }; // an OpenAI edit: its own "+" and "-" lines
-  if (name === 'Edit') return { file, ...count(str(input.old_string), str(input.new_string)) };
-  if (name === 'MultiEdit') {
-    let add = 0, del = 0;
-    for (const e of Array.isArray(input.edits) ? input.edits : []) { const c = count(str(e?.old_string), str(e?.new_string)); add += c.add; del += c.del; }
-    return { file, add, del };
+export function editStats(name: string, input: Record<string, unknown>): EditStatsValue {
+  if (!input || typeof input !== 'object') return null;
+  const editsLen = Array.isArray(input.edits) ? input.edits.length : -1;
+  const hit = editStatsCache.get(input);
+  if (
+    hit &&
+    hit.name === name &&
+    hit.filePath === input.file_path &&
+    hit.diff === input.diff &&
+    hit.oldString === input.old_string &&
+    hit.newString === input.new_string &&
+    hit.edits === input.edits &&
+    hit.editsLen === editsLen &&
+    hit.content === input.content
+  ) {
+    return hit.value;
   }
-  if (name === 'Write') return { file, add: str(input.content).split('\n').length, del: 0 };
-  return null;
+  const compute = (): EditStatsValue => {
+    const file = str(input.file_path);
+    if (!file) return null;
+    const count = (oldS: string, newS: string) => {
+      let add = 0, del = 0;
+      for (const h of structuredPatch(file, file, oldS, newS, '', '', { context: 0 }).hunks) {
+        for (const l of h.lines) { if (l[0] === '+') add++; else if (l[0] === '-') del++; }
+      }
+      return { add, del };
+    };
+    const diff = ownDiff(input);
+    if (name === 'Edit' && diff) return { file, ...diffStats(diff) }; // an OpenAI edit: its own "+" and "-" lines
+    if (name === 'Edit') return { file, ...count(str(input.old_string), str(input.new_string)) };
+    if (name === 'MultiEdit') {
+      let add = 0, del = 0;
+      for (const e of (input.edits as { old_string: string; new_string: string }[]) ?? []) { const c = count(e.old_string, e.new_string); add += c.add; del += c.del; }
+      return { file, add, del };
+    }
+    if (name === 'Write') return { file, add: str(input.content).split('\n').length, del: 0 };
+    return null;
+  };
+  const value = compute();
+  editStatsCache.set(input, {
+    name,
+    filePath: input.file_path,
+    diff: input.diff,
+    oldString: input.old_string,
+    newString: input.new_string,
+    edits: input.edits,
+    editsLen,
+    content: input.content,
+    value,
+  });
+  return value;
 }
 export const EDIT_TOOLS = new Set(['Edit', 'MultiEdit', 'Write']);
 

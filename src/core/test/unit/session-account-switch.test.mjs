@@ -190,6 +190,22 @@ test('a Codex chat says the line the same way, and its first of all only on a ke
   assert.equal(claude('claude', 'claude-key-1'), 'This chat uses Work key.');
 });
 
+test('Google Cloud stays quiet when it starts the first Antigravity chat or replaces a key', () => {
+  const cloud = { id: 'antigravity-default', label: 'Google Cloud', kind: 'external', via: 'cloud' };
+  const key = { id: 'antigravity-key-1', label: 'Gemini API key', kind: 'key' };
+  let last = {};
+  const line = chatAccountLine({
+    accounts: { named: (_engine, id) => id === key.id ? key : cloud },
+    load: () => last,
+    save: (value) => { last = value; },
+  });
+  assert.equal(line('antigravity', null), null);
+  assert.deepEqual(last, { antigravity: cloud.id });
+  assert.equal(line('antigravity', key.id), 'This chat uses Gemini API key.');
+  assert.equal(line('antigravity', null), null);
+  assert.deepEqual(last, { antigravity: cloud.id });
+});
+
 test('when Canopy cannot name a chat’s login, it says what Claude Code reported, as before accounts: once per run, on a key', { skip: missing }, () => {
   const line = chatAccountLine({ accounts: { named: () => null }, load: () => null, save: () => { throw new Error('nothing to save'); } });
   assert.equal(line('claude', null, { apiKeySource: '/login managed key' }), null);

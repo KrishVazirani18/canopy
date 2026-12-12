@@ -46,6 +46,17 @@ const STATUS: Record<McpServer['status'], { label: string; tone: Tone }> = {
 const where = (s: McpServer) => (s.plugin ? `from the ${prettyName(s.plugin)} plugin` : s.transport === 'stdio' ? 'runs on this Mac' : 'online service');
 const online = (s: McpServer) => s.transport !== 'stdio';
 
+/** After a sign-in starts: look again every few seconds (for up to five minutes) until the connector is connected. */
+async function watchSignIn(server: string, name: string) {
+  for (let i = 0; i < 60; i++) {
+    await new Promise((r) => setTimeout(r, 5000));
+    const live = await api.mcpStatus().catch(() => null);
+    const row = Array.isArray(live) ? live.find((x) => x.name === server) : null;
+    if (row?.status === 'connected') { refresh('mcp', true); toast(`${name} is connected.`); return; }
+  }
+  refresh('mcp', true);
+}
+
 export function ConnectorsPage({ close }: { close: () => void }) {
   const { data, error, loading, refresh: reload } = useResource<McpData>('mcp');
   const [q, setQ] = useState('');
@@ -53,11 +64,22 @@ export function ConnectorsPage({ close }: { close: () => void }) {
   const account = accountInUse(useAccounts(), 'claude'); // connector sign-ins are kept per account
   const servers = useMemo(() => [...(data?.servers ?? [])].sort((a, b) => a.label.localeCompare(b.label)), [data]);
   const toolsOf = (s: McpServer) => data?.tools[s.name] ?? data?.tools[s.label];
-  const signIn = (s: McpServer) => {
-    if (claudeChatsOnly(store.meta)) return; // signing in happens on Claude Code's own /mcp screen
+  const signIn = async (s: McpServer) => {
+    if (claudeChatsOnly(store.meta)) return; // a connector signs in through Claude Code
+    const name = prettyName(s.label);
+    // The running Claude Code starts the sign-in and Canopy opens the page: one click, no terminal. It waits on this
+    // Mac for the browser to come back and connects the server itself; the list follows until it says Connected.
+    const r = await api.mcpSignIn?.(s.name).catch(() => null);
+    if (r?.ok) {
+      if (!r.authUrl) { toast(`${name} is already signed in.`); refresh('mcp', true); return; }
+      toast(`Sign in to ${name} in your browser. Canopy connects it when you're done.`);
+      void watchSignIn(s.name, name);
+      return;
+    }
+    // No Claude chat running, or a Claude Code that can't start it: its own /mcp screen still works.
     close();
     ui.openTab('terminal', { terminalLive: !store.meta.busy, terminalCommand: '/mcp' });
-    toast(`Pick ${prettyName(s.label)}, then Authenticate. Your browser opens to sign in.`);
+    toast(`Pick ${name}, then Authenticate. Your browser opens to sign in.`);
   };
 
   if (nav.open === '__add') return <AddConnector dir={nav.dir} back={nav.back} onAdded={() => { nav.back(); refresh('mcp', true); }} />;
@@ -132,7 +154,7 @@ function ConnectorPage({ s, tools, dir, back, signIn, onRemoved }: {
       )}
       <Section title="Details" footer={s.plugin ? `Comes with the ${prettyName(s.plugin)} plugin. Turn the plugin off to turn this off.` : undefined}>
         <Pair label={online(s) ? 'Address' : 'Command'}><Value text={s.target} /></Pair>
-        {online(s) && s.status === 'connected' && <Row label="Sign in again" detail="Opens Claude Code’s /mcp screen" onClick={signIn} />}
+        {online(s) && s.status === 'connected' && <Row label="Sign in again" detail="Opens its sign-in page in your browser" onClick={signIn} />}
       </Section>
       <Section title="Tools" count={tools?.length || undefined}>
         {tools?.length ? (

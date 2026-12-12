@@ -2,6 +2,7 @@
 // its agents included; two at once count once, so a quarter hour never holds more than 15 minutes), what it cost, and
 // how many chats. Read from the transcripts Claude Code writes, so it covers the whole day, not just since Canopy
 // started. Codex rollouts supply its saved turns and token usage; Home's live spans fill in work still in flight.
+// Antigravity's turns come from Canopy's own ledger of them (agy-activity.mjs), never from agy's files.
 //
 // Working time from a transcript: from each row to the next, unless the first ended a turn (Claude replied and
 // stopped, or you interrupted it). A stretch longer than GAP between two rows isn't counted: that's a wait (an
@@ -15,6 +16,7 @@
 import { open, readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { replyCost } from './chat-cost.mjs';
+import { agyActivity } from './agy-activity.mjs';
 import { codexActivity } from './codex-activity.mjs';
 import { configHome } from './core/env.mjs';
 
@@ -73,7 +75,7 @@ async function startAt(fh, size, from) {
 }
 
 /** Reads what's new in one transcript. `cache`: where what was read is remembered (Home's, unless the caller has its own). */
-async function readFile(file, size, keepFrom, coldFrom = keepFrom, cache = files) {
+async function readFile(file, size, keepFrom, coldFrom = keepFrom, cache = files, history = false) {
   let f = cache.get(file);
   if (!f || size < f.size) { f = { size: 0, rest: '', prev: null, runs: [], costs: new Map() }; cache.set(file, f); }
   if (size > f.size) {
@@ -89,6 +91,7 @@ async function readFile(file, size, keepFrom, coldFrom = keepFrom, cache = files
         f.rest = lines.pop() ?? ''; // a half-written last line waits for the next read
         for (const line of lines) {
           if (!line.includes('"timestamp"')) continue;
+          if (history && (!line.includes('"type":"assistant"') || !line.includes('"usage"'))) continue;
           if (!line.includes('"type":"user"') && !line.includes('"type":"assistant"') && !line.includes('"type":"api-request"')) continue;
           let r; try { r = JSON.parse(line); } catch { continue; }
           if (r.type !== 'user' && r.type !== 'assistant' && r.type !== 'api-request') continue;
@@ -99,9 +102,14 @@ async function readFile(file, size, keepFrom, coldFrom = keepFrom, cache = files
           const ends = r.type === 'assistant' ? ENDS.has(m?.stop_reason) : r.type === 'user' && rowText(m).startsWith('[Request interrupted');
           f.prev = { at, ends };
           // The final block has the latest usage. Keep the first block's time so later copies cannot move spend.
-          if (r.type === 'assistant' && m?.usage) {
-            const id = m.id ?? r.uuid;
-            f.costs.set(id, { usd: replyCost(m.model, m.usage), at: f.costs.get(id)?.at ?? at });
+          if (r.type === 'assistant' && m?.usage && (!history || !r.forkedFrom)) {
+            const id = m.id ?? r.uuid ?? at;
+            const usage = m.usage;
+            f.costs.set(id, { usd: replyCost(m.model, usage, !history), at: f.costs.get(id)?.at ?? at, ...(history && {
+              model: m.model, entrypoint: r.entrypoint, cwd: r.cwd, cached: usage.cache_read_input_tokens ?? 0,
+              input: (usage.input_tokens ?? 0) + (usage.cache_read_input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0),
+              output: usage.output_tokens ?? 0,
+            }) });
           }
         }
       }
@@ -165,7 +173,8 @@ function union(runs) {
  * busy is in ms; slots run to the next midnight (later ones are empty). extra: [{ chat, from, to }] stretches known
  * to be work that the transcripts may not show yet.
  * attribute: (chat, at) => an account's id, for the reply that landed in that chat at that time. When given, the
- * answer also has `byAccount: { id: dollars }` for Claude's portion. Home supplies `codexHome` for Codex's totals too.
+ * answer also has `byAccount: { id: dollars }` for Claude's portion. Home supplies `codexHome` for Codex's totals too,
+ * and `agy` (an AgyActivity ledger) for Antigravity's.
  */
 export function dayActivity(opts) {
   // One at a time: the reads share one memory of how far each file was read, and Home and the Usage tab both ask.
@@ -176,7 +185,7 @@ export function dayActivity(opts) {
 }
 let reading = Promise.resolve();
 
-async function readDay({ since, now = Date.now(), configDir = configHome(), codexHome, extra = [], attribute }) {
+async function readDay({ since, now = Date.now(), configDir = configHome(), codexHome, agy, extra = [], attribute }) {
   const end = new Date(since); end.setDate(end.getDate() + 1); // next midnight (a DST day has 92 or 100 quarter hours)
   const count = Math.round((end.getTime() - since) / SLOT);
   const slots = Array.from({ length: count }, () => ({ busy: 0, cost: 0, chats: new Set() }));
@@ -205,6 +214,9 @@ async function readDay({ since, now = Date.now(), configDir = configHome(), code
   const saved = await codex;
   for (const x of saved.runs) put(x.chat, x.from, x.to);
   for (const x of saved.costs) if (x.at <= now) putCost(x.chat, x.at, x.usd);
+  const agyTurns = agyActivity(agy, { since });
+  for (const x of agyTurns.runs) put(x.chat, x.from, x.to);
+  for (const x of agyTurns.costs) if (x.at <= now) putCost(x.chat, x.at, x.usd);
   for (const x of extra) put(x.chat, x.from, x.to ?? now);
   // Who was working in each quarter hour.
   for (const [chat, runs] of byChat) {
@@ -239,6 +251,20 @@ export function dayKey(ms) {
   const d = new Date(ms);
   const two = (n) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
+}
+
+/** Usage rows for reporting, with only numeric usage data and its source. */
+export async function* claudeUsageRecords(configDir, since) {
+  const cache = new Map();
+  for (const s of await sources(path.join(configDir, 'projects'), since)) {
+    try {
+      const f = await readFile(s.file, s.size, since, since - GAP, cache, true);
+      for (const [id, row] of f.costs) if (row.at >= since) yield { id, chat: s.chat, ...row };
+    } catch (err) {
+      // A transcript can be removed between listing and reading it.
+      if (err?.code !== 'ENOENT') throw err;
+    } finally { cache.delete(s.file); }
+  }
 }
 
 /**

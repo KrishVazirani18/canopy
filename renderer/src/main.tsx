@@ -5,6 +5,7 @@ import App from './App';
 import { ThemeProvider } from './themes/theme';
 import { ErrorBoundary } from './components/canopy/error-boundary';
 import { installRichReplies } from './lib/rich-reply';
+import { loadPlayground } from './playground/load';
 import { TourOverlay } from './components/canopy/first-run/tour';
 
 installRichReplies();
@@ -19,6 +20,14 @@ const BareMock = lazy(() => import('./playground/playground').then((m) => ({ def
 // Only when Canopy runs from source: the released app has no mocks to show. A workspace mock opens inside the app's
 // Playground view (openWorkspaceMock); any other is shown alone. The Playground's code is fetched only then.
 const requested = window.canopy?.dev ? new URLSearchParams(location.search).get('mock') : null;
-const render = (bare: string | null) => createRoot(document.getElementById('root')!).render(<ErrorBoundary><ThemeProvider>{bare === 'tour' ? <><App /><TourOverlay /></> : bare === 'onboarding' ? <App /> : bare ? <Suspense fallback={null}><BareMock id={bare} /></Suspense> : <App />}</ThemeProvider></ErrorBoundary>);
-if (requested) void import('./playground/playground').then((m) => render(m.openWorkspaceMock(requested) ? null : requested)).catch(() => render(null));
-else render(null);
+
+function start(mocks: Awaited<ReturnType<typeof loadPlayground>>) {
+  const bare = requested && !mocks?.openWorkspaceMock(requested) ? requested : null;
+  const BareMock = mocks?.BareMock;
+  createRoot(document.getElementById('root')!).render(<ErrorBoundary><ThemeProvider>{bare === 'tour' ? <><App /><TourOverlay /></> : bare === 'onboarding' ? <App /> : bare && BareMock ? <BareMock id={bare} /> : <App />}</ThemeProvider></ErrorBoundary>);
+}
+
+// The Playground's file is fetched first when Canopy runs from source, so everything after it draws exactly as it did
+// when the mocks were part of this file. The released app never asks for it and starts at once.
+if (window.canopy?.dev) void loadPlayground().then(start);
+else start(null);

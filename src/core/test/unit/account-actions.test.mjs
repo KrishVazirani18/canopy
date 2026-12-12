@@ -90,7 +90,7 @@ test('the window gets five more calls, and a pasted key becomes an account witho
     via: null, keyHint: '4f2a', state: 'ok', why: null, found: false,
   });
   assert.deepEqual(h.sent.at(-1), ['accounts:changed', h.accounts.view()], 'the window hears of the new row');
-  assert.deepEqual(h.accounts.view().active, { claude: null, codex: null });
+  assert.deepEqual(h.accounts.view().active, { claude: null, codex: null, antigravity: null });
   assert.equal(h.accounts.view().inUse.claude, 'claude-default', 'new chats still use the login Claude Code found');
   assert.deepEqual(h.switched, []);
   assert.deepEqual(h.accounts.envFor('claude'), ENV);

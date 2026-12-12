@@ -9,6 +9,9 @@
 //    in the Mac's own window list, which also says whose each is, and captured only once one is chosen.
 // Electron comes in through createLookCapture, so the rest loads (and is tested) in plain Node.
 import { execFile } from 'node:child_process';
+import { realpathSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const PARTITION = 'look'; // in memory only: nothing a page stores outlives Canopy
 const LOAD_MS = 15_000;   // how long a page may take to load
@@ -130,6 +133,168 @@ export function joinWindows(sources, rows, ownIds = new Set()) {
     .map(({ app, title, image }) => ({ app, title, image }));
 }
 
+const SENSITIVE_SEGMENTS = new Set([
+  '.env', '.git', '.ssh', '.aws', '.gnupg', '.npmrc', '.netrc', '.docker', '.kube', '.claude', '.codex',
+  'id_rsa', 'id_ed25519', 'id_ecdsa', 'id_dsa', 'authorized_keys',
+]);
+const PASSIVE_FILE_NET_TYPES = new Set(['stylesheet', 'font', 'image', 'media', 'script']);
+
+function parseUrl(raw) {
+  if (typeof raw !== 'string' || !raw) return null;
+  try { return new URL(raw); } catch { return null; }
+}
+
+/** Resolve symlinks when possible (walking up to the nearest existing ancestor if the leaf does not exist), falling back to path.resolve. */
+export function canonicalFilePath(rawPath, realpath = realpathSync) {
+  const resolved = path.resolve(String(rawPath));
+  try { return realpath(resolved); } catch { /* fall through to ancestor walk */ }
+  const tail = [];
+  let cur = resolved;
+  while (true) {
+    const parent = path.dirname(cur);
+    if (parent === cur) return resolved;
+    tail.unshift(path.basename(cur));
+    cur = parent;
+    try { return path.join(realpath(cur), ...tail); } catch { /* keep walking up */ }
+  }
+}
+
+function hasBlockedPathSegment(relPath) {
+  for (const seg of String(relPath).split(/[\\/]+/)) {
+    if (!seg) continue;
+    if (seg.startsWith('.') || SENSITIVE_SEGMENTS.has(seg.toLowerCase())) return true;
+  }
+  return false;
+}
+
+function isPrivateOrLocalHost(hostname) {
+  const h = String(hostname ?? '').toLowerCase();
+  if (!h || h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local')) return true;
+  if (h.startsWith('[') && h.endsWith(']')) {
+    const v6 = h.slice(1, -1);
+    return v6 === '::1' || v6 === '::' || v6.startsWith('::ffff:') || /^fe[89ab][0-9a-f]:/.test(v6) || /^f[cd][0-9a-f]{2}:/.test(v6);
+  }
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+  if (!m) return false;
+  const [a, b] = [Number(m[1]), Number(m[2])];
+  return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31)
+    || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127);
+}
+
+function isMetadataHost(hostname) {
+  const h = String(hostname ?? '').toLowerCase();
+  return /^169\.254\.\d{1,3}\.\d{1,3}$/.test(h) || h.startsWith('[::ffff:a9fe:') || h.startsWith('[::ffff:169.254.');
+}
+
+/**
+ * Pure URL & subresource security policy for a single `look` page render:
+ *  - `http:` / `https:` targets may only navigate/redirect top-level to the exact same origin, and may never load `file:`.
+ *  - `file:` targets are pinned to that exact canonical file (allowing `#hash`/`?query` on the same file), block all
+ *    frame navigations to other files or remote origins, and restrict `file:` subresources to non-hidden files inside
+ *    the approved file's parent directory (plus passive public `https:` CDN assets / `data:` / `blob:`).
+ */
+export function createLookGuard(targetUrl, { realpath = realpathSync } = {}) {
+  let target = parseUrl(targetUrl);
+  const protocol = target?.protocol ?? '';
+  const isWeb = protocol === 'http:' || protocol === 'https:';
+  const isFile = protocol === 'file:';
+  let rawTargetFile = null;
+  let rawTargetDir = null;
+  let targetFile = null;
+  let targetDir = null;
+  let targetDirIsRoot = false;
+
+  if (isFile) {
+    try {
+      rawTargetFile = path.resolve(fileURLToPath(target));
+      rawTargetDir = path.dirname(rawTargetFile);
+      targetFile = canonicalFilePath(rawTargetFile, realpath);
+      targetDir = path.dirname(targetFile);
+      targetDirIsRoot = targetDir === path.parse(targetDir).root;
+    } catch {
+      target = null;
+    }
+  } else if (!isWeb || !target.hostname) {
+    target = null;
+  }
+
+  function sameTargetFile(u) {
+    if (!target || !isFile || u?.protocol !== 'file:') return false;
+    try { return canonicalFilePath(fileURLToPath(u), realpath) === targetFile; } catch { return false; }
+  }
+
+  function allowFrameNavigation(candidateUrl) {
+    const u = parseUrl(candidateUrl);
+    if (!target || !u) return false;
+    if (u.href === 'about:blank' || u.href === 'about:srcdoc') return true;
+    if (isWeb) {
+      if (isMetadataHost(u.hostname)) return false;
+      return u.protocol === 'http:' || u.protocol === 'https:' || u.protocol === 'data:' || u.protocol === 'blob:';
+    }
+    return false;
+  }
+
+  function allowNavigation(candidateUrl, { isMainFrame = true } = {}) {
+    if (!isMainFrame) return allowFrameNavigation(candidateUrl);
+    const u = parseUrl(candidateUrl);
+    if (!target || !u) return false;
+    if (isWeb) return (u.protocol === 'http:' || u.protocol === 'https:') && u.origin === target.origin;
+    return sameTargetFile(u);
+  }
+
+  function allowFileSubresource(u) {
+    let rawCandidate = null;
+    try { rawCandidate = path.resolve(fileURLToPath(u)); } catch { return false; }
+    const canon = canonicalFilePath(rawCandidate, realpath);
+    if (canon === targetFile) return true;
+    if (targetDirIsRoot) return false;
+    const relCanon = path.relative(targetDir, canon);
+    if (!relCanon || relCanon === '..' || relCanon.startsWith(`..${path.sep}`) || path.isAbsolute(relCanon)) return false;
+    if (hasBlockedPathSegment(relCanon)) return false;
+    if (path.basename(rawCandidate).startsWith('.')) return false;
+    const relRaw = path.relative(rawTargetDir, rawCandidate);
+    if (relRaw && !relRaw.startsWith('..') && !path.isAbsolute(relRaw) && hasBlockedPathSegment(relRaw)) return false;
+    return true;
+  }
+
+  function allowRequest(input) {
+    const rawUrl = typeof input === 'string' ? input : input?.url;
+    const resourceType = typeof input === 'object' && input ? input.resourceType : undefined;
+    const method = String((typeof input === 'object' && input?.method) || 'GET').toUpperCase();
+    const u = parseUrl(rawUrl);
+    if (!target || !u) return false;
+    if (resourceType === 'mainFrame') return allowNavigation(u.href, { isMainFrame: true });
+    if (resourceType === 'subFrame') return allowFrameNavigation(u.href);
+    if (isMetadataHost(u.hostname)) return false;
+
+    if (isWeb) {
+      return u.protocol === 'http:' || u.protocol === 'https:' || u.protocol === 'ws:' || u.protocol === 'wss:'
+        || u.protocol === 'data:' || u.protocol === 'blob:' || u.href === 'about:blank' || u.href === 'about:srcdoc';
+    }
+
+    if (u.protocol === 'file:') return allowFileSubresource(u);
+    if (u.protocol === 'data:' || u.protocol === 'blob:') return resourceType !== 'object';
+    if (u.protocol === 'https:') {
+      if (method !== 'GET' && method !== 'HEAD') return false;
+      if (isPrivateOrLocalHost(u.hostname)) return false;
+      return PASSIVE_FILE_NET_TYPES.has(resourceType);
+    }
+    return false;
+  }
+
+  return {
+    valid: Boolean(target),
+    protocol: target ? protocol : null,
+    origin: target && isWeb ? target.origin : null,
+    targetFile,
+    targetDir,
+    allowNavigation,
+    allowFrameNavigation,
+    allowRequest,
+    allowFinalUrl: (currentUrl) => allowNavigation(currentUrl, { isMainFrame: true }),
+  };
+}
+
 /**
  * The capture backend for look.mjs. `electron` is { BrowserWindow, desktopCapturer, systemPreferences, nativeImage };
  * `appName` is what the app is called in System Settings.
@@ -137,8 +302,9 @@ export function joinWindows(sources, rows, ownIds = new Set()) {
 export function createLookCapture({ electron, appName = 'Canopy', platform = process.platform, exec = execFile, log = () => {} } = {}) {
   const { BrowserWindow, desktopCapturer, systemPreferences, nativeImage } = electron;
   const hidden = new Set();      // the windows pages are rendered in: never listed as Canopy's own
-  let queue = Promise.resolve(); // one page at a time: they share a cookie jar, which is emptied between them
-  let prepared = false;
+  let queue = Promise.resolve(); // one page at a time
+  const prepared = new WeakSet();
+  let partitionSeq = 0;          // fresh non-persistent in-memory session partition per capture
   let downloads = 0;             // how many times a page turned out to be a download
 
   const alive = (w) => !w.isDestroyed();
@@ -146,11 +312,11 @@ export function createLookCapture({ electron, appName = 'Canopy', platform = pro
 
   // The hidden window's session: asks for nothing, saves nothing.
   function prepare(session) {
-    if (prepared) return;
-    prepared = true;
-    session.setPermissionRequestHandler((_wc, _permission, cb) => cb(false));
-    session.setPermissionCheckHandler(() => false);
-    session.on('will-download', (e) => { downloads++; e.preventDefault(); });
+    if (!session || prepared.has(session)) return;
+    prepared.add(session);
+    session.setPermissionRequestHandler?.((_wc, _permission, cb) => cb(false));
+    session.setPermissionCheckHandler?.(() => false);
+    session.on?.('will-download', (e) => { downloads++; e.preventDefault(); });
   }
 
   // The picture of what a window shows now. Right after a load, or in a window that is not on screen, there may be
@@ -180,11 +346,14 @@ export function createLookCapture({ electron, appName = 'Canopy', platform = pro
 
   async function render({ url, width, height, fullPage, fullHeight = 4000, scrollY = 0, signal }) {
     if (signal?.aborted) throw coded('aborted', 'stopped');
+    const guard = createLookGuard(url);
+    if (!guard.valid) throw coded('blocked', `blocked navigation to ${String(url ?? '')}`, { blockedUrl: String(url ?? ''), reason: 'ERR_BLOCKED_BY_CLIENT' });
+    const partition = `${PARTITION}-${++partitionSeq}`;
     const win = new BrowserWindow({
       show: false, width, height, useContentSize: true, frame: false, focusable: false, skipTaskbar: true,
       // Offscreen: the page is drawn at 1x whatever the display, with no window on screen. disableDialogs: an alert()
       // must not put a dialog in front of the user.
-      webPreferences: { offscreen: true, partition: PARTITION, sandbox: true, contextIsolation: true, nodeIntegration: false, disableDialogs: true, backgroundThrottling: false },
+      webPreferences: { offscreen: true, partition, sandbox: true, contextIsolation: true, nodeIntegration: false, disableDialogs: true, backgroundThrottling: false },
     });
     hidden.add(win);
     const wc = win.webContents;
@@ -208,6 +377,50 @@ export function createLookCapture({ electron, appName = 'Canopy', platform = pro
       // of something that is no longer there.
       await within(Promise.all([wc.session.clearCache(), wc.session.clearStorageData()]).catch(() => {}));
 
+      let blockedNavigation = null;
+      let notifyBlocked = null;
+      const onBlocked = new Promise((r) => { notifyBlocked = r; });
+      const blockMain = (targetUrl) => {
+        const bad = String(targetUrl ?? '');
+        if (!blockedNavigation) blockedNavigation = bad || 'disallowed URL';
+        notifyBlocked?.('blocked');
+        try { wc.stop?.(); } catch { /* ignore */ }
+      };
+      const blockedError = (bad = blockedNavigation) => coded('blocked', `blocked navigation to ${bad}`, { blockedUrl: bad, reason: 'ERR_BLOCKED_BY_CLIENT' });
+
+      wc.on('will-navigate', (event, urlArg) => {
+        const nextUrl = typeof urlArg === 'string' ? urlArg : event?.url;
+        if (!guard.allowNavigation(nextUrl, { isMainFrame: true })) {
+          event?.preventDefault?.();
+          blockMain(nextUrl);
+        }
+      });
+      wc.on('will-redirect', (event, urlArg, _isInPlace, isMainArg) => {
+        const nextUrl = typeof urlArg === 'string' ? urlArg : event?.url;
+        const isMainFrame = (typeof isMainArg === 'boolean' ? isMainArg : event?.isMainFrame) !== false;
+        if (!guard.allowNavigation(nextUrl, { isMainFrame })) {
+          event?.preventDefault?.();
+          if (isMainFrame) blockMain(nextUrl);
+        }
+      });
+      wc.on('will-frame-navigate', (details, urlArg) => {
+        const nextUrl = typeof details?.url === 'string' ? details.url : urlArg;
+        const isMainFrame = details?.isMainFrame === true;
+        if (!guard.allowNavigation(nextUrl, { isMainFrame })) {
+          details?.preventDefault?.();
+          if (isMainFrame) blockMain(nextUrl);
+        }
+      });
+      wc.session?.webRequest?.onBeforeRequest?.((details, cb) => {
+        if (details?.webContentsId != null && wc.id != null && details.webContentsId !== wc.id) {
+          cb({ cancel: false });
+          return;
+        }
+        const ok = guard.allowRequest(details);
+        if (!ok && details?.resourceType === 'mainFrame') blockMain(details?.url);
+        cb({ cancel: !ok });
+      });
+
       const errors = [];
       let status = null;
       let ready = false;
@@ -218,7 +431,12 @@ export function createLookCapture({ electron, appName = 'Canopy', platform = pro
 
       let slow = false;
       const loading = wc.loadURL(url).then(() => null, (err) => err);
-      const failed = await within(Promise.race([loading, new Promise((r) => { loadTimer = setTimeout(() => r('slow'), LOAD_MS); })]));
+      const failed = await within(Promise.race([
+        loading,
+        onBlocked,
+        new Promise((r) => { loadTimer = setTimeout(() => r('slow'), LOAD_MS); }),
+      ]));
+      if (blockedNavigation || failed === 'blocked') throw blockedError();
       if (failed === 'slow') {
         // Still loading (a stream that never closes, an image that never arrives). If there is a page, look at it.
         if (!ready) throw coded('timeout', 'did not load');
@@ -227,16 +445,30 @@ export function createLookCapture({ electron, appName = 'Canopy', platform = pro
       } else if (failed) {
         // A download fails the load a moment before the session hears of the download.
         if (!ready) await within(sleep(100));
+        if (blockedNavigation) throw blockedError();
         if (downloads > downloadsBefore) throw coded('download', 'a download');
-        // -3 is "aborted": the page went somewhere else while loading. What it reached is what is looked at.
-        if (!(failed.errno === -3 && ready)) throw coded('load', String(failed.message ?? failed), { reason: failed.code ?? 'ERR_FAILED' });
+        // -3 is "aborted": only proceed when no navigation was blocked and the reached page still satisfies the target guard.
+        const currentUrl = wc.getURL();
+        if (failed.errno === -3) {
+          if (currentUrl && currentUrl !== 'about:blank' && !guard.allowFinalUrl(currentUrl)) throw blockedError(currentUrl);
+          if (!(ready && guard.allowFinalUrl(currentUrl))) throw coded('load', String(failed.message ?? failed), { reason: failed.code ?? 'ERR_FAILED' });
+        } else {
+          throw coded('load', String(failed.message ?? failed), { reason: failed.code ?? 'ERR_FAILED' });
+        }
       }
+      if (blockedNavigation) throw blockedError();
+      const landedUrl = wc.getURL();
+      if (!guard.allowFinalUrl(landedUrl)) throw blockedError(landedUrl || 'about:blank');
 
       await within(wc.executeJavaScript(SETTLE));
+      if (blockedNavigation) throw blockedError();
+      const settledUrl = wc.getURL();
+      if (!guard.allowFinalUrl(settledUrl)) throw blockedError(settledUrl || 'about:blank');
       if (scrollY > 0 && !fullPage) {
         await within(wc.executeJavaScript(`window.scrollTo(0, ${Number(scrollY)})`));
         await within(sleep(150));
       }
+      if (blockedNavigation || !guard.allowFinalUrl(wc.getURL())) throw blockedError(blockedNavigation ?? wc.getURL());
       const size = await within(wc.executeJavaScript(MEASURE));
       const tall = Math.max(1, Math.min(size.height, fullHeight));
       const image = await within(fullPage ? fullShot(wc, width, tall) : shot(wc, true));
@@ -244,6 +476,7 @@ export function createLookCapture({ electron, appName = 'Canopy', platform = pro
       // What is where in the picture, read once it is taken. A page that will not say gives a picture without a map.
       const elements = await within(wc.executeJavaScript(elementsScript({ top: fullPage ? 0 : size.y, ...captured, max: 400 })))
         .catch((err) => { if (err?.code) throw err; log(`look: element map failed: ${err?.message ?? err}`); return null; });
+      if (blockedNavigation || !guard.allowFinalUrl(wc.getURL())) throw blockedError(blockedNavigation ?? wc.getURL());
       return {
         image, captured, page: { width: size.width, height: size.height },
         scrollY: fullPage ? 0 : size.y, url: wc.getURL(), status, errors, slow, elements: Array.isArray(elements) ? elements : null,
@@ -252,6 +485,7 @@ export function createLookCapture({ electron, appName = 'Canopy', platform = pro
       clearTimeout(timer);
       clearTimeout(loadTimer);
       if (onAbort) signal?.removeEventListener('abort', onAbort);
+      try { wc.session?.webRequest?.onBeforeRequest?.(null); } catch { /* session mock or already torn down */ }
       hidden.delete(win);
       if (alive(win)) win.destroy();
     }

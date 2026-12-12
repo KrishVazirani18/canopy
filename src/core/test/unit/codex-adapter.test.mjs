@@ -159,12 +159,16 @@ test('notes about the user\'s Codex set-up sent as plain warnings stay out of th
   const lines = [
     { message: 'Codex is ignoring 1 unrecognized configuration setting. Check for typos or deprecated settings.', details: 'user (/Users/me/.codex/config.toml): `mcp` is ignored.' },
     { message: 'clamping SessionEnd hook timeout to 3s in /Users/me/.codex/plugins/cache/claude-plugins-official/vercel/0.56.0/hooks/hooks.json' },
+    { message: 'Codex could not update marketplace `gpucloud`: git ls-remote marketplace source failed with status exit status: 128: fatal: unable to access repository' },
+    { message: 'Codex could not update marketplace `claude-plugins-official`: installed marketplace `claude-plugins-official` changed while auto-upgrade was in flight' },
   ];
   const warn = (p) => ({ method: 'warning', params: { threadId: T, ...p } });
   const quiet = chat();
   for (const p of lines) assert.deepEqual(quiet.adapter.adapt(warn(p)), []);
   // A warning about the chat itself is still said.
   assert.equal(only(quiet.adapter.adapt(warn({ message: 'The model is overloaded; retrying.' })), 'notice').text, 'The model is overloaded; retrying.');
+  const marketplaceError = 'Codex could not update marketplace `claude-plugins-official`: permission denied';
+  assert.equal(only(quiet.adapter.adapt(warn({ message: marketplaceError })), 'notice').text, marketplaceError);
   const loud = chat({ verbose: true });
   for (const p of lines) assert.equal(of(loud.adapter.adapt(warn(p)), 'notice').length, 1);
 });
@@ -1173,6 +1177,20 @@ test('an error Codex will retry is a status, not a notice, and does not fail the
   const out = c.feed(note('error', { error: { message: 'stream dropped\nretrying in 2s', codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 502 } }, additionalDetails: null }, willRetry: true }));
   assert.deepEqual(out, [{ kind: 'status', status: 'retrying', attempt: null, maxRetries: null, retryDelayMs: null, errorStatus: 502, error: 'stream dropped' }]);
   assert.deepEqual(kinds(c.feed(turnCompleted())), ['turn-end']);
+});
+
+test('a retried stream cannot append abandoned drafts after the finished answer', { skip: missing }, () => {
+  const c = chat();
+  c.feed(turnStarted());
+  for (const id of ['a', 'b']) {
+    c.feed(started(message(id, '')), note('item/agentMessage/delta', { itemId: id, delta: 'abandoned ' + id }));
+    const retry = c.feed(note('error', { willRetry: true, error: { message: 'stream dropped' } }));
+    assert.equal(only(retry, 'status').status, 'retrying');
+  }
+  const final = c.feed(started(message('c', '')), note('item/agentMessage/delta', { itemId: 'c', delta: 'New' }),
+    completed(message('c', 'New answer')), turnCompleted());
+  assert.deepEqual(of(final, 'assistant-text').map(e => e.text), ['New answer']);
+  assert.equal(only(final, 'turn-end').text, 'New answer');
 });
 
 test('the crash line a session makes up closes everything the turn left open', { skip: missing }, () => {

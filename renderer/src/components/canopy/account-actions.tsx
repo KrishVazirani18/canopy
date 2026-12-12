@@ -1,6 +1,6 @@
-// A maker's accounts in Settings (accounts-section.tsx, on the Claude Code and Codex pages): the parts a row is made
-// of and the parts you act on. The maker's mark that leads a row, the check on the account in use, "Use" on the
-// others, the ⋯ menu (Rename, Replace key, Remove…, and for the login Codex holds, Sign out of Codex…), renaming
+// A maker's accounts in Settings (accounts-section.tsx, on the Claude Code, Codex and Antigravity pages): the parts a
+// row is made of and the parts you act on. The maker's mark that leads a row, the check on the account in use, "Use"
+// on the others, the ⋯ menu (Rename, Replace key, Remove…, and for the login Codex or agy holds, Sign out of …), renaming
 // in place, and "Add account" (sign in to Claude Code once more, in a folder of its own, or paste an API key:
 // Anthropic's on the Claude Code page, OpenAI's on the Codex page). What a row offers is decided in
 // lib/account-rules.ts, and whether it happens is main's to say (src/account-actions.mjs): a refusal comes back as
@@ -15,14 +15,18 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/compone
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Spinner } from '@/components/ui/spinner';
 import { addProblem, isAddedSignIn, removeKeyQuestion, rowOffers, type AccountChange, type RowMenuItem } from '@/lib/account-rules';
-import { chooseAccount, refreshAccounts, removeAccount, renameAccount } from '@/lib/accounts';
+import { chooseAccount, refreshAccounts, removeAccount, renameAccount, signInFolders } from '@/lib/accounts';
 import { api, type Account, type Engine } from '@/lib/api';
 import { useCodexLogin } from '@/lib/codex-login';
+import { toolName } from '@/lib/engine-registry';
 import { rowSignOut } from '@/lib/codex-login-rules';
+import { agyRowSignOut } from '@/lib/agy-rules';
+import { useAgy } from '@/lib/antigravity';
 import { cn } from '@/lib/utils';
 import { RemoveAccountDialog } from './account-remove';
 import { AddKeySheet, type KeySheet } from './add-key-sheet';
 import { CodexSignOutConfirm } from './codex-signin';
+import { AgySignOutConfirm } from './agy-signin';
 import { ProviderLogo } from './provider-logo';
 import { control } from './settings/kit';
 
@@ -142,9 +146,11 @@ export function RowActions({ row }: { row: AccountRowState }) {
   const [retrying, setRetrying] = useState(false);
   // Two more things a menu can have, each with a question of its own first. A sign-in added in Canopy can be
   // removed: Claude Code signs that one folder out and it is deleted (account-remove.tsx), which forgetting a key
-  // is not. And the login Codex holds can be signed out of (codex-login-rules.ts).
+  // is not. And the login Codex or agy holds can be signed out of (codex-login-rules.ts, agy-rules.ts).
   type MenuItem = RowMenuItem | 'remove-sign-in' | 'sign-out';
-  const canSignOut = rowSignOut(a, useCodexLogin());
+  const codexLogin = useCodexLogin();
+  const agyLogin = useAgy().login;
+  const canSignOut = a.engine === 'antigravity' ? agyRowSignOut(a, agyLogin) : rowSignOut(a, codexLogin);
   const menu: MenuItem[] = [...offers.menu, ...(isAddedSignIn(a) ? ['remove-sign-in' as const] : []), ...(canSignOut ? ['sign-out' as const] : [])];
   // What was picked in the menu starts once the menu has fully closed: until then it holds the focus, and would
   // pull it out of the name field or the sheet.
@@ -159,7 +165,7 @@ export function RowActions({ row }: { row: AccountRowState }) {
     else setRemoving(true);
   };
   const retry = async () => { setRetrying(true); try { await refreshAccounts(true); } finally { setRetrying(false); } };
-  const LABEL: Record<MenuItem, string> = { rename: 'Rename', 'replace-key': 'Replace key', remove: 'Remove…', 'remove-sign-in': 'Remove…', 'sign-out': 'Sign out of Codex…' };
+  const LABEL: Record<MenuItem, string> = { rename: 'Rename', 'replace-key': 'Replace key', remove: 'Remove…', 'remove-sign-in': 'Remove…', 'sign-out': `Sign out of ${toolName(a.engine)}…` };
   const parting = (item: MenuItem) => item !== 'rename' && item !== 'replace-key'; // what takes away is set apart, below a line
   return (
     <>
@@ -191,7 +197,9 @@ export function RowActions({ row }: { row: AccountRowState }) {
       <AddKeySheet sheet={sheet} onClose={() => setSheet(null)} returnTo={more} />
       <RemoveDialog a={a} inUse={inUse} open={removing} onClose={() => setRemoving(false)} returnTo={more} />
       <RemoveAccountDialog a={a} inUse={inUse} open={removingSignIn} onOpenChange={setRemovingSignIn} returnFocus={more} />
-      <CodexSignOutConfirm open={signingOut} onClose={() => setSigningOut(false)} returnTo={more} />
+      {a.engine === 'antigravity'
+        ? <AgySignOutConfirm open={signingOut} onClose={() => setSigningOut(false)} returnTo={more} />
+        : <CodexSignOutConfirm open={signingOut} onClose={() => setSigningOut(false)} returnTo={more} />}
     </>
   );
 }
@@ -204,6 +212,8 @@ export function RowActions({ row }: { row: AccountRowState }) {
  *    arrives with the accounts list.
  *  - "Paste an API key": the sheet with one field (add-key-sheet.tsx).
  * What was picked starts once the menu has fully closed: until then the menu holds the focus.
+ * Antigravity has no second sign-in: agy keeps one Google login for the Mac, signed in from its own row above. Its
+ * last row is "Add an API key", which opens the sheet for a Gemini key at once.
  */
 export function AddAccount({ engine }: { engine: Engine }) {
   const [sheet, setSheet] = useState<KeySheet | null>(null);
@@ -218,8 +228,7 @@ export function AddAccount({ engine }: { engine: Engine }) {
     setSigningIn(true);
     let r: AccountChange | null = null;
     try {
-      const folders = engine === 'codex' ? api.codexFolders?.add() : api.accountFolders?.add('plan');
-      r = (await folders) ?? { ok: false, message: 'Restart Canopy to finish setting this up.' };
+      r = (await signInFolders(engine)?.add()) ?? { ok: false, message: 'Restart Canopy to finish setting this up.' };
     }
     catch (err) { r = { ok: false, message: String((err as Error)?.message ?? err) }; }
     finally { setSigningIn(false); }
@@ -234,7 +243,12 @@ export function AddAccount({ engine }: { engine: Engine }) {
   return (
     <div role="listitem" className={cn('group', LIT)}>
       {/* While Claude Code's sign-in is open the row says so, and offers nothing: one sign-in at a time. */}
-      {signingIn ? (
+      {engine === 'antigravity' ? (
+        <button ref={add} type="button" onClick={() => setSheet({ engine })}
+          className={cn(row, '-outline-offset-2 group-last:rounded-b-[calc(var(--radius-xl)-1px)] hover:text-foreground focus-visible:text-foreground')}>
+          <span className={lead}><PlusIcon className="size-4" /></span>Add an API key
+        </button>
+      ) : signingIn ? (
         <div className={row}>
           <span className={lead}><Spinner className="size-4" /></span>
           <span className="min-w-0 flex-1 truncate">{engine === 'codex' && phase === 'waiting' ? 'Finish signing in in your browser…' : 'Signing in…'}</span>
@@ -263,7 +277,7 @@ export function AddAccount({ engine }: { engine: Engine }) {
             }}>
             {/* A second sign-in, in a folder of its own: Claude Code's in a terminal in the window, Codex's in the
                 browser. Either way the maker's own sign-in, and it is added beside the login the tool already has. */}
-            <DropdownMenuItem onSelect={() => { picked.current = 'sign-in'; }}><LogInIcon className="size-4" />{engine === 'claude' ? 'Sign in to Claude Code' : 'Sign in to Codex'}</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => { picked.current = 'sign-in'; }}><LogInIcon className="size-4" />{`Sign in to ${toolName(engine)}`}</DropdownMenuItem>
             <DropdownMenuItem onSelect={() => { picked.current = 'key'; }}><KeyRoundIcon className="size-4" />Paste an API key</DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>

@@ -37,7 +37,7 @@ function wire({ codex = true, state = {} } = {}) {
 test('the window gets two calls, both read-only, and hears about changes', { timeout: 60000 }, async () => {
   const { accounts, channels, sent, logs, state, asked } = wire();
   assert.deepEqual([...channels.keys()].sort(), ['accounts:list', 'accounts:refresh'], 'nothing that chooses, adds, removes or signs in');
-  assert.deepEqual(await channels.get('accounts:list')(), { active: { claude: null, codex: null }, inUse: { claude: null, codex: null }, own: { claude: null, codex: null }, checking: false, list: [] });
+  assert.deepEqual(await channels.get('accounts:list')(), { active: { claude: null, codex: null, antigravity: null }, inUse: { claude: null, codex: null, antigravity: null }, own: { claude: null, codex: null, antigravity: null }, checking: false, list: [] });
 
   // What the environment check already knows is folded in without asking Claude Code a second time.
   await accounts.refresh({ auth: { claude: CONSOLE } });
@@ -45,7 +45,7 @@ test('the window gets two calls, both read-only, and hears about changes', { tim
   const view = await channels.get('accounts:list')();
   assert.deepEqual(view.list.map((a) => [a.engine, a.id, a.kind, a.label, a.state, a.found]).sort(),
     [['claude', 'claude-default', 'console', 'Console', 'ok', true], ['codex', 'codex-default', 'plan', 'ChatGPT Plus', 'ok', true]]);
-  assert.deepEqual(view.inUse, { claude: 'claude-default', codex: 'codex-default' });
+  assert.deepEqual(view.inUse, { claude: 'claude-default', codex: 'codex-default', antigravity: null });
   assert.ok(sent.length > 0 && sent.every(([channel]) => channel === 'accounts:changed'));
   assert.deepEqual(sent.at(-1)[1], view);
   assert.equal(state.accounts.v, 1);

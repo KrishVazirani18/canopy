@@ -53,7 +53,36 @@ export function termTheme(host: HTMLElement): ITheme {
 
 function Live({ onDone }: { onDone: (sessionId: string | null) => void }) {
   const host = useRef<HTMLDivElement>(null);
-  const sessionRef = useRef<string | null>(null);
+  const sessionRef = useRef<string | null>(store.meta.sessionId);
+  const originShown = useRef(store.shown);
+  const onDoneRef = useRef(onDone);
+  onDoneRef.current = onDone;
+  const finishedRef = useRef(false);
+  const openingRef = useRef<Promise<unknown> | null>(null);
+
+  const back = (fromButton: boolean) => {
+    if (finishedRef.current) return;
+    finishedRef.current = true;
+    // If openSession already cleared terminalLive while switching chats, don't reopen this chat over the new one.
+    const shouldResume = fromButton || ui.get().terminalLive;
+    if (ui.get().terminalLive || ui.get().terminalCommand) {
+      ui.set({ terminalLive: false, terminalCommand: null });
+    }
+    const waitOpen = openingRef.current ? openingRef.current.catch(() => {}) : Promise.resolve();
+    void waitOpen
+      .then(() => api.term.close())
+      .catch(() => {})
+      .then(() => {
+        if (!shouldResume) return;
+        const sid = sessionRef.current;
+        if (store.shown !== originShown.current) return;
+        if (sid !== null && store.meta.sessionId !== null && store.meta.sessionId !== sid) return;
+        const cur = ui.get();
+        if (cur.multi || cur.view !== 'chat' || cur.terminalLive) return;
+        onDoneRef.current(sid);
+      });
+  };
+
   useEffect(() => {
     let cancelled = false;
     let cleanup = () => {};
@@ -78,34 +107,40 @@ function Live({ onDone }: { onDone: (sessionId: string | null) => void }) {
       // ready = output has gone quiet for 600ms. Later commands are typed immediately.
       let ready = false;
       let idle: ReturnType<typeof setTimeout> | undefined;
+      let enterTimer: ReturnType<typeof setTimeout> | undefined;
       const flush = () => {
         const cmd = ui.get().terminalCommand;
         if (!ready || !cmd) return;
         ui.set({ terminalCommand: null });
         api.term.input(cmd);
-        setTimeout(() => api.term.input('\r'), 80);
+        enterTimer = setTimeout(() => api.term.input('\r'), 80);
       };
       const offUi = ui.subscribe(flush);
       const offData = api.term.onData((d) => {
         term.write(d);
         if (!ready) { clearTimeout(idle); idle = setTimeout(() => { ready = true; flush(); }, 600); }
       });
-      const offExit = api.term.onExit(() => term.write('\r\n\x1b[2m[Claude Code closed]\x1b[0m\r\n'));
+      const offExit = api.term.onExit((info) => {
+        if (info?.sessionId) sessionRef.current = info.sessionId;
+        term.write('\r\n\x1b[2m[Claude Code closed]\x1b[0m\r\n');
+      });
       term.onData((d) => api.term.input(d));
       term.onResize(({ cols, rows }) => api.term.resize(cols, rows));
       const ro = new ResizeObserver(() => { try { fit.fit(); } catch { /* ignore */ } });
       ro.observe(el);
-      api.term.open(term.cols, term.rows).then((r) => {
+      const opened = api.term.open(term.cols, term.rows);
+      openingRef.current = opened;
+      opened.then((r) => {
+        if (r?.sessionId) sessionRef.current = r.sessionId;
         if (cancelled) return;
         if (r?.error) term.write(r.error);
-        sessionRef.current = r?.sessionId ?? null;
         term.focus();
-      });
-      cleanup = () => { clearTimeout(idle); offUi(); offData(); offExit(); ro.disconnect(); mo.disconnect(); term.dispose(); };
+      }).catch(() => {});
+      cleanup = () => { clearTimeout(idle); clearTimeout(enterTimer); offUi(); offData(); offExit(); ro.disconnect(); mo.disconnect(); term.dispose(); };
     })();
-    // Closing the view also stops the terminal's Claude Code, so it never runs alongside Canopy's own.
-    return () => { cancelled = true; cleanup(); api.term.close(); };
-  }, []);
+    // Closing the view (button, Esc, ⌘I, ×, ⌘⇧M) stops the terminal's Claude Code and reloads the session once.
+    return () => { cancelled = true; cleanup(); back(false); };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {/* The padding lives on the frame: FitAddon sizes the grid to the host's box and would count padding as room. */}
@@ -114,7 +149,7 @@ function Live({ onDone }: { onDone: (sessionId: string | null) => void }) {
       </div>
       <div className="flex h-11 shrink-0 items-center justify-between border-t px-3 text-small">
         <span className="text-muted-foreground">This chat, in Claude Code</span>
-        <Button size="sm" onClick={async () => { await api.term.close(); ui.set({ terminalLive: false }); onDone(sessionRef.current); }}>
+        <Button size="sm" onClick={() => back(true)}>
           Back to Canopy
         </Button>
       </div>
@@ -126,6 +161,7 @@ export function TerminalPane({ onDone }: { onDone: (sessionId: string | null) =>
   const { terminalLive } = useUi();
   const { meta } = useStore();
   const [confirming, setConfirming] = useState(false);
+  useEffect(() => { if (terminalLive) setConfirming(false); }, [terminalLive]);
   if (terminalLive) return <Live onDone={onDone} />;
   // The warning only stands while Claude is actually still working.
   const warn = confirming && meta.busy;

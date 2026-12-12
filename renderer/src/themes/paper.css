@@ -36,63 +36,23 @@ html[data-paper] svg.lucide[class*="lucide-paper-"] {
   stroke-width: 1.75;
 }
 
-/* The visible key is smaller than its 32px target. Send and Stop share the same footprint. */
+/* The send key is a mark, not a box: a heavier arrow that is faint until there is something to send, then full ink.
+   Stop is a solid square in the same place. Its 32px target takes the hover its neighbours have. */
 html[data-paper] [data-slot="composer-submit"] {
-  color: var(--foreground);
+  color: var(--primary);
   background: transparent;
 }
-html[data-paper] [data-slot="composer-submit"] > span {
-  display: grid;
-  place-items: center;
-  width: 22px;
-  height: 22px;
-  border: 1px solid var(--paper-rule);
-  animation: none;
-}
-@media (prefers-reduced-motion: no-preference) {
-  html[data-paper] [data-slot="composer-submit"] > span > svg {
-    animation: swap 140ms var(--ease-out-quint);
-  }
-}
-html[data-paper] [data-slot="composer-submit"]:enabled:hover > span {
+html[data-paper] [data-slot="composer-submit"]:enabled:hover {
   background: var(--accent);
-  border-color: currentColor;
 }
-html[data-paper] [data-slot="composer-submit"]:focus-visible {
-  outline: 1px solid var(--ring);
-  outline-offset: -2px;
+html[data-paper] [data-slot="composer-submit"]:disabled {
+  color: color-mix(in srgb, var(--foreground) 30%, transparent);
 }
-html[data-paper] [data-slot="composer-submit"]:disabled > span {
-  color: var(--faint);
-  border-color: var(--border);
+html[data-paper] [data-slot="composer-submit"] > span > svg.lucide:not(.fill-current) {
+  width: 20px;
+  height: 20px;
+  stroke-width: 2.4;
 }
-
-/* Still type beside moving ink. The same marks print at rest in history and with reduced motion. */
-.paper-work-mark + .shimmer-text {
-  color: var(--muted-foreground);
-  background: none;
-  animation: none;
-}
-@media (prefers-reduced-motion: no-preference) {
-  .paper-work-mark[data-live] :is(.paper-sort, .paper-roller, .paper-proof, .paper-sheet) {
-    animation: paper-impression 2.6s ease-in-out infinite;
-  }
-  .paper-sort { --paper-travel: translateY(-2px); }
-  .paper-roller { --paper-travel: translateX(1.5px); }
-  .paper-proof { --paper-travel: translateY(-2px); }
-  .paper-sheet { --paper-travel: translate(-1.5px, 1.5px); }
-  .paper-work-mark[data-live] .paper-fold {
-    transform-origin: 8px 2.5px;
-    --paper-travel: skewY(-22deg);
-    animation: paper-impression 2.6s ease-in-out infinite;
-  }
-  .paper-work-mark[data-live] .paper-ink-stroke {
-    stroke-dasharray: 1;
-    animation: paper-inking 2.6s ease-in-out infinite;
-  }
-}
-@keyframes paper-impression { 0%, 65%, 100% { transform: none; } 28% { transform: var(--paper-travel); } }
-@keyframes paper-inking { 0%, 15% { stroke-dashoffset: 1; } 48%, 80% { stroke-dashoffset: 0; } 100% { stroke-dashoffset: -1; } }
 
 /* A single ink rule on the writing surface. Focus and file drops keep their own borders. */
 html[data-style="notebook"][data-paper] .composer-box:not([data-drag]):not(:focus-within) {

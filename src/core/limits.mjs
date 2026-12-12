@@ -1,5 +1,5 @@
-// Usage limits, in one shape for both makers: what Claude Code and Codex each say about the plan's rolling windows
-// becomes the same short list, and the two notices about a limit are worded here once, for both.
+// Usage limits, in one shape for every maker: what Claude Code, Codex and Antigravity each say about the plan's rolling
+// windows becomes the same short list, and the two notices about a limit are worded here once, for all of them.
 //
 //   Limit                        { id, name, usedPercent, resetsAt }
 //                                id: 'five_hour' | 'weekly' | 'weekly_opus' | …   name: '5-hour limit'
@@ -7,12 +7,14 @@
 //   limitsFromClaude(usage)      Claude Code's usage answer (Session.usage(), or its raw `rate_limits`)
 //   limitsFromCodex(snapshot)    Codex's `account/rateLimits/read` answer, or the `rateLimits` of an update
 //   mergeCodex(have, update)     a sparse Codex update laid over the last full snapshot
+//   limitsFromAgy(usage)         `agy usage --json`'s data (its groups of models, each with its windows)
+//   agyGroup(id)                 the group of models an Antigravity limit is for: 'Gemini models', 'Claude and GPT models'
 //   reachedText(limit)           'Usage limit reached (5-hour limit). It resets at 3:10 PM.'
 //   nearingText(limit)           'Approaching your usage limit (5-hour limit, 82% used). It resets at 3:10 PM.'
 //   limitLine(limit)             '5-hour limit · 42% used · resets 3:10 PM'   (the ring's hover, and Stats)
 //
 // Contract: pure, no imports, nothing throws. Anything that cannot be read gives the empty answer ([] or ''), so a
-// login with no plan limits (an API key on either side) simply has none. The window imports this file as it is.
+// login with no plan limits (an API key, on any side) simply has none. The window imports this file as it is.
 
 /** Claude Code's names for its limits (`rateLimitType` on its limit events). */
 export const LIMIT_NAMES = Object.freeze({
@@ -133,6 +135,59 @@ export function mergeCodex(have, update) {
   // The reached flag is not sticky: an update that says nothing is reached clears it.
   if ('rateLimitReachedType' in b) out.rateLimitReachedType = b.rateLimitReachedType ?? null;
   return out;
+}
+
+// Antigravity's groups of models, as `agy usage --json` names them ("Gemini Models", "Claude and GPT models"): the
+// id a limit's own id starts with, the group's short name in a limit's name, and the group as a heading.
+const AGY_GROUPS = [[/^gemini/i, 'gemini', 'Gemini', 'Gemini models'], [/claude|gpt|third|3p/i, 'other', 'Claude and GPT', 'Claude and GPT models']];
+
+// A window's id and name from what agy calls it: '5h' is the 5-hour limit, 'weekly' the weekly one.
+function agyWindow(w) {
+  const s = String(w ?? '').toLowerCase();
+  const h = s.match(/^(\d+)\s*h/);
+  if (h) return { id: `${h[1]}h`, name: `${h[1]}-hour limit` };
+  if (/week|7d/.test(s)) return { id: 'weekly', name: 'weekly limit' };
+  if (/day|24h|1d/.test(s)) return { id: 'daily', name: 'daily limit' };
+  return { id: s.replace(/[^a-z0-9]+/g, '_') || 'limit', name: 'limit' };
+}
+
+/**
+ * Antigravity's plan limits: each window of each group of models in `agy usage --json`. Takes the command's `data`
+ * ({ groups: [{ name, buckets: [{ window, remaining_fraction, reset_time }] }] }), the whole answer
+ * ({ command: { data } }), or AgyService.usage()'s answer ({ usage }). Ids are the group's and the window's:
+ * 'gemini_5h', 'gemini_weekly', 'other_5h', 'other_weekly'. A window whose reset time is the Unix epoch has not
+ * started: it is there, unused so far, with no reset time. An API key has no groups at all: [].
+ * The same rows agy-host.mjs's `agyLimits` gives a chat.
+ * @returns {{ id: string, name: string, usedPercent: number, resetsAt: number | null }[]}
+ */
+export function limitsFromAgy(usage) {
+  try {
+    const data = isObj(usage?.command?.data) ? usage.command.data : isObj(usage?.usage) ? usage.usage : isObj(usage?.data) ? usage.data : isObj(usage) ? usage : null;
+    const out = [];
+    for (const g of Array.isArray(data?.groups) ? data.groups : []) {
+      if (!isObj(g)) continue;
+      const named = typeof g.name === 'string' && g.name ? g.name : null;
+      const known = AGY_GROUPS.find(([re]) => re.test(named ?? ''));
+      const gid = known ? known[1] : (named ?? 'other').toLowerCase().replace(/[^a-z0-9]+/g, '_');
+      const gname = known ? known[2] : named ?? 'Other';
+      for (const b of Array.isArray(g.buckets) ? g.buckets : []) {
+        if (!isObj(b) || !finite(b.remaining_fraction)) continue;
+        const w = agyWindow(b.window ?? b.id);
+        const id = `${gid}_${w.id}`;
+        if (out.some((l) => l.id === id)) continue;
+        const at = finite(b.reset_time) ? (b.reset_time < 1e12 ? b.reset_time * 1000 : b.reset_time) : Date.parse(String(b.reset_time ?? ''));
+        const used = Math.max(0, Math.min(100, Math.round((1 - b.remaining_fraction) * 100)));
+        out.push({ id, name: `${gname} ${w.name}`, usedPercent: used, resetsAt: Number.isFinite(at) && at > 0 ? at : null });
+      }
+    }
+    return out.slice(0, 8);
+  } catch { return []; }
+}
+
+/** The group of models an Antigravity limit (by its id) is for, as a heading, or null for one Canopy has no name for. */
+export function agyGroup(id) {
+  const gid = typeof id === 'string' ? id.split('_')[0] : '';
+  return AGY_GROUPS.find(([, g]) => g === gid)?.[3] ?? null;
 }
 
 const resetsSentence = (limit) => { const w = limit?.resetsAt ? when(limit.resetsAt) : ''; return w ? ` It resets ${w}.` : ''; };

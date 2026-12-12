@@ -1722,6 +1722,17 @@ test('MCP rows describe servers without leaking their secrets', { skip: missing 
   assert.equal((await idleSession.s.mcp('toggle', 'demo', true)).code, 'no-session');
 });
 
+test('a connector sign-in hands back only an https page to open, and says when there is none', { skip: missing }, async () => {
+  const url = 'https://oauth.example.com/authorize?client_id=x';
+  const { s } = make({}, { controls: { mcpAuthenticate(name) { return name === 'done' ? { requiresUserAction: false } : name === 'bad' ? { authUrl: 'javascript:alert(1)' } : { authUrl: url, requiresUserAction: true, callbackExpected: true, callbackPort: 1234 }; } } });
+  assert.equal((await s.mcpSignIn('demo')).code, 'no-session');
+  await s.warm();
+  assert.deepEqual(await s.mcpSignIn('demo'), { ok: true, authUrl: url, waiting: true });
+  assert.deepEqual(await s.mcpSignIn('done'), { ok: true, authUrl: null, waiting: false });
+  assert.equal((await s.mcpSignIn('bad')).authUrl, null, 'only an https page is ever opened');
+  assert.equal((await s.mcpSignIn('')).code, 'invalid-input');
+});
+
 test('usage, task controls and reload answer in the documented shapes', { skip: missing }, async () => {
   const { s, fake } = make();
   assert.equal(await s.usage(), null);
@@ -1734,6 +1745,16 @@ test('usage, task controls and reload answer in the documented shapes', { skip: 
   assert.equal((await s.background('toolu_1')).ok, true);
   assert.equal((await s.reload('skills')).ok, true);
   assert.equal((await s.reload('everything')).code, 'invalid-input');
+});
+
+test('remoteControl: turns /rc on and off in the live process and hands back the chat’s claude.ai page', { skip: missing }, async () => {
+  const { s, fake } = make();
+  assert.equal((await s.remoteControl(true)).code, 'no-session');
+  await s.warm();
+  assert.deepEqual(await s.remoteControl(true, '  Fix   login  '), { ok: true, on: true, url: 'https://claude.ai/code/session_x' });
+  assert.deepEqual(controls(fake.current, 'enableRemoteControl')[0].args, [true, 'Fix login']);
+  assert.deepEqual(await s.remoteControl(false), { ok: true, on: false, url: null });
+  assert.deepEqual(controls(fake.current, 'enableRemoteControl')[1].args, [false, undefined]);
 });
 
 test('rename: tells the live process the chat’s name, and says false when it can’t', { skip: missing }, async () => {

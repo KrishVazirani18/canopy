@@ -134,6 +134,23 @@ test('in an OpenAI (Codex) chat Edit is offered too, except on a message steered
   assert.equal(E.editBlocked(item({ steered: true }), { ...codex, loading: true }), 'steered');
 });
 
+test('in an Antigravity chat Edit is offered too: a turn at a time like Codex, with commands of its own like Claude Code', () => {
+  const item = (extra) => ({ t: 'user', key: 'i5', rev: 0, at: 0, text: 'fix the header', images: 0, uuid: U1, ...extra });
+  const agy = { engine: 'antigravity' };
+  assert.equal(E.editBlocked(item(), agy), null);
+  assert.equal(E.editBlocked(item({ images: 2, text: '' }), agy), null);
+  assert.equal(E.editBlocked(item({ steered: true }), agy), 'steered', 'part of the turn it went into');
+  // agy runs its own slash commands: one of those is a command, not a message to edit.
+  assert.equal(E.editBlocked(item({ text: '/compress' }), agy), 'command');
+  assert.equal(E.editBlocked(item({ fixed: true }), agy), 'command');
+  assert.equal(E.editBlocked(item({ text: '/Users/me/app/main.ts is broken' }), agy), null);
+  assert.equal(E.editBlocked(item({ uuid: undefined }), agy), 'no-id');
+  assert.equal(E.editBlocked(item({ unsent: true }), agy), 'unsent');
+  assert.equal(E.editBlocked(item({ parent: { t: 'tool' } }), agy), 'nested');
+  assert.equal(E.editBlocked(item(), { ...agy, loading: true }), 'loading');
+  assert.equal(E.editBlocked(item(), { ...agy, wall: 9 }), 'boundary');
+});
+
 test('an OpenAI chat\'s history says which messages were steered in, and a steer you make is marked as you make it', () => {
   const s = new S.Store();
   s.setEngine('codex');

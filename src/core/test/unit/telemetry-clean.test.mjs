@@ -48,9 +48,9 @@ const NOT_WORDS = [null, undefined, 0, 1, true, false, {}, [], ['plan'], { toStr
 
 test('a chat\'s mode and effort are one of the engines\' own words, or not said', () => {
   // The modes Claude Code and Codex chats can be in (src/core/session.mjs and codex-session.mjs MODES), and the
-  // effort levels (Claude Code's five; Codex's own list adds none, minimal and ultra).
+  // effort levels (Claude Code's five; Codex's own list adds none, minimal, ultra and persistent).
   assert.deepEqual(MODES, ['default', 'acceptEdits', 'plan', 'auto', 'dontAsk', 'bypassPermissions']);
-  assert.deepEqual(EFFORTS, ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
+  assert.deepEqual(EFFORTS, ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']);
   for (const mode of MODES) assert.deepEqual(clean('chat_started', { mode }), { mode });
   for (const effort of EFFORTS) assert.deepEqual(clean('chat_started', { effort }), { effort });
   for (const word of [...NOT_OURS, ...NOT_WORDS]) {
@@ -162,6 +162,12 @@ test('a Claude model run through Bedrock or Vertex is named by its bare id, the 
     assert.equal(publicModel(bare), bare);
     assert.deepEqual(clean('reply_finished', { model: id }), { model: bare });
   }
+  // Antigravity's own ids: Google's models, the open ones and Claude's thinking variant.
+  for (const id of ['gemini-3-pro', 'gemini-3-flash', 'gemini-3.1-pro-preview', 'gemini-2.5-flash-lite', 'gemini-3-pro-high', 'gemini-2.0-flash-001',
+    'gemini-2.5-flash-preview-09-2025', 'gpt-oss-120b', 'gpt-oss-120b-medium', 'claude-sonnet-4-5-thinking']) {
+    assert.equal(publicModel(id), id, id);
+    assert.deepEqual(clean('reply_finished', { model: id, engine: 'antigravity' }), { model: id, engine: 'antigravity' });
+  }
   // Wrapping that names an account, a region of one's own or a profile is not a public id.
   for (const id of ['arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-opus-5-5-20261001-v1:0', 'arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/acme-prod',
     'acme.anthropic.claude-opus-5-5', 'us.anthropic.claude-opus-5-5-acme-v1:0', 'us.acme.claude-opus-5-5', 'projects/acme-prod/locations/us-east5/publishers/anthropic/models/claude-opus-5-5', 'claude-opus-5-5@acme']) {
@@ -177,9 +183,11 @@ test('a model named by a company, a gateway or a fine-tune is "other": nothing b
     'opus-acme', 'default-acme', 'best-of-acme', 'fable[acme]', 'claude-opus-5-5[acme]', 'opus[2m]',
     // fine-tunes, gateways, other makers, local models
     'ft:gpt-5.5:acme-corp::8abc123', 'ft:gpt-4o-mini-2024-07-18:acme::A1b2C3', 'acme/gpt-5.5', 'openrouter/anthropic/claude-opus-5-5', 'anthropic/claude-opus-5-5', 'azure/gpt-5.5', 'bedrock/claude-opus-5-5',
-    'acme-internal-finetune-7', 'my-deployment', 'gemini-3-pro', 'llama-4-70b', 'mistral-large', 'qwen3-coder', 'deepseek-r2', 'local', 'custom',
+    'acme-internal-finetune-7', 'my-deployment', 'llama-4-70b', 'mistral-large', 'qwen3-coder', 'deepseek-r2', 'local', 'custom',
     // near misses: a shape that is almost one
     'gpt', 'gpt-', 'gpt-5.', 'gpt-555', 'gpt-5.5.5', 'gpt-5-turbo', 'gpt-five', 'o', 'o33', 'o3-max', 'claude', 'claude-opus', 'claude-opus-', 'claude-opus-5-5-5', 'claude-opus-555', 'claude-opus-5-5-2026', 'claude-opus-5.5',
+    'gemini', 'gemini-3', 'gemini-pro', 'gemini-3-pro-acme', 'gemini-3-pro-preview-acme', 'acme-gemini-3-pro', 'gemini-3-mega', 'gemini-3.1.1-pro', 'tunedModels/acme-gemini',
+    'gpt-oss', 'gpt-oss-120b-acme', 'claude-sonnet-4-5-thinking-acme',
     'claude-5', 'claude-instant-1', 'claude-opus-5-5 ', ' opus', 'opus\n', 'opus\nacme', 'gpt-5.5\u0000acme', 'codex', 'codex-auto-review', 'other', '<synthetic>', 'no-such-model', 'claude-haiku-fake',
     // text that is not an id at all
     'what I typed', '/Users/jane/Acme Rocket/model.bin', 'https://models.acme.com/v1', 'jane@example.com', 'sk-ant-api03-AbCdEf0123456789', `gpt-5.5${'-codex'.repeat(40)}`, `claude-opus-${'5'.repeat(200)}`,

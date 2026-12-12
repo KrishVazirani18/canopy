@@ -150,7 +150,7 @@ export class RpcPeer {
   }
 
   /** Ask the server for something. Rejects with Error{code: 'timeout' | 'rpc' | 'closed'}; never hangs. */
-  request(method, params, { timeoutMs } = {}) {
+  request(method, params, { timeoutMs, onRequestId } = {}) {
     return new Promise((resolve, reject) => {
       if (this.closed) return reject(rpcError('closed', this.why ?? 'The connection is closed.', { method }));
       const id = this.nextId++;
@@ -166,7 +166,7 @@ export class RpcPeer {
         this.waiting.delete(id);
         clearTimeout(timer);
         reject(rpcError('closed', 'The request could not be written.', { method }));
-      }
+      } else { this.call(onRequestId, id); }
     });
   }
 

@@ -17,6 +17,8 @@ const PAGE_FRESH_MS = 15_000;
  *   claude: () => ({ path: string | null, env: object | null }),     where Claude Code is and what it is launched with
  *   claudeHome?: (account: object, base: object, opts?: object) => void,   care of a sign-in's own folder (src/account-folders.mjs)
  *   codex?: { account: () => Promise<object>, installed: () => boolean, env: () => object | null, works?: () => Promise<object> },
+ *   antigravity?: object,     Antigravity's engine object, made by its host (src/agy-ipc.mjs `agyEngine`), which keeps
+ *                             it to tell it what the sign-in and the usage reader learn
  *   load: () => object | null | undefined, save: (state: object) => unknown,   state.json's `accounts`
  *   send: (channel: string, payload: unknown) => void, log?: (msg: string) => void,
  *   keyFor?: (account: object) => string | null,                  a pasted key's secret, for the launch (src/secrets.mjs)
@@ -24,9 +26,13 @@ const PAGE_FRESH_MS = 15_000;
  * }} host
  * @returns {Accounts}
  */
-export function registerAccounts(handle, { claude, claudeHome, codex, load, save, send, log, keyFor, checkKey } = {}) {
+export function registerAccounts(handle, { claude, claudeHome, codex, antigravity, load, save, send, log, keyFor, checkKey } = {}) {
   const accounts = new Accounts({
-    engines: { claude: claudeAccounts({ tool: claude, checkKey, home: claudeHome }), ...(codex && { codex: codexAccounts({ ...codex, checkKey }) }) },
+    engines: {
+      claude: claudeAccounts({ tool: claude, checkKey, home: claudeHome }),
+      ...(codex && { codex: codexAccounts({ ...codex, checkKey }) }),
+      ...(antigravity && { antigravity }),
+    },
     load, save, log, keyFor,
     onChange: (view) => send?.('accounts:changed', view),
   });

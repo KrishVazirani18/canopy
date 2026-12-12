@@ -1,7 +1,7 @@
 // Settings → Memory: what Canopy remembers, in one page of its own.
 //
 // Canopy Memory is short notes a chat saves for the chats after it (src/core/memory-store.mjs): things you said you
-// want by default, corrections you made, facts about a project a chat confirmed. Your Claude and Codex chats share
+// want by default and corrections that apply again. Chats across providers share
 // them. The page reads top to bottom: the switch, the notes (about you first, then each project's), and sharing.
 //
 // Each note is one row that says the note itself, who it came from and when. Editing opens a small window over the
@@ -51,7 +51,7 @@ function EditNote({ note, onDone }: { note: MemoryNote | null; onDone: (saved: M
     <Dialog open={!!note} onOpenChange={(o) => { if (!o) onDone(null); }}>
       <DialogContent className="gap-0 p-5 sm:max-w-md">
         <DialogTitle className="text-ui font-medium">Edit note</DialogTitle>
-        <DialogDescription className="mt-1 text-small text-muted-foreground">New chats start out knowing this.</DialogDescription>
+        <DialogDescription className="mt-1 text-small text-muted-foreground">Chats use this note when it applies.</DialogDescription>
         <textarea value={text} onChange={(e) => setText(e.target.value)} aria-label="Note" rows={5} maxLength={LIMIT} autoFocus
           onKeyDown={(e) => { if (e.key === 'Enter' && e.metaKey) void save(); }}
           className="mt-4 block w-full resize-none rounded-lg border border-hairline bg-background px-3 py-2 text-ui leading-relaxed outline-none placeholder:text-faint focus:border-foreground/30" />
@@ -73,7 +73,7 @@ function NothingYet() {
       <div className="flex flex-col items-center px-6 py-9 text-center">
         <span className="mb-3 flex size-10 items-center justify-center rounded-xl bg-accent text-muted-foreground"><BookmarkIcon className="size-[18px]" /></span>
         <p className="text-ui text-foreground">Nothing remembered yet</p>
-        <p className="mt-1 max-w-xs text-small text-muted-foreground">Tell any chat something lasting, like “keep answers short”, and it shows up here for every chat after.</p>
+        <p className="mt-1 max-w-xs text-small text-muted-foreground">Try “Remember to keep answers short.” You can edit or remove saved notes here.</p>
       </div>
     </Section>
   );
@@ -81,7 +81,7 @@ function NothingYet() {
 
 export function MemoryPage() {
   const [on, setOn] = useState<boolean | null>(null);
-  const [bridge, setBridge] = useState(true);
+  const [bridge, setBridge] = useState(false);
   const [notes, setNotes] = useState<MemoryNote[] | null>(null);
   const [folder, setFolder] = useState('');
   const [editing, setEditing] = useState<MemoryNote | null>(null);
@@ -111,11 +111,14 @@ export function MemoryPage() {
   // One row per note, the same height whatever it says: the note, then who it came from and when.
   const row = (n: MemoryNote) => {
     const gone = removed.has(n.id);
-    const from = n.source === 'user-said' ? 'You said' : 'Learned in a chat';
+    const from = n.basis === 'edited' ? 'Edited by you'
+      : n.basis === 'explicit' ? 'Saved on request'
+      : n.basis === 'repeated' ? 'Repeated preference'
+      : n.source === 'user-said' ? 'You said' : 'Learned in a chat';
     return (
       <Row key={n.id} muted={gone} title={n.replaced ? `${n.text}\n\nBefore: ${n.replaced}` : n.text}
         label={<span className={cn(gone && 'line-through decoration-faint/60')}>{n.text}</span>}
-        detail={gone ? 'Deleted' : <>{from}<span className="text-faint">·</span>{n.replaced ? 'Changed ' : ''}{day(n.updated)}</>}>
+        detail={gone ? 'Deleted' : <>{from}{n.trigger && <span className="max-w-48 truncate" title={n.trigger}>· {n.trigger}</span>}<span className="text-faint">·</span>{n.replaced ? 'Changed ' : ''}{day(n.updated)}</>}>
         {gone
           ? <Button onClick={() => void undo(n)}>Undo</Button>
           : <>
@@ -136,7 +139,7 @@ export function MemoryPage() {
       }>
       {/* What memory is, in a line; the notes are the page. */}
       <p className="-mt-2 text-ui text-muted-foreground">
-        {on === false ? 'Memory is off. New chats start fresh and remember nothing.' : 'What your Claude and Codex chats remember about you and your projects.'}
+        {on === false ? 'Memory is off for new chats. Your saved notes stay here.' : 'Claude, Codex and Antigravity use relevant notes about you and the current project. Task progress stays in chat history.'}
       </p>
       {notes && !notes.length && <NothingYet />}
       {notes && notes.length > 0 && (
@@ -150,13 +153,11 @@ export function MemoryPage() {
       {[...projects].map(([project, list]) => (
         <Section key={project} title={base(project) || project} count={list.length}>{list.map(row)}</Section>
       ))}
-      {/* Apart from the notes: it sends what Claude Code noted about you to OpenAI, and what Codex noted to Anthropic.
-          Pointing at the row says so in full. */}
       <Section title="Sharing">
-        <Row label="Also use Claude Code’s and Codex’s own memory" muted={on === false}
-          title="Claude Code and Codex each keep notes of their own about you. With this on, a new Claude chat is also shown Codex’s notes, and a new Codex chat Claude Code’s. That sends what Claude Code noted about you to OpenAI and what Codex noted to Anthropic. Turn it off to keep each maker’s notes to itself."
-          detail={on === false ? 'Needs memory on' : 'Each one’s chats see the other’s notes'}>
-          <Switch label="Share Claude Code’s and Codex’s own memory with each other" on={bridge} onChange={flipBridge} disabled={on !== true} />
+        <Row label="Share provider memory" muted={on === false}
+          title="Claude receives the Codex memory summary. Codex and Antigravity receive Claude Code’s memory indexes. This sends those notes to Anthropic, OpenAI and Google."
+          detail={on === false ? 'Needs memory on' : 'Share Claude Code and Codex notes with other providers'}>
+          <Switch label="Share provider memory" on={bridge} onChange={flipBridge} disabled={on !== true} />
         </Row>
       </Section>
       <EditNote note={editing} onDone={(saved) => { setEditing(null); if (saved) setNotes((list) => (list ?? []).map((x) => (x.id === saved.id ? saved : x))); }} />

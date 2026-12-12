@@ -28,13 +28,13 @@ export const UI_FEATURES = [
   'terminal_opened', 'multi_view_opened', 'pane_added', 'pane_closed', 'inspector_opened', 'agents_drawer_opened',
   'tool_details_opened', 'link_opened', 'file_opened', 'reveal_in_finder', 'message_copied', 'palette_opened',
   // app
-  'settings_opened', 'settings_page', 'update_toast_clicked', 'restart_clicked', 'usage_opened', 'whats_sent_opened',
+  'settings_opened', 'settings_page', 'update_toast_clicked', 'restart_clicked', 'usage_opened', 'whats_sent_opened', 'remote_control_on', 'remote_control_off',
   'release_card_tried', 'release_card_dismissed',
 ] as const;
 export type Feature = (typeof UI_FEATURES)[number];
 
 /** The pages of Settings, as `settings_page` names them (the ids in settings-dialog.tsx). */
-export const UI_SETTINGS_PAGES = ['you', 'memory', 'chats', 'tools', 'advanced', 'accounts', 'general', 'appearance', 'models', 'shortcuts', 'connectors', 'skills', 'plugins', 'claude', 'codex', 'about', 'privacy'] as const;
+export const UI_SETTINGS_PAGES = ['you', 'memory', 'chats', 'tools', 'advanced', 'accounts', 'general', 'appearance', 'models', 'shortcuts', 'connectors', 'skills', 'plugins', 'claude', 'codex', 'about', 'privacy', 'usage'] as const;
 export type SettingsPage = (typeof UI_SETTINGS_PAGES)[number];
 
 /** Settings whose change is counted. Their values are Canopy's own words (a theme, a mode, on or off), or left out. */

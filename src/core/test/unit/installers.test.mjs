@@ -1,4 +1,4 @@
-// Installing Claude Code and Codex (src/installers.mjs): which official route is taken, and what a failure says.
+// Installing Claude Code, Codex and Antigravity (src/installers.mjs): which official route is taken, and what a failure says.
 // Nothing is installed: the command runner, the PATH check and the does-it-run check are stand-ins.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -16,6 +16,19 @@ test('each tool tries its maker’s installer first, then Homebrew and npm when 
   assert.match(codex.cmd, /github\.com\/openai\/codex\/releases\/latest\/download\/install\.sh/);
   assert.match(codex.cmd, /CODEX_NON_INTERACTIVE=1/);
   assert.match((await installRoutes('claude', {}, has()))[0].cmd, /claude\.ai\/install\.sh/);
+});
+
+test('Antigravity has one route, Google’s own installer, downloaded to a file first and tried twice', async () => {
+  const routes = await installRoutes('antigravity', {}, has('brew', 'npm'));
+  assert.deepEqual(routes.map((r) => [r.via, r.tries]), [['Google’s installer', 2]], 'no Homebrew or npm route: Google offers none');
+  const { cmd } = routes[0];
+  assert.match(cmd, /curl -fsSL [^|]*"https:\/\/antigravity\.google\/cli\/install\.sh" -o "\$f" && \/bin\/bash "\$f"/);
+  assert.doesNotMatch(cmd, /\|\s*(ba)?sh/, 'never piped into a shell');
+  const ran = [];
+  const ok = await install('antigravity', { env: {}, exists: has(), runs: yes, run: async (c) => { ran.push(c); return { code: 0, tail: '' }; } });
+  assert.deepEqual([ok, ran], [{ ok: true, via: 'Google’s installer' }, [cmd]]);
+  const failed = await install('antigravity', { env: {}, exists: has(), runs: no, run: async () => ({ code: 0, tail: '' }) });
+  assert.deepEqual(failed, { error: 'Couldn’t install it. Check your connection and try again.', manual: 'curl -fsSL https://antigravity.google/cli/install.sh | bash' });
 });
 
 test('with no Homebrew and no Node, Codex still installs: OpenAI’s installer needs only curl', async () => {

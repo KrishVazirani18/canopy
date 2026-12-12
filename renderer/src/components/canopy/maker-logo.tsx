@@ -1,15 +1,23 @@
-// The makers' marks: Claude's and OpenAI's, on every model row and on the composer's chip.
+// The makers' marks: Claude's, OpenAI's and Antigravity's (Google's maker in Canopy), on every model row and on the
+// composer's chip.
 //
-// Drawn in plain ink. They take the colour of the text around them (currentColor) and are never tinted: colour in
-// Canopy is kept for the one small signal that needs you. The paths are the official marks as Simple Icons publishes
-// them (simpleicons.org, CC0), on its 24-unit grid, and stay crisp at the 14 to 16px they are shown at.
+// Drawn in plain ink on model rows, the composer's chip and the handoff line. They take the colour of the text around
+// them (currentColor) and are never tinted there: colour in Canopy is kept for the one small signal that needs you.
+// Where Canopy says whose account or tool something is (Settings, Usage, onboarding, the sign-in sheets), a mark is
+// drawn in its maker's own colour instead (`BrandLogo`): Claude's spark in its clay, Antigravity's arch in Google's
+// colours, OpenAI's blossom in the text colour (it has none of its own). The paths of Claude's and OpenAI's are the
+// official marks as Simple Icons publishes them (simpleicons.org, CC0); Antigravity's arch is LobeHub's Antigravity
+// icon (MIT, lobehub.com/icons/antigravity). All on the same 24-unit grid, crisp at the 14 to 16px they are shown at.
 //
 //   <ClaudeLogo />, <OpenAILogo />    one mark
-//   <MakerLogo maker="openai" />      the mark of a maker
-//   <ModelLogo model={model} />       the mark of a model's maker (a `Model` of lib/models.ts)
+//   <AntigravityLogo />               Antigravity's arch, in ink (`color`: in Google's colours)
+//   <MakerLogo maker="openai" />      the mark of a maker, in ink
+//   <BrandLogo maker="google" />      the mark of a maker, in its own colour
+//   <ModelLogo model={model} />       the mark of a model's maker (a `Model` of lib/models.ts), in ink
 //
 // Size comes from the class (`size-3.5`, 14px, unless another size is given). The marks are decoration: the model's
 // name is always beside them, so screen readers skip them unless `title` is given.
+import { useId } from 'react';
 import type { Maker, Model } from '@/lib/models';
 import { cn } from '@/lib/utils';
 
@@ -32,9 +40,59 @@ export function ClaudeLogo(props: LogoProps) { return <Mark d={CLAUDE} {...props
 /** OpenAI's mark (the blossom). */
 export function OpenAILogo(props: LogoProps) { return <Mark d={OPENAI} {...props} />; }
 
-/** The mark of a maker. */
+const ARCH = 'M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z';
+
+// The colour version, as the mark is published: soft colour fields seen through the arch. Drawn where Claude's spark
+// is drawn in its clay (`BrandLogo`).
+type Field = { d: string; fill: string; box: [number, number, number, number]; blur: number };
+const FIELDS: Field[] = [
+  { d: 'M-1.018-3.992c-.408 3.591 2.686 6.89 6.91 7.37 4.225.48 7.98-2.043 8.387-5.633.408-3.59-2.686-6.89-6.91-7.37-4.225-.479-7.98 2.043-8.387 5.633z', fill: '#FFE432', box: [-3.288, -11.917, 19.838, 17.587], blur: 1.117 },
+  { d: 'M15.269 7.747c1.058 4.557 5.691 7.374 10.348 6.293 4.657-1.082 7.575-5.653 6.516-10.21-1.058-4.556-5.691-7.374-10.348-6.292-4.657 1.082-7.575 5.653-6.516 10.21z', fill: '#FC413D', box: [4.251, -13.493, 38.9, 38.565], blur: 5.4 },
+  { d: 'M-12.443 10.804c1.338 4.703 7.36 7.11 13.453 5.378 6.092-1.733 9.947-6.95 8.61-11.652C8.282-.173 2.26-2.58-3.833-.848-9.925.884-13.78 6.1-12.443 10.804z', fill: '#00B95C', box: [-21.889, -10.592, 40.955, 36.517], blur: 4.591 },
+  { d: 'M-12.443 10.804c1.338 4.703 7.36 7.11 13.453 5.378 6.092-1.733 9.947-6.95 8.61-11.652C8.282-.173 2.26-2.58-3.833-.848-9.925.884-13.78 6.1-12.443 10.804z', fill: '#00B95C', box: [-21.889, -10.592, 40.955, 36.517], blur: 4.591 },
+  { d: 'M-7.608 14.703c3.352 3.424 9.126 3.208 12.896-.483 3.77-3.69 4.108-9.459.756-12.883C2.69-2.087-3.083-1.871-6.853 1.82c-3.77 3.69-4.108 9.458-.755 12.883z', fill: '#00B95C', box: [-19.099, -10.278, 36.632, 36.595], blur: 4.591 },
+  { d: 'M9.932 27.617c1.04 4.482 5.384 7.303 9.7 6.3 4.316-1.002 6.971-5.448 5.93-9.93-1.04-4.483-5.384-7.304-9.7-6.301-4.316 1.002-6.971 5.448-5.93 9.93z', fill: '#3186FF', box: [0.981, 8.758, 33.533, 34.087], blur: 4.363 },
+  { d: 'M2.572-8.185C.392-3.329 2.778 2.472 7.9 4.771c5.122 2.3 11.042.227 13.222-4.63 2.18-4.855-.205-10.656-5.327-12.955-5.122-2.3-11.042-.227-13.222 4.63z', fill: '#FBBC04', box: [-6.143, -21.659, 35.978, 35.276], blur: 3.954 },
+  { d: 'M-3.267 38.686c-5.277-2.072 3.742-19.117 5.984-24.83 2.243-5.712 8.34-8.664 13.616-6.592 5.278 2.071 11.533 13.482 9.29 19.195-2.242 5.713-23.613 14.298-28.89 12.227z', fill: '#3186FF', box: [-11.96, -0.46, 45.114, 46.523], blur: 3.531 },
+  { d: 'M28.71 17.471c-1.413 1.649-5.1.808-8.236-1.878-3.135-2.687-4.531-6.201-3.118-7.85 1.412-1.649 5.1-.808 8.235 1.878s4.532 6.2 3.119 7.85z', fill: '#749BFF', box: [10.485, 0.58, 25.094, 24.054], blur: 3.159 },
+  { d: 'M18.163 9.077c5.81 3.93 12.502 4.19 14.946.577 2.443-3.612-.287-9.727-6.098-13.658-5.81-3.931-12.502-4.19-14.946-.577-2.443 3.612.287 9.727 6.098 13.658z', fill: '#FC413D', box: [5.833, -12.467, 33.508, 30.007], blur: 2.669 },
+  { d: 'M-.915 2.684c-1.44 3.473-.97 6.967 1.05 7.804 2.02.837 4.824-1.3 6.264-4.772 1.44-3.473.97-6.967-1.05-7.804-2.02-.837-4.824 1.3-6.264 4.772z', fill: '#FFEE48', box: [-8.355, -8.876, 22.194, 26.151], blur: 3.303 },
+];
+
+/** Antigravity's mark (the arch), in ink like the others. `color`: in Google's colours instead, as it is published. */
+export function AntigravityLogo({ color = false, ...props }: LogoProps & { color?: boolean }) {
+  const id = useId().replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!color) return <Mark d={ARCH} {...props} />;
+  const { className, title } = props;
+  return (
+    <svg viewBox="0 0 24 24" role={title ? 'img' : undefined} aria-label={title} aria-hidden={title ? undefined : true} className={cn('size-3.5 shrink-0', className)}>
+      <defs>
+        <mask id={`${id}-m`} maskUnits="userSpaceOnUse" x="0" y="1" width="24" height="23"><path d={ARCH} fill="#fff" /></mask>
+        {FIELDS.map((f, i) => (
+          <filter key={i} id={`${id}-f${i}`} x={f.box[0]} y={f.box[1]} width={f.box[2]} height={f.box[3]} filterUnits="userSpaceOnUse" colorInterpolationFilters="sRGB">
+            <feGaussianBlur stdDeviation={f.blur} />
+          </filter>
+        ))}
+      </defs>
+      <g mask={`url(#${id}-m)`}>
+        {FIELDS.map((f, i) => <g key={i} filter={`url(#${id}-f${i})`}><path d={f.d} fill={f.fill} /></g>)}
+      </g>
+    </svg>
+  );
+}
+
+const MARKS: Record<Maker, (props: LogoProps) => React.ReactNode> = { claude: ClaudeLogo, openai: OpenAILogo, google: AntigravityLogo };
+/** The mark of a maker. Anything else draws Claude's, as it always did. */
 export function MakerLogo({ maker, ...props }: LogoProps & { maker: Maker }) {
-  return maker === 'openai' ? <OpenAILogo {...props} /> : <ClaudeLogo {...props} />;
+  const Logo = MARKS[maker] ?? ClaudeLogo;
+  return <Logo {...props} />;
+}
+const CLAY = 'text-[#D97757]'; // the spark's own colour
+/** The mark of a maker in its own colour, where Canopy says whose account or tool it is: Claude's spark in its clay,
+ *  Antigravity's arch in Google's colours, OpenAI's blossom in the text colour. */
+export function BrandLogo({ maker, className, title }: LogoProps & { maker: Maker }) {
+  if (maker === 'google') return <AntigravityLogo color className={className} title={title} />;
+  return <MakerLogo maker={maker} title={title} className={cn(maker === 'claude' ? CLAY : 'text-foreground', className)} />;
 }
 /** The mark of a model's maker. */
 export function ModelLogo({ model, ...props }: LogoProps & { model: Pick<Model, 'maker'> }) {

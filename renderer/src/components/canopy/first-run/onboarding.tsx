@@ -7,6 +7,10 @@
 //    installer. No questions; a short centred list of two rows ticks itself off, then Continue.
 // 3. Your accounts: every login Canopy found, under Claude Code and under Codex. One is already picked for each (the
 //    one the tool itself uses); a click picks another, or signs in to one more through the tool's own sign-in.
+// 4. Choose other providers (optional): Antigravity, the first of them. Nothing is picked when the step opens and
+//    Continue is there from the start: going on without picking installs nothing. Picking it installs it with
+//    Google's installer (only from that click; already on the Mac, straight on), then signs in with agy's own sign-in.
+// 5. Pick your models: the four in the menu, from every maker set up by now (Antigravity's too, once signed in).
 // Then the tour, inside Canopy. Usage stats aren't asked here: they're on by default, told once in the app, with a
 // switch in Settings → Privacy (and no names are sent).
 //
@@ -14,21 +18,24 @@
 // their room was already kept, so the screen never shifts.
 //
 // Each screen runs off its own clock (`t`, ms since it opened), so any moment can be frozen and checked:
-// ?onb=you|setup|accounts opens a screen directly, ?onbt=800 holds it at 0.8 s. ?fail=1 makes the Codex install fail;
-// ?acc=none has Codex signed out.
+// ?onb=you|setup|accounts|providers|models opens a screen directly, ?onbt=800 holds it at 0.8 s. ?fail=1 makes the
+// Codex install fail; ?acc=none has Codex signed out.
 // Reduced motion jumps to the end.
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { api, type CanopyAccountView } from '@/lib/api';
 import { accountBridge } from '@/lib/canopy-account';
-import { accountLine, chooseAccount, useAccounts } from '@/lib/accounts';
+import { accountLine, chooseAccount, signInFolders, useAccounts } from '@/lib/accounts';
 import { addProblem } from '@/lib/account-rules';
 import { openSignIn } from '@/lib/signin';
 import { loadModels } from '@/lib/engines';
+import { installProgress, pickProvider, providerHelper, providerLine, type ProviderPhase } from '@/lib/agy-rules';
+import { clearInstall, dismissAgySignIn, installAntigravity, noteEnv, signInToAntigravity, useAgy, useInlineAgySignIn } from '@/lib/antigravity';
 import { arrangeModels, useAllModels } from '@/lib/models';
 import type { Model as MenuModel } from '@/lib/model-rules';
 import { useStore } from '@/lib/store';
+import { ENGINES, ENGINE_IDS, makerOf, type Engine } from '@/lib/engine-registry';
 import { ArrowRightIcon, CheckIcon } from 'lucide-react';
-import { ClaudeLogo, OpenAILogo } from '@/components/canopy/maker-logo';
+import { BrandLogo } from '@/components/canopy/maker-logo';
 import { cn } from '@/lib/utils';
 
 // Switches for looking at one screen in the UI harness: ?onb=setup|accounts opens a screen; ?onbt=<ms> freezes its
@@ -129,11 +136,11 @@ function Page({ t, title, line, children, footer, footerShow }: { t: number; tit
       <div className="m-auto flex h-[620px] w-full max-w-[720px] shrink-0 flex-col rounded-[20px] border border-hairline bg-card/85 px-10 pb-9 pt-10 shadow-[0_30px_80px_-40px_rgba(0,0,0,0.18)] backdrop-blur-md"
         style={{ opacity: card, transform: `scale(${mix(0.985, 1, card)})` }}>
         <div style={{ opacity: head, transform: `translateY(${(1 - head) * 6}px)` }}>
-          <h1 className="h-[34px] text-[26px] font-semibold leading-[34px] tracking-[-0.025em]">{title}</h1>
-          <p className="mt-1.5 h-[22px] text-[14.5px] leading-[22px] text-foreground/50">{line}</p>
+          <h1 data-m="heading" className="h-[34px] text-[26px] font-semibold leading-[34px] tracking-[-0.025em]">{title}</h1>
+          <p data-m="line" className="mt-1.5 h-[22px] text-[14.5px] leading-[22px] text-foreground/50">{line}</p>
         </div>
         <div className="mt-8 min-h-0" style={{ opacity: body, transform: `translateY(${(1 - body) * 6}px)` }}>{children}</div>
-        <div className="mt-auto flex h-11 shrink-0 items-center gap-4 transition-opacity duration-500" style={{ opacity: footerShow, pointerEvents: footerShow > 0.5 ? 'auto' : 'none' }}>{footer}</div>
+        <div data-m="footer" className="mt-auto flex h-11 shrink-0 items-center gap-4 transition-opacity duration-500" style={{ opacity: footerShow, pointerEvents: footerShow > 0.5 ? 'auto' : 'none' }}>{footer}</div>
       </div>
     </div>
   );
@@ -147,10 +154,8 @@ function PrimaryButton({ children, onClick }: { children: React.ReactNode; onCli
   );
 }
 
-const LOGO = {
-  claude: <ClaudeLogo className="size-[18px] text-[#D97757]" />,
-  codex: <OpenAILogo className="size-[18px] text-foreground" />,
-};
+// A maker's mark in its own colour: Claude's in its clay, Antigravity's in Google's colours, OpenAI's in the text colour.
+const logo = (engine: Engine) => <BrandLogo maker={makerOf(engine)} className="size-[18px]" />;
 
 
 // ---------- 1b. Your Canopy account ----------
@@ -235,8 +240,11 @@ function AboutYou({ onNext }: { onNext: () => void }) {
 
 // ---------- 2. Setting things up ----------
 
+// The tools Canopy sets up here: Claude Code and Codex (never Antigravity, which you install yourself).
+const SETUP = ENGINE_IDS.filter((e) => ENGINES[e].setup);
+
 // What the mock plays: Claude Code is already on this Mac; Codex isn't, so Canopy installs it.
-type Step = { id: 'claude' | 'codex'; name: string; findAt: number; installAt?: number; doneAt: number; version: string };
+type Step = { id: Engine; name: string; findAt: number; installAt?: number; doneAt: number; version: string };
 const STEPS: Step[] = [
   { id: 'claude', name: 'Claude Code', findAt: 900, doneAt: 900, version: '2.1.325' },
   { id: 'codex', name: 'Codex', findAt: 1300, installAt: 1300, doneAt: 4300, version: '0.98.0' },
@@ -257,16 +265,17 @@ function stepState(st: Step, t: number, retriedAt: number | null) {
 // with its maker's own installer, one at a time. Null in the design harness, which plays the sample above instead.
 type SetupRow = { kind: 'looking' | 'installing' | 'done' | 'failed'; title: string; line: string; progress?: number };
 const versionOf = (v: string | null | undefined) => v?.match(/\d+\.\d+(\.\d+)?/)?.[0] ?? null;
-function useRealSetup(): { rows: Record<'claude' | 'codex', SetupRow>; retry: (e: 'claude' | 'codex') => void } | null {
+function useRealSetup(): { rows: Partial<Record<Engine, SetupRow>>; retry: (e: Engine) => void } | null {
   const real = typeof api?.recheck === 'function' && typeof api?.setup?.install === 'function';
   const looking: SetupRow = { kind: 'looking', title: 'Looking…', line: 'Checking your Mac' };
-  const [rows, setRows] = useState<Record<'claude' | 'codex', SetupRow>>({ claude: looking, codex: looking });
-  const set = (e: 'claude' | 'codex', r: SetupRow) => setRows((all) => ({ ...all, [e]: r }));
-  const installOne = async (e: 'claude' | 'codex') => {
+  const [rows, setRows] = useState<Partial<Record<Engine, SetupRow>>>(() => Object.fromEntries(SETUP.map((e) => [e, looking])));
+  const set = (e: Engine, r: SetupRow) => setRows((all) => ({ ...all, [e]: r }));
+  const installOne = async (e: Engine) => {
     set(e, { kind: 'installing', title: 'Installing…', line: 'Not on your Mac yet' });
     const r = await api.setup!.install(e).catch((err) => ({ error: String(err?.message ?? err) }));
     if ('error' in r) { set(e, { kind: 'failed', title: 'Couldn’t Install', line: r.error }); return; }
-    const v = versionOf(e === 'claude' ? r.env.version : r.env.codexVersion);
+    noteEnv(r.env);
+    const v = versionOf(r.env[ENGINES[e].versionKey]);
     set(e, { kind: 'done', title: 'Ready', line: v ? `Installed · ${v}` : 'Installed' });
   };
   useEffect(() => {
@@ -274,11 +283,12 @@ function useRealSetup(): { rows: Record<'claude' | 'codex', SetupRow>; retry: (e
     let here = true;
     (async () => {
       const env = await api.recheck().catch(() => null);
+      noteEnv(env); // whether Antigravity is here too, for Choose Other Providers (it is never installed here)
       if (!here || !env) return;
-      const missing: ('claude' | 'codex')[] = [];
-      for (const e of ['claude', 'codex'] as const) {
-        const found = e === 'claude' ? env.claudePath : env.codexPath;
-        const v = versionOf(e === 'claude' ? env.version : env.codexVersion);
+      const missing: Engine[] = [];
+      for (const e of SETUP) {
+        const found = env[ENGINES[e].pathKey];
+        const v = versionOf(env[ENGINES[e].versionKey]);
         if (found) set(e, { kind: 'done', title: 'Ready', line: v ? `Already on your Mac · ${v}` : 'Already on your Mac' });
         else missing.push(e);
       }
@@ -294,7 +304,7 @@ function Setup({ onNext }: { onNext: () => void }) {
   const [t] = useClock(run);
   const [retriedAt, setRetriedAt] = useState<number | null>(null);
   const real = useRealSetup();
-  const states: SetupRow[] = real ? STEPS.map((st) => real.rows[st.id]) : STEPS.map((st) => stepState(st, t, retriedAt));
+  const states: SetupRow[] = real ? STEPS.map((st) => real.rows[st.id]!) : STEPS.map((st) => stepState(st, t, retriedAt));
   const allDone = states.every((x) => x.kind === 'done');
   const anyFailed = states.some((x) => x.kind === 'failed');
   const doneAt = Math.max(...STEPS.map((st) => (st.installAt && retriedAt != null ? retriedAt + st.doneAt - st.installAt : st.doneAt)));
@@ -313,7 +323,7 @@ function Setup({ onNext }: { onNext: () => void }) {
             const x = states[i];
             return (
               <div key={st.id} className="relative flex h-[74px] items-center gap-3.5 border-t border-foreground/[0.07] last:border-b">
-                <span className="flex size-9 shrink-0 items-center justify-center rounded-[10px] bg-foreground/[0.06]">{LOGO[st.id]}</span>
+                <span className="flex size-9 shrink-0 items-center justify-center rounded-[10px] bg-foreground/[0.06]">{logo(st.id)}</span>
                 <div className="min-w-0 flex-1">
                   <div className="text-[14.5px] font-medium text-foreground/90">{st.name}</div>
                   <div className={cn('mt-0.5 truncate text-[13px]', x.kind === 'failed' ? 'text-foreground/75' : 'text-foreground/45')}>{x.kind === 'failed' ? (real ? x.line : 'Couldn’t install it. Check your connection.') : x.kind === 'installing' ? 'Installing…' : x.line}</div>
@@ -346,7 +356,7 @@ function Setup({ onNext }: { onNext: () => void }) {
 // with ?acc=none, nobody signed in). Signing in is played as: the tool's own page opens in the browser, then the new
 // account appears in the same cell.
 type Account = { id: string; title: string; line: string };
-type Maker = { id: 'claude' | 'codex'; name: string; found: Account[]; added: Account };
+type Maker = { id: Engine; name: string; found: Account[]; added: Account };
 const NONE = PARAMS.get('acc') === 'none';
 const MAKERS: Maker[] = [
   { id: 'claude', name: 'Claude Code',
@@ -356,6 +366,8 @@ const MAKERS: Maker[] = [
     found: NONE ? [] : [{ id: 'x-plus', title: 'ChatGPT Plus', line: 'alex@example.com' }],
     added: { id: 'x-plus', title: 'ChatGPT Plus', line: 'alex@example.com' } },
 ];
+// Whose plan each tool signs in with, and the desktop app (api.setup.apps) that usually means you have one.
+const PLAN: Partial<Record<Engine, { name: string; app?: 'claude' | 'chatgpt' }>> = { claude: { name: 'Claude', app: 'claude' }, codex: { name: 'ChatGPT', app: 'chatgpt' } };
 // Both columns have the same number of rows: the most accounts either maker has. A column with fewer leaves its
 // cells empty. Signing in to one more is a link under each column, outside the table; the new account takes the
 // column's first empty cell, or opens a new row that grows in (and Continue, pinned at the bottom, stays put).
@@ -398,9 +410,8 @@ function Accounts({ onNext }: { onNext: () => void }) {
     if (!live) return null;
     const engine = MAKERS[i].id;
     if (live.list.some((a) => a.engine === engine && a.kind === 'plan')) return null;
-    if (engine === 'claude' && apps.claude) return { title: 'Use Your Claude Plan', line: 'You have the Claude app. Sign in once to use your plan here.' };
-    if (engine === 'codex' && apps.chatgpt) return { title: 'Use Your ChatGPT Plan', line: 'You have the ChatGPT app. Sign in once to use your plan here.' };
-    return null;
+    const plan = PLAN[engine];
+    return plan?.app && apps[plan.app] ? { title: `Use Your ${plan.name} Plan`, line: `You have the ${plan.name} app. Sign in once to use your plan here.` } : null;
   };
   const signIn = async (i: number) => {
     if (picks[i].signing) return;
@@ -415,7 +426,7 @@ function Accounts({ onNext }: { onNext: () => void }) {
     if (!live.list.some((a) => a.engine === engine)) { void openSignIn(engine); return; } // nobody signed in: the tool's own sign-in
     set(i, { signing: true });
     let r = null;
-    try { r = (await (engine === 'codex' ? api.codexFolders?.add() : api.accountFolders?.add('plan'))) ?? null; } catch { r = null; }
+    try { r = (await signInFolders(engine)?.add()) ?? null; } catch { r = null; }
     set(i, { signing: false });
     const why = addProblem(r);
     if (why) setProblem((p) => p.map((x, j) => (j === i ? why : x)));
@@ -450,7 +461,7 @@ function Accounts({ onNext }: { onNext: () => void }) {
       <span className="size-[18px] shrink-0 rounded-full border border-dashed border-foreground/20" />
       <div className="min-w-0 flex-1">
         <div className="text-[14px] text-foreground/90">Not Signed In</div>
-        <div className="mt-0.5 truncate text-[12.5px] text-foreground/45">{picks[i].signing ? 'Finish in your browser…' : MAKERS[i].id === 'codex' ? 'Use your ChatGPT plan or an API key.' : 'Use your Claude plan or an API key.'}</div>
+        <div className="mt-0.5 truncate text-[12.5px] text-foreground/45">{picks[i].signing ? 'Finish in your browser…' : `Use your ${PLAN[MAKERS[i].id]?.name ?? 'Claude'} plan or an API key.`}</div>
       </div>
     </div>
   );
@@ -486,13 +497,132 @@ function Accounts({ onNext }: { onNext: () => void }) {
       <div className="-mr-2 flex max-h-[380px] flex-col gap-6 overflow-y-auto overflow-x-hidden pr-2 pb-6 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [mask-image:linear-gradient(to_bottom,#000_calc(100%-28px),transparent)]">
         {MAKERS.map((m, i) => (
           <section key={m.id} className="flex flex-col gap-2">
-            <div className="flex items-center gap-2 px-1 pb-0.5 text-[13px] font-medium text-foreground/55" style={appear(n++)}>{LOGO[m.id]}{m.name}</div>
+            <div className="flex items-center gap-2 px-1 pb-0.5 text-[13px] font-medium text-foreground/55" style={appear(n++)}>{logo(m.id)}{m.name}</div>
             {(lists[i].length ? lists[i] : [null]).map((a, r) => (
               <div key={a?.id ?? 'none'} style={appear(n++)}><Grow fresh={r >= startRows}>{a ? accountCell(i, a) : noneCell(i)}</Grow></div>
             ))}
             <div style={appear(n++)}>{addCell(i)}</div>
           </section>
         ))}
+      </div>
+    </Page>
+  );
+}
+
+// ---------- 4. Choose other providers ----------
+// Optional, on the card the steps before it sit on, with the heading and Continue in the same places. One row per
+// provider, Antigravity the first; the list is built for more, each a row of the same shape. Nothing is picked when
+// the step opens, and Continue is there from the start: going on without picking downloads nothing.
+// Picking the row walks it through, in the row itself: Google's installer downloads (a bar along the row's foot, as
+// Setup's), then the row offers "Sign In with Google" (agy's own sign-in: the browser opens, and its sheet with it),
+// then it says which plan it is ("Signed in · Google AI Pro"), never an address. Already on this Mac: no download,
+// straight to the sign-in. A download that fails: Try Again in the row, and "You can finish this later in Settings."
+// Every part that comes and goes (the bar, the button, the second line) has its room kept from the start, so nothing
+// on the card moves; what arrives fades in where it stands.
+
+function Check({ on }: { on: boolean }) {
+  return (
+    <span aria-hidden className={cn('flex size-[18px] shrink-0 items-center justify-center rounded-[5px] border transition-colors duration-200', on ? 'border-foreground bg-foreground' : 'border-foreground/25')}>
+      <CheckIcon className={cn('size-3 text-background transition-opacity duration-200', on ? 'opacity-100' : 'opacity-0')} strokeWidth={3} />
+    </span>
+  );
+}
+const spinner = <span className="size-4 shrink-0 animate-spin rounded-full border-[1.5px] border-foreground/15 border-t-foreground/70" />;
+
+/** Where Antigravity's row stands, from what main says (the install, agy's sign-in) and whether it was picked. */
+function useProvider() {
+  const agy = useAgy();
+  // The row is where this sign-in is shown (the mock has no sheet over the card): it says it waits, and how it ended.
+  useInlineAgySignIn();
+  const ended = agy.login?.mode !== 'code' && (agy.login?.phase === 'done' || agy.login?.phase === 'failed');
+  useEffect(() => { if (ended) void dismissAgySignIn(); }, [ended]);
+  const [picked, setPicked] = useState(false);
+  const [found, setFound] = useState(false); // it was on this Mac before it was picked
+  const installed = !!agy.path;
+  const login = agy.login?.phase ?? 'idle';
+  const signedIn = (agy.login?.signedIn ?? agy.signedIn) === true;
+  const { install } = agy;
+  const unpacking = install.phase === 'installing' && install.total != null && install.done >= install.total;
+  const phase: ProviderPhase = !picked ? 'off'
+    : install.phase === 'installing' ? (unpacking ? 'unpacking' : 'installing')
+    : install.phase === 'failed' && !installed ? 'failed'
+    : signedIn && login !== 'starting' && login !== 'waiting' ? 'done'
+    : login === 'starting' || login === 'waiting' || login === 'checking' ? 'waiting'
+    : installed ? 'signin' : 'failed';
+  const pick = () => {
+    const next = pickProvider(phase, installed);
+    if (next === 'off') { setPicked(false); return; }
+    if (next === phase) return;
+    setPicked(true);
+    setFound(installed);
+    if (!installed) { clearInstall(); void installAntigravity(); } // only ever from this click
+  };
+  const retry = () => { clearInstall(); void installAntigravity(); };
+  const line = providerLine(phase, { version: agy.version, plan: agy.login?.plan ?? agy.plan, found, done: install.done, total: install.total });
+  return { phase, line, pick, retry, signIn: () => { void signInToAntigravity(); }, progress: installProgress(install.done, install.total) };
+}
+
+function ProviderRow({ phase, line, progress, t, onPick, onSignIn, onRetry, style }: {
+  phase: ProviderPhase; line: string; progress: number | null; t: number;
+  onPick: () => void; onSignIn: () => void; onRetry: () => void; style?: React.CSSProperties;
+}) {
+  const on = phase !== 'off';
+  const installing = phase === 'installing' || phase === 'unpacking';
+  const slot = phase === 'signin' || phase === 'waiting' ? 'button' : phase;
+  // A click on a row that is not signed in yet takes it back; waiting on the browser, or signed in, it stays.
+  const click = () => { if (phase !== 'waiting' && phase !== 'done') onPick(); };
+  return (
+    <div role="checkbox" aria-checked={on} aria-label="Antigravity" tabIndex={0} data-m="tile" style={{ ...style, height: 76 }}
+      onClick={click} onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === ' ' || e.key === 'Enter')) { e.preventDefault(); click(); } }}
+      className={cn('relative flex w-full cursor-default items-center gap-3.5 rounded-xl border px-4 text-left outline-none transition-[background-color,border-color] duration-200 focus-visible:ring-1 focus-visible:ring-foreground/25',
+        on ? 'border-foreground/[0.18] bg-foreground/[0.06]' : 'border-foreground/[0.06] bg-foreground/[0.025] hover:border-foreground/[0.1] hover:bg-foreground/[0.045]')}>
+      <Check on={on} />
+      <span className="flex size-9 shrink-0 items-center justify-center rounded-[10px] bg-foreground/[0.06] text-foreground"><BrandLogo maker="google" className="size-[18px]" /></span>
+      <div className="min-w-0 flex-1">
+        <div className="text-[14.5px] font-medium text-foreground/90">Antigravity</div>
+        <div data-m="tile-line" className={cn('mt-0.5 h-[18px] truncate text-[13px] leading-[18px]', phase === 'failed' || phase === 'done' ? 'text-foreground/75' : 'text-foreground/45')}>
+          {/* The line fades when it says something new, not as the download counts up. */}
+          <span key={phase} className="enter-fade">{line}</span>
+        </div>
+      </div>
+      {/* The right end keeps the width of its widest content, the sign-in button, whatever it holds now. */}
+      <div data-m="slot" className="flex h-9 w-[176px] shrink-0 items-center justify-end" onClick={(e) => e.stopPropagation()}>
+        <div key={slot} className="enter-fade flex h-full w-full items-center justify-end">
+          {(phase === 'signin' || phase === 'waiting') && (
+            <button type="button" onClick={onSignIn} data-m="signin"
+              className="inline-flex h-9 w-full items-center justify-center gap-2 rounded-lg border border-border bg-card text-[13.5px] font-medium text-foreground transition-opacity hover:opacity-90">
+              {phase === 'waiting' ? <>{spinner}Waiting for Google…</> : 'Sign In with Google'}
+            </button>
+          )}
+          {phase === 'failed' && (
+            <button type="button" onClick={onRetry} className="whitespace-nowrap rounded-md bg-foreground/[0.08] px-2.5 py-1 text-[12.5px] text-foreground/85 hover:bg-foreground/[0.12]">Try Again</button>
+          )}
+        </div>
+      </div>
+      {/* The download's bar, along the row's foot under the words, as Setup's. Its room is always there. */}
+      <div className="absolute bottom-[9px] left-[98px] right-4 h-[3px] overflow-hidden rounded-full bg-foreground/[0.08] transition-opacity duration-300" style={{ opacity: installing ? 1 : 0 }}>
+        {/* Being put in place, or an installer that has not said how far it is: a short bar sweeps instead. */}
+        {phase === 'unpacking' || (phase === 'installing' && progress == null)
+          ? <div className="h-full w-[30%] rounded-full bg-foreground/70" style={{ transform: `translateX(${((t / 1400) % 1.3 - 0.3) * 333}%)` }} />
+          : <div className="h-full rounded-full bg-foreground/70 transition-[width] duration-300" style={{ width: `${8 + (installing || phase === 'failed' ? progress ?? 0 : 0) * 92}%` }} />}
+      </div>
+    </div>
+  );
+}
+
+function Providers({ onNext }: { onNext: () => void }) {
+  const [t] = useClock(0);
+  const agy = useProvider();
+  const helper = providerHelper(agy.phase);
+  const appear = (n: number) => { const k = easeOut(span(t, 200 + n * 70, 620 + n * 70)); return { opacity: k, transform: `translateY(${(1 - k) * 8}px)` }; };
+  return (
+    <Page t={t} title="Choose Other Providers" line="Add another maker’s agent beside Claude Code and Codex."
+      footerShow={easeOut(span(t, 450, 950))} footer={<>
+        <span data-m="continue"><PrimaryButton onClick={onNext}>Continue</PrimaryButton></span>
+        <span data-m="helper" className="text-[13px] text-foreground/40"><span key={helper} className="enter-fade">{helper}</span></span>
+      </>}>
+      <div className="flex flex-col gap-2">
+        <ProviderRow phase={agy.phase} line={agy.line} progress={agy.progress} t={t} style={appear(0)} onPick={agy.pick} onSignIn={agy.signIn} onRetry={agy.retry} />
       </div>
     </Page>
   );
@@ -508,7 +638,7 @@ function Accounts({ onNext }: { onNext: () => void }) {
 const MENU = 4;
 const MakerMark = ({ m, size = 16 }: { m: MenuModel; size?: number }) => (
   <span className="flex shrink-0 [&_svg]:size-full" style={{ width: size, height: size }}>
-    {m.maker === 'claude' ? <ClaudeLogo className="text-[#D97757]" /> : <OpenAILogo className="text-foreground" />}
+    <BrandLogo maker={m.maker} />
   </span>
 );
 
@@ -758,7 +888,7 @@ function Replay({ onClick }: { onClick: () => void }) {
   );
 }
 
-const SCREENS = ['hello', 'you', 'setup', 'accounts', 'models'] as const;
+const SCREENS = ['hello', 'you', 'setup', 'accounts', 'providers', 'models'] as const;
 type Screen = (typeof SCREENS)[number];
 const START: Screen = (SCREENS as readonly string[]).includes(PARAMS.get('onb') ?? '') ? (PARAMS.get('onb') as Screen) : 'hello';
 
@@ -781,7 +911,8 @@ export default function Onboarding({ onFinish, design = true }: { onFinish?: () 
         {screen === 'hello' && <Hello onNext={() => go(hasAccount ? 'you' : 'setup')} />}
         {screen === 'you' && <AboutYou onNext={() => go('setup')} />}
         {screen === 'setup' && <Setup onNext={() => go('accounts')} />}
-        {screen === 'accounts' && <Accounts onNext={() => go('models')} />}
+        {screen === 'accounts' && <Accounts onNext={() => go('providers')} />}
+        {screen === 'providers' && <Providers onNext={() => go('models')} />}
         {screen === 'models' && <Models onNext={() => (onFinish ? onFinish() : go('hello'))} />}
       </div>
       {design && screen !== 'hello' && (

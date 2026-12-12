@@ -1,5 +1,6 @@
-// Installing Claude Code and Codex for someone who doesn't have them, with each maker's own installer, so onboarding's
-// "Setting Things Up" can get both ready without asking anything. Canopy never ships either tool itself.
+// Installing Claude Code, Codex and Antigravity for someone who doesn't have them, with each maker's own installer, so
+// onboarding's "Setting Things Up" can get Claude Code and Codex ready without asking anything. Canopy never ships a
+// tool itself. Antigravity is installed only when a person clicks for it: onboarding's automatic loop never asks.
 //
 // Each tool has routes, tried in order until one gives a tool that runs:
 //
@@ -8,21 +9,26 @@
 //   codex    1. OpenAI's installer (install.sh on Codex's GitHub releases): needs nothing but curl. It downloads the
 //               build for this Mac (Apple silicon or Intel) and checks it against the release's checksums
 //            2. Homebrew's cask, when Homebrew is there      3. npm's global package, when npm is there
+//   antigravity  Google's installer (antigravity.google/cli/install.sh): needs nothing but curl. It downloads the
+//               build for this Mac, checks it against Google's checksum and puts `agy` in ~/.local/bin. Its own
+//               setup (`agy install`) may add that folder to the shell's PATH, or only say to: Canopy looks in
+//               ~/.local/bin either way (findAgy). Google offers no other way.
 //
 // A maker's installer is downloaded to a file first (so a broken download can never run half a script), with curl's
 // own retries, and is tried twice before moving on. A route only counts once the tool it installed answers
 // `--version`: an installer that says it worked but left nothing that runs goes on to the next route. Updates are
-// Claude Code's and Codex's own (`claude update`, `codex update`), which know how they were installed.
+// each tool's own (`claude update`, `codex update`, `agy update`), which know how they were installed.
 //
 // Each runs in the login shell's environment (the PATH the person's own Terminal has), with no prompt to answer, and
 // is given up after ten minutes. What comes back is { ok, via } or { error } in words a person can read, with the last
 // lines of output for the log. Nothing here decides *whether* to install: the window asks only for a tool that the
-// environment check did not find.
+// environment check did not find. An engine with no routes here has no way to be installed.
 import { execFile, spawn } from 'node:child_process';
 import { access } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { ENGINES, isEngine } from './core/engines.mjs';
 
 const LIMIT_MS = 10 * 60_000;
 const TRIES = 2; // a maker's own installer: once more after a failure, before the next route
@@ -42,17 +48,21 @@ const ROUTES = {
     { cmd: 'brew install --cask codex', via: 'Homebrew', needs: 'brew' },
     { cmd: 'npm install -g @openai/codex', via: 'npm', needs: 'npm' },
   ],
+  antigravity: [
+    { cmd: script('https://antigravity.google/cli/install.sh'), via: 'Google’s installer', tries: TRIES },
+  ],
 };
 
 /** What a person could run themselves, in Terminal, when every route failed. */
 export const MANUAL = {
   claude: 'curl -fsSL https://claude.ai/install.sh | bash',
   codex: 'curl -fsSL https://github.com/openai/codex/releases/latest/download/install.sh | sh',
+  antigravity: 'curl -fsSL https://antigravity.google/cli/install.sh | bash',
 };
 
 /** The routes this Mac can take for a tool, in order: the maker's installer always, Homebrew and npm when there. */
 export async function installRoutes(engine, env, exists = onPath) {
-  const all = ROUTES[engine];
+  const all = Object.hasOwn(ROUTES, engine) ? ROUTES[engine] : null;
   if (!all) return [];
   const out = [];
   for (const r of all) if (!r.needs || await exists(r.needs, env)) out.push(r);
@@ -75,8 +85,9 @@ async function onPath(bin, env) {
 
 /** Does the tool now run? Its first copy in `searchDirs` answers `--version`. Never throws. */
 export async function toolRuns(engine, env) {
+  if (!isEngine(engine)) return false;
   for (const dir of searchDirs(env)) {
-    const bin = path.join(dir, engine);
+    const bin = path.join(dir, ENGINES[engine].bin);
     try { await access(bin, constants.X_OK); } catch { continue; }
     const ok = await new Promise((resolve) => execFile(bin, ['--version'], { env, timeout: 30_000 }, (err) => resolve(!err)));
     if (ok) return true;
@@ -86,7 +97,7 @@ export async function toolRuns(engine, env) {
 
 /**
  * Installs one tool, trying its routes in order until one leaves a tool that runs.
- * @param {'claude' | 'codex'} engine
+ * @param {import('./core/engines.mjs').EngineId} engine
  * @param {{ env: Record<string,string>, log?: (m: string) => void, run?: typeof runShell, exists?: typeof onPath, runs?: typeof toolRuns }} deps
  */
 export async function install(engine, { env, log = () => {}, run = runShell, exists = onPath, runs = toolRuns }) {

@@ -615,13 +615,13 @@ test('a chat has look from its first turn when the host can take screenshots, an
   await s.warm();
   // Before Code Mode's server, which comes and goes: look's place among the tools never moves during a chat.
   // (canopy_chats is read_chat's server, read-chat.mjs, and canopy_task is task's, task-tool.mjs: always there too.)
-  assert.deepEqual(Object.keys(fake.current.options.mcpServers), ['visualize', 'canopy_look', 'canopy_chats', 'canopy_task', 'canopy']);
+  assert.deepEqual(Object.keys(fake.current.options.mcpServers), ['visualize', 'canopy_look', 'canopy_chats', 'canopy_task', 'canopy_preview', 'canopy']);
   const mine = fake.current.options.mcpServers.canopy_look;
   assert.deepEqual([mine.type, mine.name], ['sdk', 'canopy_look']);
   await s.set('codeMode', false);
   await s.set('codeMode', true);
   const payloads = fake.current.calls.filter((c) => c.method === 'setMcpServers').map((c) => c.args[0]);
-  assert.deepEqual(payloads.map((p) => Object.keys(p)), [['visualize', 'canopy_look', 'canopy_chats', 'canopy_task'], ['visualize', 'canopy_look', 'canopy_chats', 'canopy_task', 'canopy']]);
+  assert.deepEqual(payloads.map((p) => Object.keys(p)), [['visualize', 'canopy_look', 'canopy_chats', 'canopy_task', 'canopy_preview'], ['visualize', 'canopy_look', 'canopy_chats', 'canopy_task', 'canopy_preview', 'canopy']]);
   assert.ok(payloads.every((p) => p.canopy_look === mine), 'one server for the life of the process');
   // The tool reaches the backend the host gave.
   const r = await mine.instance._registeredTools.look.handler({ url: 'http://localhost:3000/' }, {});

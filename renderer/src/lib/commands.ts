@@ -10,8 +10,9 @@
 import { toast } from 'sonner';
 import { api, type Engine } from './api';
 import { choices } from './choices';
-import { effortStops, findModel, otherMaker } from './engine-rules';
-import { claudeChatsOnly, claudeRows, codexRow, openaiRows } from './engines';
+import { otherEngines } from './engine-registry';
+import { effortStops, findModel } from './engine-rules';
+import { chatRow, claudeChatsOnly, claudeRows, engineRows } from './engines';
 import { store as mainStore, type Store } from './store';
 import { feature, setting } from './telemetry';
 import { ui } from './ui';
@@ -25,7 +26,7 @@ const TERMINAL = new Set([
   'config', 'settings', 'login', 'logout', 'doctor', 'checkup', 'agents', 'hooks', 'memory', 'plugin', 'plugins', 'skills',
   'output-style', 'keybindings', 'terminal-setup', 'ide', 'install-github-app', 'install-slack-app', 'privacy-settings',
   'sandbox', 'add-dir', 'rewind', 'checkpoint', 'undo', 'export', 'tasks', 'bashes', 'todos', 'release-notes', 'upgrade',
-  'feedback', 'bug', 'copy', 'statusline', 'remote-control', 'rc', 'teleport', 'tp', 'workflows',
+  'feedback', 'bug', 'copy', 'statusline', 'teleport', 'tp', 'workflows',
 ]);
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const MODE_ALIASES: Record<string, string> = {
@@ -34,15 +35,18 @@ const MODE_ALIASES: Record<string, string> = {
 };
 
 /** The model a typed name means, whose it is, and what to call it. The chat's own maker is looked in first, then the
- *  other, so a name both makers have means the one you are on. No match: the name as typed, for this chat's maker. */
+ *  others, so a name two makers have means the one you are on. No match: the name as typed, for this chat's maker. */
 function resolveModel(arg: string, store: Store): { value: string; engine: Engine; label: string } {
   const mine = store.meta.engine;
   if (arg.trim().toLowerCase() === 'default') return { value: '', engine: mine, label: 'the default model' };
-  const claude = claudeRows(store.meta), openai = openaiRows();
-  const hit = mine === 'codex' ? findModel(arg, openai, claude) : findModel(arg, claude, openai);
-  if (!hit) return { value: arg.trim(), engine: mine, label: mine === 'codex' ? arg.trim() : modelLabel(store.meta, arg.trim()) };
-  const engine = hit.mine ? mine : otherMaker(mine);
-  return { value: hit.row.value, engine, label: engine === 'codex' ? hit.row.displayName || hit.row.value : modelLabel(store.meta, hit.row.value) };
+  // Claude's rows are the chat's own, and named the way its chip names them; every other maker's are main's, by their own names.
+  const rowsOf = (e: Engine): { value: string; displayName?: string; description?: string }[] => (e === 'claude' ? claudeRows(store.meta) : engineRows(e));
+  const label = (e: Engine, value: string, shown?: string) => (e === 'claude' ? modelLabel(store.meta, value) : shown || value);
+  for (const engine of [mine, ...otherEngines(mine)]) {
+    const hit = findModel(arg, rowsOf(engine), []);
+    if (hit) return { value: hit.row.value, engine, label: label(engine, hit.row.value, hit.row.displayName) };
+  }
+  return { value: arg.trim(), engine: mine, label: label(mine, arg.trim()) };
 }
 
 /** Returns true if the command was handled natively (don't send it to Claude Code). */
@@ -62,9 +66,9 @@ export function runCommand(text: string, ctx: { cwd: string | null; store?: Stor
     case 'effort': {
       const a = arg.toLowerCase();
       if (!a || a === 'status') emit('canopy:open-menu', 'model');
-      else if (store.meta.engine === 'codex' && !['auto', 'default', 'reset'].includes(a)) {
-        // An OpenAI chat: the levels are the model's own. Its "ultra" is one of them; ultracode is Claude Code's.
-        const stops = effortStops(codexRow(store.meta));
+      else if (store.meta.engine !== 'claude' && !['auto', 'default', 'reset'].includes(a)) {
+        // A chat on another engine (OpenAI's): the levels are the model's own. Its "ultra" is one of them; ultracode is Claude Code's.
+        const stops = effortStops(chatRow(store.meta.engine, store.meta));
         if (a.startsWith('ultracode')) claudeChatsOnly(store.meta);
         else if (stops.includes(a)) control('effort', a);
         else toast.error(stops.length ? `“${arg}” isn’t an effort level on this model. Try ${stops.join(', ')}.` : 'This model has no effort levels.');
@@ -97,10 +101,9 @@ export function runCommand(text: string, ctx: { cwd: string | null; store?: Stor
       setMode('plan', store);
       if (arg) return false; // "/plan <task>": switch to plan mode, then send the task as a normal message
       return true;
-    case 'context': case 'cost': case 'stats':
+    case 'context': case 'cost': case 'stats': case 'status':
       ui.openTab('stats'); return true;
-    case 'usage': ui.openTab('usage'); return true; // the account in use: its plan's limits, or what it has spent
-    case 'status': ui.openChatMenu(); return true;
+    case 'usage': emit('canopy:usage'); return true;
     case 'mcp': if (!arg) { ui.openSettings('connectors'); return true; } break;
     case 'diff': ui.openTab('changes'); return true;
     case 'rename':
@@ -110,7 +113,32 @@ export function runCommand(text: string, ctx: { cwd: string | null; store?: Stor
         toast(`Renamed to “${arg}”`);
       } else toast('Send a message first, then use /rename <title>.');
       return true;
-    case 'theme': ui.openSettings(); return true;
+    case 'remote-control': case 'rc': {
+      // This same chat on claude.ai/code and in the Claude app. Claude Code keeps the link while the chat is open.
+      if (claudeChatsOnly(store.meta)) return true;
+      const off = /^(off|stop|disable)$/i.test(arg);
+      if (!store.meta.sessionId) { toast('Send a message first, then use /rc.'); return true; }
+      feature(off ? 'remote_control_off' : 'remote_control_on');
+      store.remoteControl(!off, arg && !off ? arg : undefined).then((r) => {
+        if (!r.ok) {
+          // Claude Code's own wording points at `claude auth login`; in Canopy the sign-in lives in Settings.
+          const why = r.code === 'no-session' ? 'Send a message first, then use /rc.'
+            : /subscription|claude\.ai account|not signed in/i.test(r.message ?? '') ? 'Remote Control needs a Claude subscription sign-in. Add one in Settings → Accounts.'
+            : r.message || 'Couldn’t turn on Remote Control.';
+          toast.error(why, { id: 'remote-control' });
+          return;
+        }
+        if (off) { toast('Remote Control is off for this chat.', { id: 'remote-control' }); return; }
+        const url = r.url;
+        toast('Remote Control is on', {
+          id: 'remote-control', duration: 10000,
+          description: 'Open this chat in the Claude app or at claude.ai/code. Type /rc off to stop.',
+          ...(url && { action: { label: 'Open', onClick: () => window.open(url, '_blank') } }),
+        });
+      });
+      return true;
+    }
+    case 'theme': emit('canopy:open-settings'); return true;
     case 'help': setTimeout(() => emit('canopy:prefill', '/')); return true; // after send() clears the box
     case 'exit': case 'quit': toast('Close the window to quit Canopy.'); return true;
   }

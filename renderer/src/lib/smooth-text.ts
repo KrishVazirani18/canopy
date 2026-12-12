@@ -28,7 +28,14 @@ export function useSmoothText(target: string, animate: boolean): { text: string;
       last = now;
       const tgt = targetRef.current;
       let cur = shownRef.current;
-      if (!tgt.startsWith(cur)) cur = tgt.slice(0, Math.min(cur.length, tgt.length));
+      // The finished message can correct or shorten a streamed draft. Publish
+      // that correction even if there are no more characters to animate.
+      if (!tgt.startsWith(cur)) {
+        shownRef.current = tgt;
+        setShown(tgt);
+        rafRef.current = 0;
+        return;
+      }
       const backlog = tgt.length - cur.length;
       if (backlog <= 0) { rafRef.current = 0; return; } // caught up: stop until more text arrives
       rafRef.current = requestAnimationFrame(tick);

@@ -24,19 +24,20 @@ import {
   useCallback,
   useContext,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
-import { Streamdown, defaultComponents, defaultRemarkPlugins, type Components, type LinkSafetyModalProps } from "streamdown";
+import { Streamdown, defaultComponents, defaultRehypePlugins, defaultRemarkPlugins, type Components, type LinkSafetyModalProps } from "streamdown";
 import { RunnableCode, RunnableReplies, SHELL_LANGS } from "@/components/canopy/run-block";
 import { plainCommand } from "@/lib/run-report";
 import { LinkConfirm, opensTrusted } from "@/components/canopy/link-confirm";
 import { ReplySources, splitSources } from "@/components/canopy/reply-sources";
 import { normalizeMath } from "@/lib/math-delimiters";
+import { ChatFolderContext } from "@/lib/pane";
 import { openReplyPath } from "@/lib/rich-reply";
-import { absoluteReplyPath, remarkVisualizeReferences } from "@/lib/visualize-reference";
+import { localReplyPath, rehypeLocalFileLinks } from "@/lib/reply-file-links";
+import { remarkVisualizeReferences } from "@/lib/visualize-reference";
 
 export type MessageProps = HTMLAttributes<HTMLDivElement> & {
   from: UIMessage["role"];
@@ -355,15 +356,12 @@ function Code(props: Record<string, unknown> & { className?: string; children?: 
 const DefaultLink = defaultComponents.a;
 function ReplyLink(props: ComponentProps<typeof DefaultLink>) {
   const { children, href } = props;
-  if (href && absoluteReplyPath(href)) {
-    let path = '';
-    try { path = decodeURIComponent(href); } catch { /* Invalid URL escape. */ }
-    if (absoluteReplyPath(path)) {
-      return <a href={href} title="⌥-click to show in Finder" onClick={(e) => {
-        e.preventDefault();
-        void openReplyPath(path, e.altKey);
-      }} onAuxClick={(e) => e.preventDefault()}>{children}</a>;
-    }
+  const path = href && localReplyPath(href);
+  if (path) {
+    return <a href={href} title="⌥-click to show in Finder" onClick={(e) => {
+      e.preventDefault();
+      void openReplyPath(path, e.altKey, e.currentTarget);
+    }} onAuxClick={(e) => e.preventDefault()}>{children}</a>;
   }
   return <DefaultLink {...props} />;
 }
@@ -383,47 +381,341 @@ export function isProse(text: string): boolean {
 
 /** Plain text blocks (diagrams, trees) that are wider than the column shrink their type to fit, down to 9px, so
  *  they read whole instead of scrolling sideways. Re-measured whenever the content or the column width changes. */
-function useFitFigures(ref: React.RefObject<HTMLDivElement | null>, content: unknown) {
-  useLayoutEffect(() => {
-    const host = ref.current?.firstElementChild as HTMLElement | null; // the wrapper is display:contents
-    if (!host) return;
+function useFitFigures(ref: React.RefObject<HTMLDivElement | null>) {
+  useEffect(() => {
+    const root = ref.current;
+    if (!root) return;
     let frame = 0;
     const fit = () => {
       frame = 0;
-      for (const pre of host.querySelectorAll<HTMLElement>('[data-streamdown="code-block"][data-language=""] pre')) {
+      const pres = root.querySelectorAll<HTMLElement>('[data-streamdown="code-block"][data-language=""] pre');
+      if (!pres.length) return;
+      for (const pre of pres) {
         const box = pre.closest<HTMLElement>('[data-streamdown="code-block-body"]');
         if (!box) continue;
-        pre.style.removeProperty("--fig-size");
         // Words, not a drawing (a draft message, a note): it wraps at full size like text. Shrinking it only made
         // tiny type that still scrolled sideways.
-        if (isProse(pre.textContent ?? "")) { pre.dataset.wrap = ""; continue; }
+        if (isProse(pre.textContent ?? "")) {
+          pre.style.removeProperty("--fig-size");
+          pre.dataset.wrap = "";
+          continue;
+        }
         delete pre.dataset.wrap;
+        pre.style.removeProperty("--fig-size");
         const pad = 32; // the body's 16px padding each side
         const room = box.clientWidth - pad, need = box.scrollWidth - pad;
         if (need > room + 1 && room > 0) pre.style.setProperty("--fig-size", `${Math.max(9, Math.floor(13 * (room / need) * 10) / 10)}px`);
       }
     };
     const soon = () => { if (!frame) frame = requestAnimationFrame(fit); };
-    fit();
+    soon();
     // Code blocks finish rendering after the text (highlighting loads lazily), and the column can change width.
-    const ro = new ResizeObserver(soon);
-    ro.observe(host);
+    const widthHost = root.parentElement ?? root;
+    let lastW = Math.round(widthHost.getBoundingClientRect().width);
+    const ro = new ResizeObserver((entries) => {
+      const w = Math.round(entries[0]?.contentRect.width ?? 0);
+      if (w === lastW) return;
+      lastW = w;
+      soon();
+    });
+    ro.observe(widthHost);
     const mo = new MutationObserver(soon);
-    mo.observe(host, { childList: true, subtree: true });
+    mo.observe(root, { childList: true, subtree: true, characterData: true });
     return () => { ro.disconnect(); mo.disconnect(); cancelAnimationFrame(frame); };
-  }, [ref, content]);
+  }, [ref]);
 }
+
+const ATX_HEADING = /^ {0,3}#{1,6}(?:[ \t]|$)/;
+const FENCE_OPEN_OUTSIDE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+const FENCE_OPEN_IN_LIST = /^ {0,6}(`{3,}|~{3,})(.*)$/;
+const LIST_ITEM_START = /^ {0,3}(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)/;
+const BLOCKQUOTE_START = /^ {0,3}>/;
+const INDENTED_CONTINUATION = /^(?: {2,}|\t)/;
+const SOURCES_HEADING = /^\s*(?:#{1,6}\s+)?(?:\*\*|__)?(?:sources|references)(?:\*\*|__)?\s*:?\s*(?:\*\*|__)?\s*$/i;
+const REF_OR_FOOTNOTE = /\[[^\]]+\]\s*\[[^\]]*\]|\[\^[\w-]{1,200}\]|^ {0,3}\[[^\]]+\]:[ \t]/m;
+const HTML_BLOCK_OPEN = /^ {0,3}<([A-Za-z][\w:-]*)(?=[\s>/])/;
+const VOID_HTML_TAGS = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]);
+
+function countDollarPairsOutsideInlineCode(line: string, codeTickLen: number): { pairs: number; codeTickLen: number } {
+  let pairs = 0;
+  let i = 0;
+  while (i < line.length) {
+    const ch = line[i];
+    if (codeTickLen > 0) {
+      if (ch === "`") {
+        let run = 1;
+        while (i + run < line.length && line[i + run] === "`") run++;
+        if (run === codeTickLen) codeTickLen = 0;
+        i += run;
+        continue;
+      }
+      i++;
+      continue;
+    }
+    if (ch === "\\") { i += 2; continue; }
+    if (ch === "`") {
+      let run = 1;
+      while (i + run < line.length && line[i + run] === "`") run++;
+      codeTickLen = run;
+      i += run;
+      continue;
+    }
+    if (ch === "$" && line[i + 1] === "$") {
+      pairs++;
+      i += 2;
+      continue;
+    }
+    i++;
+  }
+  return { pairs, codeTickLen };
+}
+
+type SettledChunk = { text: string; startsHeading: boolean };
+
+/** Incrementally splits completed top-level markdown blocks from an active streaming tail, never splitting inside
+ *  open ``` / ~~~ fences, $$ math blocks, HTML blocks, headings + their first body block, loose lists, blockquotes,
+ *  reference links/footnotes, or a closing Sources: section. */
+function extractSettledChunks(slice: string): { chunks: SettledChunk[]; consumed: number } {
+  if (!slice.includes("\n")) return { chunks: [], consumed: 0 };
+  const chunks: SettledChunk[] = [];
+  let chunkStart = 0;
+
+  let fence: { char: string; len: number } | null = null;
+  let mathOpen = false;
+  let codeTickLen = 0;
+  let htmlTag: string | null = null;
+  let htmlDepth = 0;
+
+  let hasBlockContent = false;
+  let blockStartedAsList = false;
+  let blockStartedAsQuote = false;
+  let lastNonBlankIsHeading = false;
+  let sawBlankSinceContent = false;
+
+  let pos = 0;
+  const len = slice.length;
+  while (pos < len) {
+    const nl = slice.indexOf("\n", pos);
+    const hasNewline = nl !== -1;
+    const lineEnd = hasNewline ? nl : len;
+    const line = lineEnd > pos && slice[lineEnd - 1] === "\r" ? slice.slice(pos, lineEnd - 1) : slice.slice(pos, lineEnd);
+    const nextPos = hasNewline ? nl + 1 : len;
+
+    if (fence) {
+      const maxIndent = blockStartedAsList ? 6 : 3;
+      let sp = 0;
+      while (sp < line.length && sp <= maxIndent && line[sp] === " ") sp++;
+      if (sp <= maxIndent) {
+        let fc = sp;
+        while (fc < line.length && line[fc] === fence.char) fc++;
+        if (fc - sp >= fence.len && /^[ \t]*$/.test(line.slice(fc))) {
+          fence = null;
+        }
+      }
+      sawBlankSinceContent = false;
+      lastNonBlankIsHeading = false;
+      pos = nextPos;
+      continue;
+    }
+
+    const trimmed = line.trim();
+    if (trimmed === "") {
+      codeTickLen = 0;
+      if (hasBlockContent && !mathOpen && htmlDepth === 0) sawBlankSinceContent = true;
+      pos = nextPos;
+      continue;
+    }
+
+    if (sawBlankSinceContent && !mathOpen && htmlDepth === 0) {
+      if (!hasNewline && line.length < 24) break;
+      const candidateRaw = slice.slice(chunkStart, pos);
+      if (REF_OR_FOOTNOTE.test(candidateRaw)) break;
+
+      const keepGlued =
+        lastNonBlankIsHeading ||
+        INDENTED_CONTINUATION.test(line) ||
+        (blockStartedAsList && LIST_ITEM_START.test(line)) ||
+        (blockStartedAsQuote && BLOCKQUOTE_START.test(line));
+
+      if (!keepGlued) {
+        const body = candidateRaw.trimEnd();
+        if (body) {
+          const normalized = normalizeMath(body);
+          chunks.push({
+            text: normalized,
+            startsHeading: ATX_HEADING.test(normalized.trimStart()),
+          });
+          chunkStart = pos;
+          hasBlockContent = false;
+          blockStartedAsList = false;
+          blockStartedAsQuote = false;
+          lastNonBlankIsHeading = false;
+        }
+      }
+      sawBlankSinceContent = false;
+    }
+
+    if (!mathOpen && htmlDepth === 0 && SOURCES_HEADING.test(line)) break;
+
+    if (!mathOpen && htmlDepth === 0) {
+      const m = (blockStartedAsList ? FENCE_OPEN_IN_LIST : FENCE_OPEN_OUTSIDE).exec(line);
+      if (m && (m[1][0] !== "`" || !m[2].includes("`"))) {
+        fence = { char: m[1][0], len: m[1].length };
+        hasBlockContent = true;
+        lastNonBlankIsHeading = false;
+        pos = nextPos;
+        continue;
+      }
+    }
+
+    if (!mathOpen) {
+      if (htmlDepth === 0 && !hasBlockContent) {
+        const hm = HTML_BLOCK_OPEN.exec(line);
+        if (hm && !VOID_HTML_TAGS.has(hm[1].toLowerCase())) htmlTag = hm[1].toLowerCase();
+      }
+      if (htmlTag) {
+        const safe = htmlTag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const opens = line.match(new RegExp(`<${safe}(?=[\\s>/])[^>]*>`, "gi"));
+        if (opens) {
+          for (const tag of opens) if (!tag.trimEnd().endsWith("/>")) htmlDepth++;
+        }
+        const closes = line.match(new RegExp(`</${safe}(?=[\\s>])[^>]*>`, "gi"));
+        if (closes) htmlDepth = Math.max(0, htmlDepth - closes.length);
+        if (htmlDepth === 0) htmlTag = null;
+      }
+    }
+
+    if (htmlDepth === 0) {
+      const res = countDollarPairsOutsideInlineCode(line, codeTickLen);
+      codeTickLen = res.codeTickLen;
+      if (res.pairs % 2 === 1) mathOpen = !mathOpen;
+      if (!hasNewline && line.includes("\\[") && !line.includes("\\]")) break;
+    }
+
+    if (!hasBlockContent) {
+      hasBlockContent = true;
+      blockStartedAsList = LIST_ITEM_START.test(line);
+      blockStartedAsQuote = BLOCKQUOTE_START.test(line);
+    } else if (LIST_ITEM_START.test(line)) {
+      blockStartedAsList = true;
+    }
+    lastNonBlankIsHeading = !mathOpen && htmlDepth === 0 && ATX_HEADING.test(line);
+
+    pos = nextPos;
+  }
+
+  return { chunks, consumed: chunkStart };
+}
+
+const SettledMarkdownBlock = memo(function SettledMarkdownBlock({
+  content,
+  rehypePlugins,
+  startsHeading,
+}: {
+  content: string;
+  rehypePlugins: ComponentProps<typeof Streamdown>["rehypePlugins"];
+  startsHeading?: boolean;
+}) {
+  return (
+    <Streamdown
+      className={cn(
+        "size-full [&>*:first-child]:mt-0 [&>*:last-child]:mb-0",
+        startsHeading && "[.prose-reply_&]:mt-[20px]! [.prose-compact_&]:mt-[14px]!"
+      )}
+      plugins={streamdownPlugins}
+      remarkPlugins={REMARK_PLUGINS}
+      rehypePlugins={rehypePlugins}
+      linkSafety={LINK_SAFETY}
+      components={COMPONENTS}
+      isAnimating={false}
+    >
+      {content}
+    </Streamdown>
+  );
+});
 
 export const MessageResponse = memo(
   ({ className, ...props }: MessageResponseProps) => {
+    const cwd = useContext(ChatFolderContext);
+    const rehypePlugins = useMemo(() => [rehypeLocalFileLinks(cwd), ...Object.values(defaultRehypePlugins)], [cwd]);
     const ref = useRef<HTMLDivElement>(null);
-    useFitFigures(ref, props.children);
+    useFitFigures(ref);
+    const splitCache = useRef<{ settledRaw: string; chunks: SettledChunk[] } | null>(null);
+
+    if (props.isAnimating && typeof props.children === "string") {
+      const raw = props.children;
+      let cur = splitCache.current;
+      if (!cur || !raw.startsWith(cur.settledRaw)) {
+        cur = { settledRaw: "", chunks: [] };
+      }
+      const { chunks: added, consumed } = extractSettledChunks(raw.slice(cur.settledRaw.length));
+      if (consumed > 0) {
+        cur = {
+          settledRaw: raw.slice(0, cur.settledRaw.length + consumed),
+          chunks: [...cur.chunks, ...added],
+        };
+      }
+      splitCache.current = cur;
+
+      if (cur.chunks.length > 0) {
+        const { children: _children, isAnimating, ...rest } = props;
+        const tailText = normalizeMath(raw.slice(cur.settledRaw.length));
+        const tailSplit = splitSources(tailText);
+        const tailBody = tailSplit ? tailSplit.body : tailText;
+        const tailHasContent = tailBody.trim().length > 0;
+        const tailStartsHeading = tailHasContent && ATX_HEADING.test(tailBody.trimStart());
+        return (
+          <div ref={ref} className="contents" data-chat-cwd={cwd ?? undefined}>
+            <div className={cn("size-full space-y-4 whitespace-normal [&>*:first-child]:mt-0 [&>*:last-child]:mb-0", className)}>
+              {cur.chunks.map((chunk, i) => (
+                <SettledMarkdownBlock
+                  key={i}
+                  content={chunk.text}
+                  rehypePlugins={rehypePlugins}
+                  startsHeading={i > 0 && chunk.startsHeading}
+                />
+              ))}
+              {tailHasContent && (
+                <Streamdown
+                  className={cn(
+                    "size-full [&>*:first-child]:mt-0 [&>*:last-child]:mb-0",
+                    tailStartsHeading && "[.prose-reply_&]:mt-[20px]! [.prose-compact_&]:mt-[14px]!"
+                  )}
+                  plugins={streamdownPlugins}
+                  remarkPlugins={REMARK_PLUGINS}
+                  rehypePlugins={rehypePlugins}
+                  linkSafety={LINK_SAFETY}
+                  components={COMPONENTS}
+                  isAnimating={isAnimating}
+                  {...rest}
+                >
+                  {tailBody}
+                </Streamdown>
+              )}
+            </div>
+            {tailSplit && (
+              <ReplySources
+                items={tailSplit.items}
+                render={(md) => (
+                  <Streamdown className="[&>*:first-child]:mt-0 [&>*:last-child]:mb-0" linkSafety={LINK_SAFETY} rehypePlugins={rehypePlugins} components={SOURCE_COMPONENTS}>
+                    {md}
+                  </Streamdown>
+                )}
+              />
+            )}
+          </div>
+        );
+      }
+    } else {
+      splitCache.current = null;
+    }
+
     // A closing "Sources:" list folds to its first few links (reply-sources.tsx).
     // \( … \) and \[ … \] become dollar math the plugin can draw (math-delimiters.ts).
     const text = typeof props.children === "string" ? normalizeMath(props.children) : null;
     const split = text !== null ? splitSources(text) : null;
     return (
-      <div ref={ref} className="contents">
+      <div ref={ref} className="contents" data-chat-cwd={cwd ?? undefined}>
         <Streamdown
           className={cn(
             "size-full [&>*:first-child]:mt-0 [&>*:last-child]:mb-0",
@@ -431,6 +723,7 @@ export const MessageResponse = memo(
           )}
           plugins={streamdownPlugins}
           remarkPlugins={REMARK_PLUGINS}
+          rehypePlugins={rehypePlugins}
           linkSafety={LINK_SAFETY}
           components={COMPONENTS}
           {...props}
@@ -440,7 +733,7 @@ export const MessageResponse = memo(
           <ReplySources
             items={split.items}
             render={(md) => (
-              <Streamdown className="[&>*:first-child]:mt-0 [&>*:last-child]:mb-0" linkSafety={LINK_SAFETY} components={SOURCE_COMPONENTS}>
+              <Streamdown className="[&>*:first-child]:mt-0 [&>*:last-child]:mb-0" linkSafety={LINK_SAFETY} rehypePlugins={rehypePlugins} components={SOURCE_COMPONENTS}>
                 {md}
               </Streamdown>
             )}
@@ -451,7 +744,8 @@ export const MessageResponse = memo(
   },
   (prevProps, nextProps) =>
     prevProps.children === nextProps.children &&
-    nextProps.isAnimating === prevProps.isAnimating
+    nextProps.isAnimating === prevProps.isAnimating &&
+    prevProps.className === nextProps.className
 );
 
 MessageResponse.displayName = "MessageResponse";

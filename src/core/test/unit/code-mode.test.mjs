@@ -561,7 +561,7 @@ function session(opts = {}, script = {}) {
 }
 // Canopy's widgets server (widgets.mjs), read_chat's (read-chat.mjs) and task's (task-tool.mjs) are always registered
 // and named again in every payload; these tests are about Code Mode's, so they are left out of what they compare.
-const mine = (o) => Object.keys(o ?? {}).filter((k) => k !== 'visualize' && k !== 'canopy_chats' && k !== 'canopy_task');
+const mine = (o) => Object.keys(o ?? {}).filter((k) => k !== 'visualize' && k !== 'canopy_chats' && k !== 'canopy_task' && k !== 'canopy_preview');
 const servers = (run) => run.calls.filter((c) => c.method === 'setMcpServers').map((c) => mine(c.args[0]));
 
 test('started with Code Mode on: the server and the note are there from the first turn', { skip: noSession }, async () => {

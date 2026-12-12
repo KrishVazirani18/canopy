@@ -7,10 +7,11 @@ import { toast } from 'sonner';
 import { api } from './api';
 import { feature } from './telemetry';
 
-export async function openReplyPath(path: string, reveal: boolean) {
+export async function openReplyPath(path: string, reveal: boolean, source: Element) {
   feature(reveal ? 'reveal_in_finder' : 'file_opened');
-  const res = await api.openPath(path, null, reveal);
-  if (!res?.ok) toast(res?.missing ? `Couldn’t find ${path}` : `Couldn’t open ${path}`);
+  const cwd = source.closest<HTMLElement>('[data-chat-cwd]')?.dataset.chatCwd;
+  const res = await api.openPath(path, cwd, reveal);
+  if (!res?.ok) toast(res?.missing ? `Couldn’t find ${path}` : res?.error || `Couldn’t open ${path}`);
 }
 
 const PATH = /^(?:~|\.{1,2})?\/?(?:[\w.@+-]+\/)*[\w.@+-]+(?::\d+(?::\d+)?)?$/;
@@ -80,9 +81,9 @@ export function installRichReplies() {
   document.addEventListener('click', async (e) => {
     const t = e.target as HTMLElement;
     const code = t.closest<HTMLElement>('code[data-path]');
-    if (code && !window.getSelection()?.toString()) {
+    if (code && !code.closest('a') && !window.getSelection()?.toString()) {
       e.preventDefault();
-      await openReplyPath(code.dataset.path!, e.altKey);
+      await openReplyPath(code.dataset.path!, e.altKey, code);
       return;
     }
     const th = t.closest<HTMLTableCellElement>('[data-sortable]');

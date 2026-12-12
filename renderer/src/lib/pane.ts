@@ -3,6 +3,8 @@
 // the one chat on screen is always the focused one.
 import { createContext, useContext } from 'react';
 
-export type PaneInfo = { multi: boolean; focused: boolean; paneKey?: string };
+/** `draftCwd` identifies the composer draft when its destination changes from the original folder. */
+export type PaneInfo = { multi: boolean; focused: boolean; paneKey?: string; draftCwd?: string };
+export const ChatFolderContext = createContext<string | null>(null);
 export const PaneContext = createContext<PaneInfo>({ multi: false, focused: true });
 export const usePane = () => useContext(PaneContext);

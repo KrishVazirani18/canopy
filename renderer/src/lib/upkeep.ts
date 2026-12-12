@@ -62,7 +62,7 @@ function say(tool: string, n: UpkeepNote | null | undefined) {
   (t.good ? toast.success : toast)(t.title, { id: t.id, description: t.description });
 }
 
-/** Load the status, follow changes, and say so (quietly) when Canopy updated or repaired Claude Code or Codex. */
+/** Load the status, follow changes, and say so (quietly) when Canopy updated or repaired Claude Code, Codex or Antigravity. */
 export function startUpkeep(onModelsChanged: () => void): () => void {
   onFixups = onModelsChanged;
   api.upkeep?.status().then(set).catch(() => {});
@@ -70,5 +70,6 @@ export function startUpkeep(onModelsChanged: () => void): () => void {
     set(s);
     say('Claude Code', s.note);
     say('Codex', s.codex?.note);
+    say('Antigravity', s.antigravity?.note);
   }) ?? (() => {});
 }

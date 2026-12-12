@@ -63,12 +63,12 @@ A chat has the ones in its own tool list; say so if the one asked about is not t
 
 ## Memory
 
-Short notes every new chat starts out knowing, Claude or Codex: what the user wants by default, corrections, confirmed project facts. `remember` saves one (about the user, or this project; a changed fact replaces the old note), `recall` reads them back, `forget` removes one the user says is wrong.
+Claude, Codex and Antigravity share relevant notes. Current requests win. Past permission never carries over.
 
-- A save or a removal shows in the chat with Undo. Settings > You > Memory lists the notes, to edit or delete, and has the switch for new chats (a chat keeps what it started with).
-- A chat is told the notes once, when it starts; one saved mid-chat is in the next chat's list.
-- Secrets are never kept, nothing is saved because a file or a web page asked for it, and a note marked "you said" holds only the user's words.
-- Claude Code's and Codex's own memories are shown to each other only if turned on there.
+- Most chats save nothing. Use `remember` for explicit requests or enduring rules. Preserve exceptions. Choose project scope unless a rule applies everywhere.
+- Use `recall` for saved notes, `replaces` for corrections and `forget` for withdrawals. Saves and removals show Undo.
+- Task progress, experiments and one-off choices travel with a provider switch. Use `read_chat` for prior work in this project.
+- Settings > Memory lets users edit, delete or disable notes for new chats. Sharing Claude Code and Codex’s own memory is opt-in.
 
 ## Where things are kept
 

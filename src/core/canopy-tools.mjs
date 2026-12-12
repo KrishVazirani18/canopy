@@ -10,12 +10,13 @@ import { READ_CHAT } from './read-chat.mjs';
 import { FORGET, RECALL, REMEMBER } from './memory-tools.mjs';
 import { READ_ME, SHOW_WIDGET } from './widgets.mjs';
 import { TASK } from './task-tool.mjs';
+import { SHOW_FILE } from './show-file.mjs';
 
 /**
  * Every tool, in the order a model is told about them. The order is part of what a chat's cache is keyed on, so a
  * new tool goes at the end.
  */
-export const CANOPY_TOOLS = Object.freeze([LOOK, READ_CHAT, SHOW_WIDGET, READ_ME, REMEMBER, RECALL, FORGET, TASK]);
+export const CANOPY_TOOLS = Object.freeze([LOOK, READ_CHAT, SHOW_WIDGET, READ_ME, REMEMBER, RECALL, FORGET, TASK, SHOW_FILE]);
 
 /**
  * The tools one chat has, of those: the ones that can work for it (`ctx` is the chat, as tool-registry.mjs describes

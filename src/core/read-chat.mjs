@@ -25,6 +25,7 @@
 import { open, readdir, readFile, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { ENGINES, engineFrom } from './engines.mjs';
 import { changePath } from './file-approvals.mjs';
 import * as sessions from './sessions.mjs';
 import { stripLeads } from './notes.mjs';
@@ -59,6 +60,7 @@ const HELPER_FILES = 2000;
 const HELPER_DEPTH = 3;              // <chat>/subagents/workflows/<run>/agent-*.jsonl is the deepest Claude Code goes
 const MAX_CACHED = 24;
 const CODEX_WAIT_MS = 8000;
+const AGY_WAIT_MS = 20000;      // agy replays a whole chat to hand it over, from a helper that may have to start
 // A chat that is not open in Canopy (one in a terminal, say) is taken to be working when its last turn has not
 // ended and something was written this recently.
 const WORKING_WINDOW_MS = 10 * 60_000;
@@ -68,7 +70,7 @@ const FILLER = new Set(['the', 'a', 'an', 'my', 'other', 'another', 'that', 'thi
 
 // The wording that was benchmarked (3-bench-readchat.md), brought up to date where the facts changed: the chats are
 // this project's, a Codex chat is one of them, and "changed" stands for "edited". Change it only with a new measurement.
-export const READ_CHAT_DESCRIPTION = 'Read the user\'s other chats in this project (other Claude Code or Codex sessions they have open in Canopy, often in parallel). ' +
+export const READ_CHAT_DESCRIPTION = 'Read the user\'s other chats in this project (other Claude Code, Codex or Antigravity sessions they have open in Canopy, often in parallel). ' +
   'No arguments: lists the most recent other chats with title, whether each is working right now, what it was last asked, and the files it changed. ' +
   'With `chat` (an id, or words from a title): that chat\'s recent conversation, user and assistant messages verbatim with each tool call as one line, plus the files it changed. ' +
   'Use it when the user refers to another chat, when your task continues or depends on work done in another chat, or before editing a file another chat is changing. ' +
@@ -76,7 +78,7 @@ export const READ_CHAT_DESCRIPTION = 'Read the user\'s other chats in this proje
 
 // For an engine with no tool search (Codex): the tool is in front of the model in every request, so it is told
 // in fewer words what the tool is for and when to reach for it. Not benchmarked yet (the long one was, on Claude).
-export const READ_CHAT_BRIEF = 'Read the user\'s other chats in this project (Claude Code or Codex sessions open in Canopy). ' +
+export const READ_CHAT_BRIEF = 'Read the user\'s other chats in this project (Claude Code, Codex or Antigravity sessions open in Canopy). ' +
   'No arguments: list them, with what each is doing and the files it changed. With `chat` (an id, or words from a title): that chat\'s recent conversation. ' +
   'Use it when the user refers to another chat, or your work depends on one.';
 
@@ -343,13 +345,14 @@ async function claudeDigest(row, env, limit, agentLimit = HELPER_BYTES) {
   return digest;
 }
 
-async function codexDigest(row, codex) {
+// A chat another engine's host reads as events (Codex's, Antigravity's): `source.events(id)`, waited for a while.
+async function codexDigest(row, codex, tool = 'Codex', waitMs = CODEX_WAIT_MS) {
   if (typeof codex?.events !== 'function') return null;
   let timer;
-  const late = new Promise((res) => { timer = setTimeout(() => res(null), CODEX_WAIT_MS); timer.unref?.(); });
+  const late = new Promise((res) => { timer = setTimeout(() => res(null), waitMs); timer.unref?.(); });
   const events = await Promise.race([Promise.resolve().then(() => codex.events(row.id)).catch(() => null), late]);
   clearTimeout(timer);
-  if (!Array.isArray(events)) return { ...finish(blank()), note: 'Codex did not hand over its transcript in time.' };
+  if (!Array.isArray(events)) return { ...finish(blank()), note: `${tool} did not hand over its transcript in time.` };
   const digest = digestEvents(events, { cwd: row.cwd });
   // A history that could not be read is one warning and nothing else (codex-chats.mjs).
   const warn = digest.msgs.length ? null : events.find((e) => e?.kind === 'notice' && e.level === 'warn' && typeof e.text === 'string');
@@ -370,7 +373,7 @@ function standing(s) {
 }
 
 /**
- * @typedef {{ id: string, engine: 'claude' | 'codex', title: string, cwd: string | null, updated: number,
+ * @typedef {{ id: string, engine: import('./engines.mjs').EngineId, title: string, cwd: string | null, updated: number,
  *   state?: 'working' | 'needs-you' | 'idle', doing?: string | null, helpers?: number }} ChatRow
  *   `state` is set only for a chat that is open in the app; `doing` says what it is working on or waiting for.
  */
@@ -382,12 +385,13 @@ function standing(s) {
  *   live?: () => object[],                           the host's rows for the chats that are open (ChatHost.home())
  *   codex?: { rows?: (dirs: string[]) => object[],   Codex chats started in these folders (CodexChats.rows)
  *             events?: (id: string) => Promise<object[]> },  one Codex chat's history as events (CodexChats.history)
+ *   antigravity?: { rows?, events? },                the same for Antigravity chats (AgyChats.rows, AgyChats.history)
  *   hidden?: () => Iterable<string>,                 conversations never shown again (an edit replaced them)
  *   listClaude?: (dir: string, opts: object) => Promise<object[]>, env?: object, readBytes?: number, agentBytes?: number   (tests)
  * }} [host]
  * @returns {{ list: (cwd: string) => Promise<ChatRow[]>, load: (row: ChatRow) => Promise<Digest | null> }}
  */
-export function chatSources({ live, codex, hidden, listClaude = sessions.list, env = process.env, readBytes = READ_BYTES, agentBytes = HELPER_BYTES } = {}) {
+export function chatSources({ live, codex, antigravity, hidden, listClaude = sessions.list, env = process.env, readBytes = READ_BYTES, agentBytes = HELPER_BYTES } = {}) {
   return {
     /** Every chat of the project `cwd` belongs to, the calling chat included, most recently written first. */
     async list(cwd) {
@@ -399,11 +403,12 @@ export function chatSources({ live, codex, hidden, listClaude = sessions.list, e
       for (const s of Array.isArray(saved) ? saved : []) add({ id: s.id, engine: 'claude', title: clip(s.title, 200) || 'Untitled chat', cwd: s.sessionCwd ?? s.cwd ?? cwd, updated: Number(s.updated) || 0 });
       const dirs = [...new Set([cwd, ...[...rows.values()].map((r) => r.cwd)].filter((d) => typeof d === 'string' && d))];
       for (const c of safe(() => codex?.rows?.(dirs)) ?? []) if (isPlain(c)) add({ id: c.id, engine: 'codex', title: clip(c.title, 200) || 'Untitled chat', cwd: c.cwd ?? cwd, updated: Number(c.updated) || 0 });
+      for (const c of safe(() => antigravity?.rows?.(dirs)) ?? []) if (isPlain(c)) add({ id: c.id, engine: 'antigravity', title: clip(c.title, 200) || 'Untitled chat', cwd: c.cwd ?? cwd, updated: Number(c.updated) || 0 });
       // Where a chat stands right now is what the app has in memory, not what the disk says. Its name stays the saved
       // one (what the sidebar shows); a chat too new to be saved goes by the name the app has for it.
       for (const s of safe(() => live?.()) ?? []) {
         if (!isPlain(s) || typeof s.sessionId !== 'string') continue;
-        if (!rows.has(s.sessionId) && dirs.some((d) => sameDir(d, s.cwd))) add({ id: s.sessionId, engine: s.engine === 'codex' ? 'codex' : 'claude', title: clip(s.title, 200) || 'Untitled chat', cwd: s.cwd, updated: Number(s.turnAt) || 0 });
+        if (!rows.has(s.sessionId) && dirs.some((d) => sameDir(d, s.cwd))) add({ id: s.sessionId, engine: engineFrom(s.engine), title: clip(s.title, 200) || 'Untitled chat', cwd: s.cwd, updated: Number(s.turnAt) || 0 });
         const row = rows.get(s.sessionId);
         if (!row) continue;
         Object.assign(row, standing(s));
@@ -413,7 +418,13 @@ export function chatSources({ live, codex, hidden, listClaude = sessions.list, e
     },
     /** What one chat said and changed, or null when it has no transcript (yet). Never throws. */
     async load(row) {
-      try { return row.engine === 'codex' ? await codexDigest(row, codex) : await claudeDigest(row, env, readBytes, agentBytes); }
+      try {
+        const engine = engineFrom(row.engine);
+        if (engine === 'codex') return await codexDigest(row, codex);
+        if (engine === 'antigravity') return await codexDigest(row, antigravity, 'Antigravity', AGY_WAIT_MS);
+        // Only the engines above can be read here: another engine's has no transcript to give.
+        return engine === 'claude' ? await claudeDigest(row, env, readBytes, agentBytes) : null;
+      }
       catch (err) { return { ...finish(blank()), note: `Its transcript could not be read (${clip(errText(err), 120)}).` }; }
     },
   };
@@ -476,7 +487,9 @@ function where(c, now) {
   return `idle, ${ago}${c.helpers ? `, ${plural(c.helpers, 'background task')} still running` : ''}`;
 }
 
-const head = (c, now) => `"${c.title}" [id ${c.short}${c.engine === 'codex' ? ', an OpenAI Codex chat' : ''}] · ${where(c, now)}`;
+// A chat on an engine other than Claude Code says which; a Claude chat goes without.
+const KIND = { codex: ', an OpenAI Codex chat', antigravity: ', an Antigravity chat' };
+const head = (c, now) => `"${c.title}" [id ${c.short}${Object.hasOwn(KIND, c.engine) ? KIND[c.engine] : ''}] · ${where(c, now)}`;
 // The files in the order they are named in: those of the chat's own folder first (the project's, which is what is
 // asked about), then files elsewhere, and last what Claude keeps for itself under its config folder (memory notes,
 // plans). Within each the last one changed comes first. A long path outside the folder would otherwise use up the
@@ -546,7 +559,7 @@ export function renderChat(c, { before, turns, now = Date.now(), cwd = null, hom
   // what the user decided is further back. The answer's size is the limit.
   const want = Number.isInteger(turns) && turns > 0 ? turns : Infinity;
   const end = Number.isInteger(before) && before > 0 ? Math.min(before - 1, total) : total;
-  const who = { user: 'User', assistant: c.engine === 'codex' ? 'Codex' : 'Claude' };
+  const who = { user: 'User', assistant: ENGINES[engineFrom(c.engine)].agent };
   const picked = [];
   let size = 0;
   let from = end;

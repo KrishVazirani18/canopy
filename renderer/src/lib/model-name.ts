@@ -9,11 +9,13 @@
 // themselves as "Opus 5.5 · Best for…", or "Use the default model (currently Opus 5.5) · …", and the short name is
 // read out of that. A row other than "Default" wins when two rows resolve to the same model.
 //
-// Nothing here imports anything at run time, reads the window, or throws, so a plain node test runs this file as
-// it is (src/core/test/unit/model-name.test.mjs).
-import type { ClaudeModel, CodexModel, Engine } from './api';
+// Nothing here reads the window or throws, and the one run-time import (the engine registry) is written with its
+// `.ts` ending, so a plain node test runs this file as it is (src/core/test/unit/model-name.test.mjs).
+import type { AgyModel, ClaudeModel, CodexModel, Engine, ListedModel } from './api';
+import { makerOf } from './engine-registry.ts';
 
-export type ModelLists = { claude?: readonly ClaudeModel[] | null; openai?: readonly CodexModel[] | null };
+/** The rows of each maker, as main and the chat listed them. `google`: Antigravity's, when it is on this Mac. */
+export type ModelLists = { claude?: readonly ClaudeModel[] | null; openai?: readonly CodexModel[] | null; google?: readonly AgyModel[] | null };
 
 /** "Opus 5.5 · Best for…" → "Opus 5.5"; "Use the default model (currently Opus 5.5) · …" → "Opus 5.5". */
 export function shortName(m: Pick<ClaudeModel, 'value' | 'displayName' | 'description'>): string {
@@ -29,8 +31,10 @@ const rows = <T,>(v: readonly T[] | null | undefined): readonly T[] => (Array.is
 export function modelName(engine: Engine | null | undefined, id: unknown, lists: ModelLists | null | undefined): string {
   if (typeof id !== 'string' || !id.trim()) return '';
   try {
-    if (engine === 'codex') {
-      const row = rows(lists?.openai).find((m) => m.value === id);
+    // Every engine but Claude Code: its maker's row by the id, with the row's own name.
+    const maker = makerOf(engine);
+    if (maker !== 'claude') {
+      const row = rows<ListedModel>(lists?.[maker]).find((m) => m.value === id);
       return (row && typeof row.displayName === 'string' && row.displayName) || id;
     }
     const claude = rows(lists?.claude);

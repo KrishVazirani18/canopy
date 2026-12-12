@@ -1,9 +1,9 @@
 // The conversation, organized into turns, read like the terminal:
 //   your message → Claude's messages and its tool work in order, live → once done, all of that folds into
 //   "Worked for Ns" above the final answer → changed-file card.
-import { Fragment, createContext, memo, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Fragment, createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { flushSync } from 'react-dom';
-import { AlertTriangleIcon, ChevronRightIcon, CornerDownRightIcon, FileDiffIcon, InfoIcon, CopyIcon, CheckIcon, MessageCircleQuestionIcon, PencilIcon, RotateCcwIcon, SquareTerminalIcon } from 'lucide-react';
+import { AlertTriangleIcon, ChevronRightIcon, CornerDownRightIcon, FileDiffIcon, InfoIcon, CopyIcon, CheckIcon, PencilIcon, RotateCcwIcon, SquareTerminalIcon } from 'lucide-react';
 import { GitForkIcon } from 'lucide-react';
 import { forkChat } from '@/lib/fork-chat';
 import { toast } from 'sonner';
@@ -11,6 +11,7 @@ import { Conversation, ConversationContent, ConversationScrollButton } from '@/c
 import { useStickToBottomContext } from 'use-stick-to-bottom';
 import { MessageResponse } from '@/components/ai-elements/message';
 import { Button } from '@/components/ui/button';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { Spinner } from '@/components/ui/spinner';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { api, type ImageAttachment } from '@/lib/api';
@@ -33,6 +34,7 @@ import { useModelName } from '@/lib/turn-model';
 import { SignInAction } from './account-prompt';
 import { MessageImages } from './message-images';
 import { FileCard } from './file-card';
+import { TurnFiles } from './turn-files';
 import { splitFiles } from '@/lib/file-mentions';
 import { PlanCard } from './plan-card';
 import { WidgetFrame } from './widget-frame';
@@ -41,7 +43,8 @@ import { Logo } from './logo';
 import { Reveal } from './reveal';
 import { SwitchLine } from './handoff-line';
 import { ComputerUseIcon } from './computer-use-icon';
-import { useTurnActivity } from './turn-activity';
+import { currentActivity, workingScene } from './turn-activity';
+import { ActivityLine, ActivityMark } from './turn-activity-marks';
 import { InTaskCard, ToolLogos } from './tool-logos';
 import { CODE_TOOL, EDIT_TOOLS, FORGET_TOOL, GUIDE_TOOL, LOOK_TOOL, READ_CHAT_TOOL, RECALL_TOOL, REMEMBER_TOOL, SHOW_TOOL, TASK_TOOL, ToolInputView, ToolResultView, clip, codeTitle, editStats, isImageView, mcpInfo, toolActivity, toolSummary, toolTitle } from './tool-details';
 import { ComputerUseFixLine, ComputerUseFixes } from './computer-use-fix';
@@ -96,15 +99,69 @@ function settleWidgets(all: Item[]): Item[] {
   return drop.size ? all.filter((it) => !drop.has(it)).map((it) => swap.get(it) ?? it) : all;
 }
 
+type TurnDraft = { key: string; user?: UserItem; all: Item[]; end?: TurnItem; startedAt: number; before?: HandoffItem[] };
+type CachedTurn = {
+  user: UserItem | undefined;
+  userRev: number;
+  end: TurnItem | undefined;
+  endRev: number;
+  startedAt: number;
+  before: HandoffItem[] | undefined;
+  rawAll: Item[];
+  rawRevs: number[];
+  turn: Turn;
+  ownTaskTitle: string;
+};
+
+function sameBefore(a: HandoffItem[] | undefined, b: HandoffItem[] | undefined): boolean {
+  if (!a && !b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i] || a[i].rev !== b[i].rev) return false;
+  return true;
+}
+
+function sameRawAll(items: Item[], prevItems: Item[], prevRevs: number[]): boolean {
+  if (items.length !== prevItems.length) return false;
+  for (let i = 0; i < items.length; i++) if (items[i] !== prevItems[i] || items[i].rev !== prevRevs[i]) return false;
+  return true;
+}
+
+function buildTurn(d: TurnDraft): Turn {
+  const all = settleWidgets(d.all);
+  let last = -1;
+  all.forEach((it, i) => { if (isStep(it)) last = i; });
+  const head = all.slice(0, last + 1);
+  const rest = all.slice(last + 1);
+  // Work = everything up to the last tool call or thinking block. The answer is what follows.
+  // Hook output ("raw") never moves that boundary, otherwise a hook that runs after the reply
+  // would fold the reply away.
+  const work = [...head.filter((it) => it.t !== 'error' && it.t !== 'notice'), ...rest.filter((it) => it.t === 'raw')];
+  // An empty text block (its first words haven't landed yet) is nothing to show: it would only add a gap.
+  const answer = [...head.filter((it) => it.t === 'error' || it.t === 'notice'), ...rest.filter((it) => it.t !== 'raw' && (it.t !== 'assistant' || isSaid(it)))];
+  const edits = work.filter((it): it is ToolItem => it.t === 'tool' && EDIT_TOOLS.has(it.name) && it.status !== 'error');
+  return {
+    key: d.key,
+    user: d.user,
+    all,
+    work,
+    answer,
+    end: d.end,
+    edits,
+    startedAt: d.startedAt,
+    ...(d.before && { before: d.before }),
+    backgroundFinish: d.end?.backgroundFinish,
+  };
+}
+
 /** The chat's turns. `tail` gets the switch lines that no turn follows yet (a switch with no message since). */
-function toTurns(items: Item[], tail: HandoffItem[] = []): Turn[] {
-  const turns: Turn[] = [];
-  let cur: Turn | null = null;
+function toTurns(items: Item[], tail: HandoffItem[] = [], cache?: Map<string, CachedTurn>): Turn[] {
+  const drafts: TurnDraft[] = [];
+  let cur: TurnDraft | null = null;
   let switched: HandoffItem[] = [];
   const start = (user?: UserItem, key?: string) => {
-    cur = { key: key ?? `t${turns.length}`, user, all: [], work: [], answer: [], edits: [], startedAt: user?.at ?? Date.now(), ...(switched.length && { before: switched }) };
+    cur = { key: key ?? `t${drafts.length}`, user, all: [], startedAt: user?.at ?? Date.now(), ...(switched.length && { before: switched }) };
     switched = [];
-    turns.push(cur);
+    drafts.push(cur);
     return cur;
   };
   for (const it of items) {
@@ -113,7 +170,7 @@ function toTurns(items: Item[], tail: HandoffItem[] = []): Turn[] {
     // A message sent while Claude works goes into the running turn: the turn carries on (its work stays in view, no
     // "Done" yet) and the message sits where it was sent. Any other message starts a turn.
     if (it.t === 'user') {
-      const running = cur as Turn | null; // assigned in start(), which TypeScript can't see from here
+      const running = cur as TurnDraft | null; // assigned in start(), which TypeScript can't see from here
       if (it.steered && running && !running.end) running.all.push(it); else start(it, it.key);
       continue;
     }
@@ -121,7 +178,7 @@ function toTurns(items: Item[], tail: HandoffItem[] = []): Turn[] {
     // start() assigns `cur`, so remember whether this item opened the turn before calling it.
     // (Checking `!cur` afterwards is always false, which left startedAt at Date.now() on every render.)
     const opened = !cur;
-    const t: Turn = cur ?? start(undefined, `t-${it.key}`);
+    const t: TurnDraft = cur ?? start(undefined, `t-${it.key}`);
     if (opened) t.startedAt = it.at;
     if (it.t === 'permission' && !isPlan(it)) continue; // pending ones dock at the composer; answered ones are noise. A plan's card is in the chat
     if (isPlan(it)) t.all = t.all.filter((x) => !hiddenBy(x, it)); // the card says the plan: not the reply too
@@ -136,22 +193,45 @@ function toTurns(items: Item[], tail: HandoffItem[] = []): Turn[] {
     if (t.end && buildsOn(t.all, it)) t.end = undefined; // Build it: the building is the plan's own turn carrying on
     t.all.push(it);
   }
-  // Work = everything up to the last tool call or thinking block. The answer is what follows.
-  // Hook output ("raw") never moves that boundary, otherwise a hook that runs after the reply
-  // would fold the reply away.
-  for (const t of turns) {
-    t.all = settleWidgets(t.all);
-    const all = t.all;
-    let last = -1;
-    all.forEach((it, i) => { if (isStep(it)) last = i; });
-    const head = all.slice(0, last + 1);
-    const tail = all.slice(last + 1);
-    t.work = [...head.filter((it) => it.t !== 'error' && it.t !== 'notice'), ...tail.filter((it) => it.t === 'raw')];
-    // An empty text block (its first words haven't landed yet) is nothing to show: it would only add a gap.
-    t.answer = [...head.filter((it) => it.t === 'error' || it.t === 'notice'), ...tail.filter((it) => it.t !== 'raw' && (it.t !== 'assistant' || isSaid(it)))];
-    t.edits = t.work.filter((it): it is ToolItem => it.t === 'tool' && EDIT_TOOLS.has(it.name) && it.status !== 'error');
-  }
   tail.push(...switched);
+  if (!cache) return drafts.map(buildTurn);
+  const nextCache = new Map<string, CachedTurn>();
+  const turns: Turn[] = [];
+  for (const d of drafts) {
+    const userRev = d.user?.rev ?? -1;
+    const endRev = d.end?.rev ?? -1;
+    const hit = cache.get(d.key);
+    if (
+      hit &&
+      hit.user === d.user &&
+      hit.userRev === userRev &&
+      hit.end === d.end &&
+      hit.endRev === endRev &&
+      hit.startedAt === d.startedAt &&
+      sameBefore(hit.before, d.before) &&
+      sameRawAll(d.all, hit.rawAll, hit.rawRevs)
+    ) {
+      nextCache.set(d.key, hit);
+      turns.push(hit.turn);
+      continue;
+    }
+    const turn = buildTurn(d);
+    nextCache.set(d.key, {
+      user: d.user,
+      userRev,
+      end: d.end,
+      endRev,
+      startedAt: d.startedAt,
+      before: d.before,
+      rawAll: d.all,
+      rawRevs: d.all.map((it) => it.rev),
+      turn,
+      ownTaskTitle: taskOf(turn)?.title ?? '',
+    });
+    turns.push(turn);
+  }
+  cache.clear();
+  for (const [k, v] of nextCache) cache.set(k, v);
   return turns;
 }
 
@@ -530,38 +610,17 @@ function useDwell<T>(value: T, ms: number): T {
 }
 
 export function CompactingLine({ elapsed }: { elapsed: number }) {
-  return (
-    <div className="flex min-h-6 min-w-0 items-center gap-2 text-small text-muted-foreground">
-      <span>{withWordmark(COMPACTING_STATUS)}</span>
-      <span className="shrink-0 tabular-nums text-faint">{fmt(elapsed)}</span>
-    </div>
-  );
+  return <ActivityLine scene="suitcase" detail={COMPACTING_STATUS} elapsed={fmt(elapsed)} />;
 }
 
-/** The live line at the bottom of a working turn: what Claude is doing right now, and for how long. */
+/** The active phase and the elapsed time for the whole turn. */
 function StatusLine({ turn, status }: { turn: Turn; status: string }) {
-  const current = lastOf(turn.all, (it): it is ToolItem | ThinkingItem | AssistantItem => it.t === 'tool' || it.t === 'thinking' || (it.t === 'assistant' && !!it.streaming));
-  const computer = current?.t === 'tool' && isComputerUse(current.name) && (current.status === 'running' || current.status === 'approval');
-  useTicker(!computer, turn.startedAt);
-  // The turn's word and its icon, throughout. What a step is doing is said once, on its own line above ("Running: npm
-  // test"); saying it here too read as the same line twice.
-  const { present, renderMark } = useTurnActivity(turn.user?.key ?? turn.key, turn.startedAt);
-  const held = useDwell(status, 700);
-  const detail = status === COMPACTING_STATUS || held === COMPACTING_STATUS ? status : held;
-  const what = detail || present;
   const elapsed = Math.max(0, Math.floor((Date.now() - turn.startedAt) / 1000));
-  // The active Computer Use row already carries its action and clock; a second status repeats it.
-  if (computer) return null;
-  if (what === COMPACTING_STATUS) return <CompactingLine elapsed={elapsed} />;
-  return (
-    <div className="flex h-6 min-w-0 items-center gap-2 text-ui tabular-nums">
-      <span key={what} className="flex min-w-0 items-center gap-1.5 enter-fade [animation-duration:160ms]">
-        {!detail && renderMark({ className: 'text-muted-foreground' })}
-        <span className="shimmer-text truncate">{what}</span>
-      </span>
-      <span className="shrink-0 text-faint">{fmt(elapsed)}</span>
-    </div>
-  );
+  const activity = currentActivity(turn.all, status, turn.user?.key ?? turn.key, turn.startedAt);
+  useTicker(!!activity, turn.startedAt);
+  if (!activity) return null;
+  if (status === COMPACTING_STATUS) return <CompactingLine elapsed={elapsed} />;
+  return <ActivityLine {...activity} elapsed={fmt(elapsed)} />;
 }
 
 const time = (at: number) => new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
@@ -581,28 +640,25 @@ function turnOutcome(turn: Turn) {
   return turn.backgroundFinish?.status ?? (turn.end?.ev.interrupted ? 'Stopped' : turn.end?.ev.isError ? 'Failed' : 'Done');
 }
 
-/** The quiet line that closes a finished turn, like the terminal's "Baked for 6s · done 10:59 PM", with each part capitalized
- *  and the model that ran it last ("Baked for 6s · Done 10:59 PM · Opus 5.5").
+/** The quiet line that closes a finished turn with its duration, end time, and model.
  *  Under a "Worked for…" fold the duration is already said, so it's just the time and the model.
  *  The model is the turn's own (its end says it; in a saved Claude chat, its last reply does): after a switch, each
  *  turn names the one it ran on. A turn nobody knows the model of names none. */
 function DoneLine({ turn, timed = true }: { turn: Turn; timed?: boolean }) {
   const { secs, doneAt } = turnTiming(turn);
   const ran = useModelName(turn.end?.ev.model ?? lastOf(turn.all, isSaid)?.model);
-  const { past, renderMark } = useTurnActivity(turn.user?.key ?? turn.key, turn.startedAt);
   const outcome = turnOutcome(turn);
+  const icon = timed && !!secs;
   const parts = [
-    timed && secs ? `${past} for ${fmt(secs)}` : null,
+    icon ? `Worked for ${fmt(secs)}` : null,
     doneAt ? `${outcome} ${time(doneAt)}` : outcome === 'Done' ? null : outcome,
     ran || null,
   ].filter(Boolean);
   if (!parts.length) return null;
-  // The turn's icon leads its word, held still now the work is over.
-  const icon = timed && !!secs;
   return (
-    <div className={cn('text-small text-faint tabular-nums', icon && 'flex items-center gap-1.5',
+    <div className={cn('text-small text-faint tabular-nums', icon && 'flex items-center gap-2',
       outcome === 'Done' && 'opacity-0 group-hover/reply-footer:opacity-100 group-focus-within/reply-footer:opacity-100')}>
-      {icon && renderMark({ still: true, className: 'size-3' })}
+      {icon && <ActivityMark scene={workingScene(turn.user?.key ?? turn.key, turn.startedAt)} still />}
       <span>{parts.join(' · ')}</span>
     </div>
   );
@@ -782,7 +838,7 @@ const reducedMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce
  *  Going between the two, the bubble doesn't jump: it is measured just before the switch and eased from that size to
  *  its new one, so it reads as the same bubble opening up. Its contents are held at their final width meanwhile
  *  (the growing bubble uncovers them) so the words don't rewrap on every frame. */
-export function UserBubble({ user, className, editable = false, reserveActionSpace = false }: { user: UserItem; className?: string; editable?: boolean; reserveActionSpace?: boolean }) {
+export function UserBubble({ user, className, editable = false, startsTurn = false }: { user: UserItem; className?: string; editable?: boolean; startsTurn?: boolean }) {
   const store = useContext(StoreContext);
   const [draft, setDraft] = useState<string | null>(null); // null: not editing
   const editing = draft !== null && editable;
@@ -820,7 +876,7 @@ export function UserBubble({ user, className, editable = false, reserveActionSpa
     return () => a.cancel();
   }, [editing]); // eslint-disable-line react-hooks/exhaustive-deps
   if (editing) return <BubbleEditor user={user} initial={draft} className={className} bubble={bubble} onClose={() => switchTo(null, true)} />;
-  return <BubbleView user={user} className={className} bubble={bubble} reserveActionSpace={reserveActionSpace} onEdit={editable ? () => switchTo(user.text) : undefined} />;
+  return <BubbleView user={user} className={className} bubble={bubble} startsTurn={startsTurn} onEdit={editable ? () => switchTo(user.text) : undefined} />;
 }
 
 /** A "Request Updates" question (the agents drawer's button) shows as Canopy asking, not as a message you typed:
@@ -963,11 +1019,11 @@ function BubbleEditor({ user, initial, className, bubble, onClose }: { user: Use
 }
 
 /** A long paste is clamped to twelve lines so it doesn't push the reply screens away. Copy still copies all of it. */
-function BubbleView({ user, className, bubble, reserveActionSpace, onEdit }: { user: UserItem; className?: string; bubble: React.RefObject<HTMLDivElement | null>; reserveActionSpace: boolean; onEdit?: () => void }) {
+function BubbleView({ user, className, bubble, startsTurn, onEdit }: { user: UserItem; className?: string; bubble: React.RefObject<HTMLDivElement | null>; startsTurn: boolean; onEdit?: () => void }) {
   const store = useContext(StoreContext);
   const pane = usePane();
   const canFork = store.meta.sessionId && user.uuid && !user.fixed && !user.unsent && user.peer == null
-    && !(store.meta.engine === 'codex' && user.steered);
+    && !(store.meta.engine !== 'claude' && user.steered); // on another engine (Codex) a steer is part of the turn it went into
   // Files sent with it (a paragraph of @mentions, lib/file-mentions) show as cards above it, not as paths.
   const { text: words, files } = splitFiles(user.text);
   const body = useRef<HTMLDivElement>(null);
@@ -1023,7 +1079,7 @@ function BubbleView({ user, className, bubble, reserveActionSpace, onEdit }: { u
     if (expanded) body.current?.scrollIntoView({ block: 'nearest' });
   };
   return (
-    <div className={cn('group/u relative ml-auto flex max-w-[85%] flex-col items-end gap-1', reserveActionSpace && !long && 'mb-3', className)}>
+    <div className={cn('group/u relative ml-auto flex max-w-[85%] flex-col items-end gap-1', startsTurn && !long && '-mb-3', className)}>
       {user.thumbs?.length ? <MessageImages images={user.thumbs} className="mb-1" /> : null}
       {/* A message another of your chats sent here sits where yours do, since Claude answers it the same way: say whose it is. */}
       {user.peer != null && <div className="mr-1 max-w-full truncate text-micro text-faint">{user.peer ? `From another chat · ${user.peer}` : 'From another chat'}</div>}
@@ -1034,15 +1090,14 @@ function BubbleView({ user, className, bubble, reserveActionSpace, onEdit }: { u
           {user.images > 0 && !user.thumbs?.length && <div className="mt-1 text-small text-muted-foreground">{user.images} image{user.images === 1 ? '' : 's'}</div>}
         </div>
       </div>}
-      {/* The hover row floats below the bubble. Long messages put the row in the layout with "Show more". */}
-      {/* Under a short bubble the row is as wide as its contents, not the bubble: "4:49 PM" never wraps under a "yeah". */}
-      <div className={cn('flex items-center whitespace-nowrap', long ? 'h-6 w-full' : 'pointer-events-none absolute top-full right-0 h-6 w-max [&>*]:pointer-events-auto')}>
+      {/* Reserve the row even while hidden. The gap is inside the hover target so the buttons stay visible on approach. */}
+      <div className="mt-0.5 flex h-6 items-center gap-2 self-stretch pr-1 whitespace-nowrap">
         {long && (
           <button type="button" aria-expanded={expanded} onClick={toggle} className="ml-4 rounded-sm text-small text-muted-foreground hover:text-foreground">
             {expanded ? 'Show less' : 'Show more'}
           </button>
         )}
-        <div data-hover-row className="-mr-1 ml-auto flex items-center gap-1 text-micro tabular-nums text-faint opacity-0 transition-opacity duration-120 ease-out group-hover/u:opacity-100 group-focus-within/u:opacity-100">
+        <div data-hover-row className="ml-auto flex items-center gap-1 text-micro tabular-nums text-faint opacity-0 transition-opacity duration-120 ease-out group-hover/u:opacity-100 group-focus-within/u:opacity-100">
           {user.steered && <span>Steered</span>}
           {!user.hist && <span>{new Date(user.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</span>}
           {onEdit && (
@@ -1052,15 +1107,22 @@ function BubbleView({ user, className, bubble, reserveActionSpace, onEdit }: { u
             </button>
           )}
           <CopyButton text={user.text} label="Copy message" reveal="group-hover/u:opacity-100" />
-          {canFork && <button type="button" title="Fork from here" aria-label="Fork from here"
-            onClick={() => {
-              // The next maker switch identifies the native session that owns this earlier message.
-              const nextSwitch = store.items.slice(store.items.indexOf(user) + 1).find((it): it is HandoffItem => it.t === 'handoff' && it.ev.dir === 'switch');
-              void forkChat(store.meta.sessionId!, store.cwd, user.uuid, pane.paneKey, nextSwitch?.ev.from?.id);
-            }}
-            className="flex size-6 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground">
-            <GitForkIcon className="size-3.5" />
-          </button>}
+          {canFork && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button type="button" aria-label="Fork from here"
+                  onClick={() => {
+                    // The next maker switch identifies the native session that owns this earlier message.
+                    const nextSwitch = store.items.slice(store.items.indexOf(user) + 1).find((it): it is HandoffItem => it.t === 'handoff' && it.ev.dir === 'switch');
+                    void forkChat(store.meta.sessionId!, store.cwd, user.uuid, pane.paneKey, nextSwitch?.ev.from?.id);
+                  }}
+                  className="flex size-6 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground">
+                  <GitForkIcon className="size-3.5" />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom" align="end" collisionPadding={8}>Fork from here</TooltipContent>
+            </Tooltip>
+          )}
         </div>
       </div>
     </div>
@@ -1195,7 +1257,20 @@ function ChatUserBubble(props: React.ComponentProps<typeof UserBubble>) {
     : <UserBubble {...props} />;
 }
 
-function TurnView({ turn, live, status, background, retry, asking, editable, taskTitle = '' }: { turn: Turn; live: boolean; status: string; background: number; retry: boolean; asking?: boolean; editable?: boolean; taskTitle?: string }) {
+type TurnViewProps = {
+  turn: Turn;
+  live: boolean;
+  status: string;
+  background: number;
+  retry: boolean;
+  asking?: boolean;
+  editable?: boolean;
+  taskTitle?: string;
+  /** For the files the turn made (turn-files.tsx): the chat, its folder, and when the next turn began (null for the latest). */
+  files?: { chat: string; cwd: string | null; endedAt: number | null };
+};
+
+const TurnView = memo(function TurnView({ turn, live, status, background, retry, asking, editable, taskTitle = '', files }: TurnViewProps) {
   const backgroundStatus = background ? `${background} background ${background === 1 ? 'task' : 'tasks'} running` : undefined;
   // A turn that ended on a pick or a question for you was asking, not working: it gets no card (the work starts
   // after you answer, in the next turn, which keeps this title).
@@ -1244,8 +1319,8 @@ function TurnView({ turn, live, status, background, retry, asking, editable, tas
         ? <ReceivedText user={turn.user} />
         : parseRunReport(turn.user.text)
         ? <RunReportBubble user={turn.user} report={parseRunReport(turn.user.text)!} className={cn(sending && 'send-in')} />
-        // Reserve enough room for the floating buttons before hover or a task card appears.
-        : <ChatUserBubble user={turn.user} className={cn(sending && 'send-in')} editable={editable} reserveActionSpace />)}
+        // The turn already supplies the gap between the message actions and the reply.
+        : <ChatUserBubble user={turn.user} className={cn(sending && 'send-in')} editable={editable} startsTurn />)}
       {/* Claude asked you something mid-reply: what it wrote so far dims (it's a lead-in, not the answer) and a quiet line
           says it's waiting on you. The answer comes after you pick, in this same reply. */}
       <WholeWidgets.Provider value={!!turn.user && isUpdateRequest(turn.user.text)}>
@@ -1261,11 +1336,12 @@ function TurnView({ turn, live, status, background, retry, asking, editable, tas
         ) : folded && <WorkedFold turn={turn} renderSeg={renderSeg} />}
         {outside.map(renderSeg)}
         {live && asking ? (
-          <div data-paused className="flex h-6 min-w-0 items-center gap-2 text-ui text-muted-foreground enter-fade">
-            <MessageCircleQuestionIcon className="size-4 shrink-0" />Waiting for your answer below
+          <div data-paused className="enter-fade">
+            <ActivityLine scene="doorbell" label="Ringing for your answer" />
           </div>
-        ) : live && !task && !writing && !paused && <StatusLine turn={turn} status={status} />}
+        ) : live && (!task || writing) && !paused && <StatusLine turn={turn} status={status} />}
         {!live && !paused && <ChangeChips edits={turn.edits} className={cn(fresh && 'enter-up [--rise:4px]')} />}
+        {files && !paused && <TurnFiles items={turn.all} startedAt={turn.startedAt} endedAt={files.endedAt} live={live} chat={files.chat} cwd={files.cwd} className={cn(fresh && 'enter-up [--rise:4px]')} />}
         {!live && !paused && (
           <div className="group/reply-footer -mt-1 flex h-6 items-center gap-1.5">
             {backgroundStatus
@@ -1278,7 +1354,19 @@ function TurnView({ turn, live, status, background, retry, asking, editable, tas
       </WholeWidgets.Provider>
     </div>
   );
-}
+}, (a, b) =>
+  a.turn === b.turn &&
+  a.live === b.live &&
+  a.status === b.status &&
+  a.background === b.background &&
+  a.retry === b.retry &&
+  a.asking === b.asking &&
+  a.editable === b.editable &&
+  a.taskTitle === b.taskTitle &&
+  a.files?.chat === b.files?.chat &&
+  a.files?.cwd === b.files?.cwd &&
+  a.files?.endedAt === b.files?.endedAt
+);
 
 // ⌘K opened a chat at something said in it. The request is kept here (opening a chat replaces the transcript, so a
 // listener inside it could miss it) and picked up by whichever transcript is on screen, once its history has loaded.
@@ -1287,7 +1375,7 @@ const findSubs = new Set<() => void>();
 window.addEventListener('canopy:find', (e) => { pendingFind = { ...(e as CustomEvent<{ text: string; query: string }>).detail, at: Date.now() }; findSubs.forEach((f) => f()); });
 
 /** Scrolls to the found words and lights them up for a moment, retrying while the history arrives (up to ~5s). */
-function FindInChat() {
+const FindInChat = memo(function FindInChat() {
   const { scrollRef, stopScroll } = useStickToBottomContext();
   const { focused } = usePane();
   useEffect(() => {
@@ -1320,22 +1408,24 @@ function FindInChat() {
     return () => { findSubs.delete(go); clearTimeout(timer); };
   }, [scrollRef, stopScroll, focused]);
   return null;
-}
+});
 
 /** Where you were reading in a chat, so a restart (or coming back to the chat) puts you there instead of the bottom.
  *  Saved as distance from the bottom, so new text arriving meanwhile doesn't shift what you were looking at. */
 const SCROLL_KEY = 'canopy.scroll';
-function ScrollMemory({ onPlaced }: { onPlaced: () => void }) {
-  const { meta, items } = useStore();
+const ScrollMemory = memo(function ScrollMemory({ onPlaced }: { onPlaced: () => void }) {
+  const s = useContext(StoreContext);
+  const id = useSyncExternalStore(s.subscribe, () => s.meta.sessionId);
+  const hasItems = useSyncExternalStore(s.subscribe, () => s.items.length > 0);
+  const loading = useSyncExternalStore(s.subscribe, () => s.meta.loading);
   const { scrollRef, stopScroll } = useStickToBottomContext();
-  const id = meta.sessionId;
   const restored = useRef(false);
   // Restore once, when this chat's history has arrived.
   // The transcript stays invisible until this is done (onPlaced), so a chat appears where it will stay: never at the
   // top, then the bottom, then your spot.
   useEffect(() => {
     if (restored.current) return;
-    if (!id || !items.length) { if (!meta.loading) onPlaced(); return; } // nothing to place (yet)
+    if (!id || !hasItems) { if (!loading) onPlaced(); return; } // nothing to place (yet)
     restored.current = true;
     let saved: Record<string, number> = {};
     try { saved = JSON.parse(localStorage.getItem(SCROLL_KEY) ?? '{}'); } catch { /* fresh start */ }
@@ -1351,7 +1441,7 @@ function ScrollMemory({ onPlaced }: { onPlaced: () => void }) {
       onPlaced();
     }); });
     return () => { cancelAnimationFrame(r1); cancelAnimationFrame(r2); onPlaced(); };
-  }, [id, items.length > 0, meta.loading]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [id, hasItems, loading]); // eslint-disable-line react-hooks/exhaustive-deps
   // Save as you scroll (settled, not every frame). Only the latest 30 chats are kept.
   useEffect(() => {
     const sc = scrollRef.current;
@@ -1374,20 +1464,21 @@ function ScrollMemory({ onPlaced }: { onPlaced: () => void }) {
     return () => { clearTimeout(t); sc.removeEventListener('scroll', on); };
   }, [id, scrollRef]);
   return null;
-}
+});
 
 /** When a reply finishes while you're following along at the bottom, take you to where it starts so you read it from
  *  the top (your message's last line stays in view for context). Short replies that already fit on screen stay put,
  *  and if you scrolled away during the turn, nothing moves. */
-function ReadFromStart() {
-  const { meta } = useStore();
+const ReadFromStart = memo(function ReadFromStart() {
+  const s = useContext(StoreContext);
+  const busy = useSyncExternalStore(s.subscribe, () => s.meta.busy);
   const { scrollRef, stopScroll, isAtBottom } = useStickToBottomContext();
-  const was = useRef(meta.busy);
+  const was = useRef(busy);
   const following = useRef(isAtBottom);
   following.current = isAtBottom;
   useEffect(() => {
-    const ended = was.current && !meta.busy;
-    was.current = meta.busy;
+    const ended = was.current && !busy;
+    was.current = busy;
     if (!ended || !following.current) return;
     // Wait for the finished turn to fold its steps away (that changes heights), then measure.
     let r2 = 0;
@@ -1402,22 +1493,23 @@ function ReadFromStart() {
       sc.scrollTo({ top: Math.max(0, top - 72), behavior: 'smooth' });
     }); }, 120);
     return () => { clearTimeout(t); cancelAnimationFrame(r2); };
-  }, [meta.busy]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [busy]); // eslint-disable-line react-hooks/exhaustive-deps
   return null;
-}
+});
 
 /** Sending a message while scrolled up takes you back down to it, and the view follows the reply from there. */
-function JumpOnSend() {
-  const { meta } = useStore();
+const JumpOnSend = memo(function JumpOnSend() {
+  const s = useContext(StoreContext);
+  const sends = useSyncExternalStore(s.subscribe, () => s.meta.sends);
   const { scrollToBottom } = useStickToBottomContext();
-  const seen = useRef(meta.sends);
+  const seen = useRef(sends);
   useEffect(() => {
-    if (meta.sends === seen.current) return;
-    seen.current = meta.sends;
+    if (sends === seen.current) return;
+    seen.current = sends;
     scrollToBottom(matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth');
-  }, [meta.sends, scrollToBottom]);
+  }, [sends, scrollToBottom]);
   return null;
-}
+});
 
 const PAGE = 40;
 
@@ -1430,8 +1522,9 @@ const PAGE = 40;
 //   nothing older anywhere                            no button
 // A page that could not be fetched leaves the button as it was and says so in a toast. Either way the reader's place
 // is kept: what they were looking at is as far from the end of the chat after the turns land as it was before.
-function ShowEarlier({ hidden, onShow }: { hidden: number; onShow: (paged: boolean) => void }) {
-  const store = useStore();
+const ShowEarlier = memo(function ShowEarlier({ hidden, onShow }: { hidden: number; onShow: (paged: boolean) => void }) {
+  const store = useContext(StoreContext);
+  const hasEarlier = useSyncExternalStore(store.subscribe, () => !!store.meta.earlier);
   const { scrollRef, stopScroll } = useStickToBottomContext();
   const [loading, setLoading] = useState(false);
   const alive = useRef(true);
@@ -1455,9 +1548,9 @@ function ShowEarlier({ hidden, onShow }: { hidden: number; onShow: (paged: boole
   const button = 'mx-auto flex h-7 items-center rounded-md px-2.5 text-small text-muted-foreground hover:bg-accent hover:text-foreground';
   if (hidden > 0) return <button type="button" onClick={() => keepPlace(() => onShow(false))} className={button}>Show {more} earlier turn{more === 1 ? '' : 's'}</button>;
   if (loading) return <button type="button" disabled className={cn(button, 'gap-1.5 hover:bg-transparent hover:text-muted-foreground')}><Spinner className="size-3" />Loading earlier…</button>;
-  if (!store.meta.earlier) return null;
+  if (!hasEarlier) return null;
   return <button type="button" onClick={load} className={button}>Show earlier</button>;
-}
+});
 
 export function Transcript() {
   const store = useStore();
@@ -1471,21 +1564,25 @@ export function Transcript() {
   const asking = items.some((i) => i.t === 'permission' && !i.resolved && i.ev.type === 'question');
   const [shown, setShown] = useState(PAGE);
   const [folds] = useState(() => new Map<string, boolean>()); // lives and dies with the chat: App keys Transcript by chat
+  const [turnsCache] = useState(() => new Map<string, CachedTurn>());
+  const lastFinishTurnRef = useRef<{ base: Turn; finish: BackgroundFinish; turn: Turn } | null>(null);
   const [placed, setPlaced] = useState(false); // scrolled to where it opens: only then does it fade in
   const tail: HandoffItem[] = [];
-  const turns = toTurns(items, tail);
+  const turns = toTurns(items, tail, turnsCache);
   const hidden = Math.max(0, turns.length - shown);
   const visible = hidden ? turns.slice(hidden) : turns;
   // One more screenful of turns. After a fetched page (`paged`), that many of its turns on top of the ones that
   // were drawn before it landed; the rest of the page waits behind the same button.
   const drawn = useRef(0);
   const [, setPages] = useState(0); // counted so a page that has just landed is drawn at once, whatever `shown` comes to
-  const showMore = (paged: boolean) => { setShown((n) => (paged ? Math.min(n, drawn.current) : n) + PAGE); if (paged) setPages((n) => n + 1); };
+  const showMore = useCallback((paged: boolean) => { setShown((n) => (paged ? Math.min(n, drawn.current) : n) + PAGE); if (paged) setPages((n) => n + 1); }, []);
+  const markPlaced = useCallback(() => setPlaced(true), []);
   useEffect(() => { drawn.current = turns.length; });
+  let runningTaskTitle = '';
   return (
     <Folds value={folds}>
       <Conversation className={cn('min-h-0', placed ? 'enter-fade [animation-duration:140ms]' : 'opacity-0')} initial="instant" resize={{ damping: 0.82, stiffness: 0.06, mass: 1.1 }}>
-        <ScrollMemory onPlaced={() => setPlaced(true)} />
+        <ScrollMemory onPlaced={markPlaced} />
         <FindInChat />
         <ReadFromStart />
         <JumpOnSend />
@@ -1497,19 +1594,29 @@ export function Transcript() {
             {visible.map((t, i) => {
               const last = i === visible.length - 1;
               // The latest task title of the turns before this one, for a turn that reports only a status.
-              let taskTitle = '';
-              for (let j = i - 1; j >= 0 && !taskTitle; j--) taskTitle = taskOf(visible[j])?.title ?? '';
+              const taskTitle = runningTaskTitle;
+              const ownTitle = turnsCache.get(t.key)?.ownTaskTitle ?? taskOf(t)?.title ?? '';
+              if (ownTitle) runningTaskTitle = ownTitle;
               // A helper can wake the foreground turn again without a new user message.
               const live = meta.busy && last && !t.end?.ev.plan;
               // The host also keeps the latest result for a pane reopened after its helpers finished.
-              t.backgroundFinish = t.end?.backgroundFinish;
-              if (!t.backgroundFinish && last && !meta.busy && lastFinish && t.startedAt <= lastFinish.at) t.backgroundFinish = lastFinish;
+              const fallbackFinish = last && !t.backgroundFinish && !meta.busy && lastFinish && t.startedAt <= lastFinish.at ? lastFinish : undefined;
+              let turnProp = t;
+              if (fallbackFinish) {
+                const prev = lastFinishTurnRef.current;
+                if (prev && prev.base === t && prev.finish === fallbackFinish) turnProp = prev.turn;
+                else {
+                  turnProp = { ...t, backgroundFinish: fallbackFinish };
+                  lastFinishTurnRef.current = { base: t, finish: fallbackFinish, turn: turnProp };
+                }
+              }
               const background = last && !meta.busy ? backgroundCount(meta.tasks, false) : 0;
               // "Try again" resends the last prompt, so offer it only on the turn that prompt started, once Claude has stopped.
               // Not while another app has the chat open (lib/held): it would only be refused again.
               const retry = last && !meta.busy && !elsewhere && !!meta.lastPrompt && t.user?.text === meta.lastPrompt.text;
               const editable = !!t.user && !editBlocked(t.user, { wall: store.wall, terminal: terminalLive && !multi, loading: meta.loading || store.cutPending, engine: meta.engine });
-              const view = <TurnView key={t.key} turn={t} live={live} status={live ? meta.status : ''} background={background} retry={retry} asking={live && asking} editable={editable} taskTitle={taskTitle} />;
+              const view = <TurnView key={t.key} turn={turnProp} live={live} status={live ? meta.status : ''} background={background} retry={retry} asking={live && asking} editable={editable} taskTitle={taskTitle}
+                files={{ chat: meta.sessionId ?? 'new', cwd: store.cwd, endedAt: last ? null : visible[i + 1].startedAt }} />;
               return t.before ? <Fragment key={t.key}>{t.before.map((h) => <SwitchLine key={h.key} ev={h.ev} />)}{view}</Fragment> : view;
             })}
             {tail.map((h) => <SwitchLine key={h.key} ev={h.ev} />)}

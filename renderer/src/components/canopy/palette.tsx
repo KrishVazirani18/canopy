@@ -1,7 +1,7 @@
 // ⌘K: search everything. Empty, it's a calm start: recent chats and a few places to go. Typing searches chat titles,
 // then what was actually said inside every chat (with the line and your words highlighted), then actions, modes and
 // projects, each only when your words match. Opening a mention jumps to that message in its chat.
-import { useEffect, useMemo, useState } from 'react';
+import { memo, useContext, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import {
   CheckIcon, FolderIcon, FolderPlusIcon, HouseIcon, MessageSquareIcon, PaletteIcon, PanelLeftIcon, PanelRightIcon, SettingsIcon,
   SquarePenIcon, SquareTerminalIcon, TextQuoteIcon,
@@ -11,7 +11,8 @@ import { Bolt, Braces } from './controls';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { api } from '@/lib/api';
 import { choices } from '@/lib/choices';
-import { store, useStore } from '@/lib/store';
+import { ENGINES } from '@/lib/engine-registry';
+import { StoreContext, store } from '@/lib/store';
 import { feature, setting } from '@/lib/telemetry';
 import { ui, useUi } from '@/lib/ui';
 import { cn } from '@/lib/utils';
@@ -51,11 +52,18 @@ const item = 'flex cursor-default items-center gap-3 rounded-lg px-3 text-ui tex
 const heading = '[&_[cmdk-group-heading]]:flex [&_[cmdk-group-heading]]:h-8 [&_[cmdk-group-heading]]:items-end [&_[cmdk-group-heading]]:px-3 [&_[cmdk-group-heading]]:pb-1.5 [&_[cmdk-group-heading]]:text-[12px] [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:tracking-normal [&_[cmdk-group-heading]]:text-muted-foreground';
 const Key = ({ children }: { children: React.ReactNode }) => <kbd className="kbd rounded bg-foreground/[0.06] px-1.5 py-0.5 text-micro">{children}</kbd>;
 
-export function Palette({ projects, chatsDir, onNew, onOpen, onAddProject, onSettings }: {
+export const Palette = memo(function Palette({ projects, chatsDir, onNew, onOpen, onAddProject, onSettings, onToggleTerminal, terminalOpen }: {
   projects: Project[]; chatsDir?: string | null; onNew: (dir?: string) => void; onOpen: (dir: string, id: string) => void; onAddProject: () => void; onSettings: () => void;
+  onToggleTerminal?: () => void; terminalOpen?: boolean;
 }) {
   const { palette, sidebar, inspector } = useUi();
-  const { meta } = useStore();
+  const activeStore = useContext(StoreContext);
+  const engine = useSyncExternalStore(activeStore.subscribe, () => activeStore.meta.engine);
+  const mode = useSyncExternalStore(activeStore.subscribe, () => activeStore.meta.mode);
+  const fastOn = useSyncExternalStore(
+    activeStore.subscribe,
+    () => activeStore.meta.fastPref ?? (activeStore.meta.fastState === 'on' || activeStore.meta.fastState === 'cooldown'),
+  );
   const [q, setQ] = useState('');
   const [mentions, setMentions] = useState<Mention[]>([]);
   const [looking, setLooking] = useState(false);
@@ -64,13 +72,12 @@ export function Palette({ projects, chatsDir, onNew, onOpen, onAddProject, onSet
   useEffect(() => { if (!palette) { setQ(''); setMentions([]); } }, [palette]);
 
   const isChats = (dir: string) => (chatsDir ? dir === chatsDir : dir.endsWith('/chats'));
-  const named = projects.filter((p) => !isChats(p.dir));
+  const named = useMemo(() => projects.filter((p) => (chatsDir ? p.dir !== chatsDir : !p.dir.endsWith('/chats'))), [projects, chatsDir]);
   const sessions = useMemo(() => projects.flatMap((p) => p.sessions.map((s) => ({ ...s, dir: s.cwd ?? p.dir }))).sort((a, b) => b.updated - a.updated), [projects]);
   const titleOf = (id: string) => sessions.find((s) => s.id === id)?.title ?? 'Chat';
   const projectName = (dir: string) => (isChats(dir) ? '' : folderName(dir));
-  const fastOn = meta.fastPref ?? (meta.fastState === 'on' || meta.fastState === 'cooldown');
   const codeOn = !!choices.codeMode; // your choice for new chats
-  const codex = meta.engine === 'codex'; // an OpenAI chat: no Claude Code terminal, no Code Mode, and its own Fast
+  const own = ENGINES[engine]; // a chat on another engine (OpenAI's): no Claude Code terminal, no Code Mode, and its own Fast
 
   // What was said inside chats: asked after a short pause in typing.
   const query = q.trim();
@@ -95,10 +102,11 @@ export function Palette({ projects, chatsDir, onNew, onOpen, onAddProject, onSet
     { id: 'project', label: 'Add project…', icon: <FolderPlusIcon />, keys: 'folder open', run: onAddProject },
     { id: 'sidebar', label: sidebar ? 'Hide sidebar' : 'Show sidebar', icon: <PanelLeftIcon />, kbd: '⌘B', run: () => ui.set({ sidebar: !ui.get().sidebar }) },
     { id: 'panel', label: inspector ? 'Hide panel' : 'Show panel', icon: <PanelRightIcon />, kbd: '⌘I', keys: 'stats changes', run: () => ui.set({ inspector: !ui.get().inspector }) },
-    ...(codex ? [] : [{ id: 'terminal', label: 'Open in Terminal', icon: <SquareTerminalIcon />, kbd: '⌘J', run: () => ui.openTab('terminal') }]),
-    // An OpenAI chat's Fast goes through the composer's control, which keeps that maker's own choice.
-    { id: 'fast', label: fastOn ? 'Turn off fast mode' : 'Turn on fast mode', icon: <Bolt className="h-4 w-auto" />, keys: 'speed', run: () => { const next = !fastOn; if (codex) { window.dispatchEvent(new CustomEvent('canopy:control', { detail: { key: 'fast', value: next } })); return; } choices.fast = next; store.setMeta({ fastState: next ? 'on' : 'off' }); api.set('fast', next); feature('speed_changed'); } },
-    ...(codex ? [] : [{ id: 'code', label: codeOn ? 'Turn off Code Mode for new chats' : 'Turn on Code Mode for new chats', icon: <Braces className="h-4 w-auto" />, keys: 'script tools mcp', run: () => { setting('code_mode', !codeOn); window.dispatchEvent(new CustomEvent('canopy:control', { detail: { key: 'codeMode', value: !codeOn } })); } }]),
+    ...(onToggleTerminal ? [{ id: 'project-terminal', label: terminalOpen ? 'Hide terminal' : 'Open terminal', icon: <SquareTerminalIcon />, kbd: '⌘J', run: onToggleTerminal }] : []),
+    ...(!own.terminal ? [] : [{ id: 'terminal', label: 'Continue in Claude Code', icon: <SquareTerminalIcon />, keys: 'terminal', run: () => ui.openTab('terminal') }]),
+    // Another maker's Fast (OpenAI's) goes through the composer's control, which keeps that maker's own choice.
+    { id: 'fast', label: fastOn ? 'Turn off fast mode' : 'Turn on fast mode', icon: <Bolt className="h-4 w-auto" />, keys: 'speed', run: () => { const next = !fastOn; if (own.picks) { window.dispatchEvent(new CustomEvent('canopy:control', { detail: { key: 'fast', value: next } })); return; } choices.fast = next; store.setMeta({ fastState: next ? 'on' : 'off' }); api.set('fast', next); feature('speed_changed'); } },
+    ...(!own.codeMode ? [] : [{ id: 'code', label: codeOn ? 'Turn off Code Mode for new chats' : 'Turn on Code Mode for new chats', icon: <Braces className="h-4 w-auto" />, keys: 'script tools mcp', run: () => { setting('code_mode', !codeOn); window.dispatchEvent(new CustomEvent('canopy:control', { detail: { key: 'codeMode', value: !codeOn } })); } }]),
     // Only when Canopy runs from source.
     ...(api.dev ? [{ id: 'playground', label: 'Design Playground', icon: <PaletteIcon />, kbd: '⌘⇧P', run: () => ui.set({ view: 'playground' }) }] : []),
   ];
@@ -172,7 +180,7 @@ export function Palette({ projects, chatsDir, onNew, onOpen, onAddProject, onSet
               <CommandPrimitive.Group heading="Permissions">
                 {modeHits.map((m) => (
                   <CommandPrimitive.Item key={m.value} value={`mode:${m.value}`} onSelect={run(() => setMode(m.value))} className={cn(item, 'h-10')}>
-                    <m.icon /><span className="flex-1">{m.label}</span>{meta.mode === m.value && <CheckIcon />}
+                    <m.icon /><span className="flex-1">{m.label}</span>{mode === m.value && <CheckIcon />}
                   </CommandPrimitive.Item>
                 ))}
               </CommandPrimitive.Group>
@@ -198,4 +206,4 @@ export function Palette({ projects, chatsDir, onNew, onOpen, onAddProject, onSet
       </DialogContent>
     </Dialog>
   );
-}
+});

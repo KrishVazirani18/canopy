@@ -1,0 +1,104 @@
+html[data-style="notebook"][data-paper][data-monkeytype],
+.monkeytype-chat-preview {
+  --background: var(--monkeytype-bg);
+  --foreground: var(--monkeytype-ink);
+  --card: color-mix(in srgb, var(--background) 92%, var(--foreground));
+  --secondary: color-mix(in srgb, var(--background) 88%, var(--foreground));
+  --sidebar-solid: color-mix(in srgb, var(--monkeytype-subAlt) 80%, var(--background));
+  --sidebar: var(--sidebar-solid);
+  --sidebar-hover: color-mix(in srgb, var(--sidebar-solid) 94%, var(--foreground));
+  --sidebar-accent: color-mix(in srgb, var(--sidebar-solid) 87%, var(--foreground));
+  --sidebar-border: color-mix(in srgb, var(--sidebar-solid) 82%, var(--foreground));
+  --primary: var(--monkeytype-main);
+  --primary-foreground: var(--monkeytype-onAccent);
+  --brand: var(--monkeytype-brand, color-mix(in srgb, var(--primary) 34%, var(--foreground)));
+  --work-accent: var(--brand);
+  --working-shine: var(--monkeytype-brand-shine, var(--brand));
+  --ultra-1: var(--brand);
+  --ultra-2: var(--working-shine);
+  --ultra-3: color-mix(in srgb, var(--brand) 84%, var(--foreground));
+  --popover: color-mix(in srgb, var(--card) 97%, var(--foreground));
+  --muted: color-mix(in srgb, var(--background) 94%, var(--foreground));
+  --accent: color-mix(in srgb, var(--secondary) 94%, var(--foreground));
+  --muted-foreground: var(--monkeytype-muted);
+  --faint: color-mix(in srgb, var(--foreground) 72%, var(--background));
+  --card-foreground: var(--foreground);
+  --popover-foreground: var(--foreground);
+  --secondary-foreground: var(--foreground);
+  --accent-foreground: var(--foreground);
+  --sidebar-foreground: var(--foreground);
+  --border: color-mix(in srgb, var(--card) 81%, var(--foreground));
+  --input: var(--border);
+  --hairline: color-mix(in srgb, var(--foreground) 19%, transparent);
+  --code-bg: var(--background);
+  --ring: var(--muted-foreground);
+  --paper-rule: color-mix(in srgb, var(--card) 60%, var(--foreground));
+  --monkeytype-logo-light-weight: 68%;
+  --monkeytype-logo-shadow-weight: 96%;
+}
+
+html[data-style="notebook"][data-paper][data-monkeytype],
+html[data-style="notebook"][data-paper][data-monkeytype] body {
+  background: var(--background);
+}
+
+[data-monkeytype] .canopy-sidebar {
+  --brand: var(--monkeytype-sidebar-brand, var(--monkeytype-brand, var(--foreground)));
+  --working-shine: var(--monkeytype-sidebar-shine, var(--brand));
+}
+
+[data-monkeytype] .canopy-sidebar .chat-row[aria-current="page"] {
+  --brand: var(--monkeytype-selected-brand, var(--monkeytype-sidebar-brand, var(--foreground)));
+  --working-shine: var(--monkeytype-selected-shine, var(--brand));
+}
+
+[data-monkeytype] .avatar-green {
+  color: var(--sidebar-solid);
+}
+
+[data-monkeytype][data-monkeytype-dark="false"] {
+  --monkeytype-logo-light-weight: 84%;
+  --monkeytype-logo-shadow-weight: 88%;
+}
+
+[data-monkeytype] :is(.canopy-mark, .canopy-wordmark) {
+  --monkeytype-logo-color: var(--brand);
+  --monkeytype-logo-light: color-mix(in oklab, var(--brand) var(--monkeytype-logo-light-weight), white);
+  --monkeytype-logo-shadow: color-mix(in oklab, var(--brand) var(--monkeytype-logo-shadow-weight), black);
+}
+
+[data-monkeytype] .canopy-mark {
+  overflow: visible;
+  fill: var(--canopy-mark-gradient);
+}
+
+[data-monkeytype] .canopy-wordmark {
+  /* Let the clipped fill reach the descender even with the sidebar's tight line height. */
+  padding-block: 2px;
+  margin-block: -2px;
+  background-image: var(--canopy-metal-gradient);
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-monkeytype] .logo-breeze[data-breeze] :is(.canopy-mark, .canopy-wordmark),
+  .monkeytype-chat-preview .canopy-lockup:hover :is(.canopy-mark, .canopy-wordmark),
+  .monkeytype-chat-preview .canopy-mark:hover {
+    animation: canopy-mark-shimmer 780ms ease-out;
+  }
+}
+
+@keyframes canopy-mark-shimmer {
+  35% {
+    filter: brightness(1.06);
+  }
+}
+
+@media (forced-colors: active) {
+  [data-monkeytype] .canopy-wordmark {
+    -webkit-text-fill-color: currentColor;
+    filter: none;
+    animation: none;
+  }
+}

@@ -78,6 +78,8 @@ function cutMiddle(s, n) {
 export const forClaude = (digest) => `${REMINDER_OPEN}\n${str(digest)}\n${REMINDER_CLOSE}`;
 /** The digest as a Codex thread is given it. */
 export const forCodex = (digest) => str(digest);
+/** The digest as an Antigravity session is given it: as Codex's, plain text ahead of the message. */
+export const forAntigravity = (digest) => str(digest);
 
 /** True when the text opens with a carried digest (bare, or inside Claude's wrapper). Text that merely quotes the tag further on is not one. */
 export function isHandoffText(text) {
@@ -193,6 +195,7 @@ const todoLine = (t) => `[${t?.status === 'completed' ? 'x' : t?.status === 'in_
 // One pass over the events: the chat as the sections need it.
 function read(events) {
   const chat = {
+    turns: [],         // keep request/reply associations even for interrupted turns
     requests: [],      // the user's own messages, oldest first
     finals: [],        // one final reply per turn, oldest first
     todos: null, plan: null,
@@ -202,11 +205,14 @@ function read(events) {
     denied: [],
     ended: null,       // 'stopped' | { failed: text } | null: how the last turn ended
   };
+  let request = null;
   let turnTexts = [];   // top-level replies of the turn being read
   let turnFinal = null; // a reply the engine marked as the final answer
   let waiting = [];     // questions asked in a reply (not through a tool) that no message has followed yet
   const closeTurn = () => {
     const last = turnFinal ?? turnTexts.at(-1) ?? null;
+    if (request != null) chat.turns.push({ request, reply: last ?? '', replyIndex: chat.finals.length });
+    request = null;
     if (last) chat.finals.push(last);
     turnTexts = []; turnFinal = null;
   };
@@ -217,6 +223,7 @@ function read(events) {
         if (!isRequest(ev)) break;
         const text = tidy(stripHandoff(ev.text));
         closeTurn();
+        request = text;
         chat.ended = null;
         if (chat.plan && chat.plan.state == null && !chat.plan.tool) chat.plan.state = text === BUILD_WORDS ? 'approved' : 'kept';
         for (const q of waiting.splice(0)) q.answer = text;
@@ -397,6 +404,49 @@ function decisionsSection(chat) {
   return lines.length ? cut(`## Decisions\n${lines.join('\n')}`, CAPS.decisions) : '';
 }
 
+// The last three replies are often all verification. Preserve the earlier
+// record of a choice, its alternatives, and the reported result together.
+// Quote the exchange instead of guessing that a numbered instruction succeeded.
+const CHOICE = /\b(?:choose|chose|pick|go with|implement|use|keep|take|option|prefer|like|instead|decided|selected|actually|stick with)\b|^(?:#?\d{1,2}|[a-d]|(?:the )?(?:first|second|third|last|left|right) one)[.!]?$/i;
+const REFERENCE = /^(?:#?\d{1,2}|[a-d])[.!]?$|\b(?:option|choice|variant|implement|pick|choose|take|go with|use|keep|select)\s+(?:#?\d{1,2}|[b-d])\b|\b(?:the )?(?:first|second|third|last|left|right) (?:one|side|option|variant)\b/i;
+const BOUNDARY = /\b(?:only (?:I|the \w+|\w+) (?:can|may)|never|don['’]?t|do not|no (?:push|merge|pr|deploy)|without my|unless I|before you|local only|leave .{1,30} alone)\b/i;
+const OUTCOME = /\b(?:implemented|committed|merged|shipped|reverted|blocked|failed|timed out|did(?:n['’]?t| not) work|still (?:need|pending|open)|remaining|unresolved)\b|\b(?=[a-f0-9]*\d)[a-f0-9]{7,12}\b/i;
+
+function progressSection({ turns, finals }, room, earlier) {
+  if (room <= 0) return '';
+  const candidates = [];
+  const quote = (s, n) => cut(oneLine(defuse(s)), n);
+  for (const [i, { request, reply, replyIndex }] of turns.entries()) {
+    const prior = turns[i - 1]?.reply;
+    const boundary = BOUNDARY.test(request);
+    const optionA = /\b(?:option|use|pick|choose|implement|go with) (a)(?:[.!,]|$)/i.exec(request)?.[1] === 'A';
+    const choice = CHOICE.test(request) && (REFERENCE.test(request) || optionA);
+    const options = choice && prior && /(?:^|\s)(?:0?1[.:)-]?|a[.:)-])\s|\b(?:left|right|option|alternative)\b/i.test(prior) ? prior : null;
+    const fitsRecent = replyIndex === finals.length - 1 ? reply.length <= REPLY_CAP : earlier && replyIndex >= finals.length - 3 && reply.length <= EARLIER_REPLY_CAP;
+    if (!options && fitsRecent && i >= turns.length - LAST_REQUESTS) continue;
+    const outcome = reply.split(/(?<=[.!?])\s+|\n+/).filter((part) => OUTCOME.test(part)).slice(-2).join(' ');
+    if (!options && !outcome && !boundary) continue;
+    const pieces = [`- Turn ${i + 1}.`];
+    if (options) {
+      const named = options.split(/(?<=[.!?])\s+|\n+/).filter((s) => /(?:^|\s)(?:0?\d[.:)-]?|[a-d][.:)])\s|\b(?:left|right)\b/i.test(s)).join(' ');
+      pieces.push(`Previous reply: “${quote(named || options, 220)}”`);
+    }
+    if (boundary || choice) pieces.push(`User: “${quote(request, 150)}”`);
+    if (outcome) pieces.push(`Reported: “${quote(outcome, 155)}”`);
+    candidates.push({ i, priority: boundary ? 3 : choice ? 2 : 1, record: pieces.join(' ') });
+  }
+  // Keep whole records. Constraints and decisions survive a flurry of routine
+  // updates. Preserve chronology within the digest so later corrections win.
+  const rows = [];
+  for (const row of candidates.sort((a, b) => b.priority - a.priority || b.i - a.i)) {
+    if (row.record.length + 1 > room) continue;
+    rows.push(row);
+    room -= row.record.length + 1;
+  }
+  const records = rows.sort((a, b) => a.i - b.i).map((r) => r.record);
+  return records.length ? ['## Earlier decisions and results', ...records].join('\n') : '';
+}
+
 function openSection(chat) {
   const lines = chat.asks.filter((q) => !q.answer).map((q) => `- ${cut(defuse(q.question), 200)}`);
   // The chat's last words were a question to the user.
@@ -417,6 +467,7 @@ function headAndState(chat, about) {
   const head = (a.back
     ? `While this chat was away from you, the user carried it on with ${defuse(model)}, and now it is back with you. What follows is Canopy's record of what happened there, put together without a model. Nobody said it to you. Trust the files on disk over this record.`
     : `This chat continues an earlier one that ran on ${defuse(model)}. What follows is Canopy's record of that chat, put together without a model. Nobody said it to you. Trust the files on disk over this record.`)
+    + ' Earlier approvals do not carry over. Later corrections take precedence.'
     + (file ? ` The full transcript is at ${defuse(file)}: open or search it when you need a detail that is not here.` : '');
   const changed = statusLines(a.status);
   const state = (shown) => {
@@ -477,10 +528,14 @@ export function buildDigest(events, about, opts) {
         planSection(chat, sq.plan ?? PLAN_CAP), filesSection(files, sq.files ?? FILES_MAX), commandsSection(commands, sq.commands ?? COMMANDS_MAX),
         decisionsSection(chat), openSection(chat),
       ];
+      // Make room for the current task before spending anything on an earlier
+      // exchange. If the digest has to shrink, drop entire older records.
+      const ended0 = endedSection(chat.finals, CAPS.ended, sq.earlier !== false);
+      const spare = DIGEST_CHARS - join([head, ...fixed, state]).length - CAPS.asked - ended0.length - 50;
+      fixed.splice(-1, 0, progressSection(chat, Math.min(1400, spare), sq.earlier !== false));
       // What the short sections leave unused goes to the requests, and what those leave to the last reply.
       const used = join([head, ...fixed, state]).length;
       const room = Math.max(0, DIGEST_CHARS - used - 4);
-      const ended0 = endedSection(chat.finals, CAPS.ended, sq.earlier !== false);
       const asked = askedSection(chat.requests, Math.max(200, room - Math.min(ended0.length, CAPS.ended)), sq.middle !== false);
       const ended = endedSection(chat.finals, Math.max(120, room - asked.length), sq.earlier !== false);
       return join([head, asked, ended, ...fixed, state]);

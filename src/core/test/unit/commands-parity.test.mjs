@@ -110,7 +110,7 @@ test('each of them really does its job (so "the same" is not "the same nothing")
     assert.ok(has(await run(engine, '/rename'), 'toast', 'Send a message first, then use /rename <title>.'));
     assert.deepEqual([(await run(engine, '/context')).ui.tab, (await run(engine, '/context')).ui.inspector], ['stats', true]);
     assert.equal((await run(engine, '/diff')).ui.tab, 'changes');
-    assert.ok(has(await run(engine, '/status'), 'canopy:chat-menu'));
+    assert.equal((await run(engine, '/status')).ui.tab, 'stats');
     assert.ok(has(await run(engine, '/help'), 'canopy:prefill', '/'));
     assert.equal((await run(engine, '/resume')).ui.palette, true);
   }
@@ -157,4 +157,28 @@ test('a message that is not a command is never handled here', async () => {
   for (const text of ['hello', 'use /model sol please', '/', '//comment', '/unknown-thing']) {
     for (const engine of ['claude', 'codex']) assert.equal((await run(engine, text)).handled, false, text);
   }
+});
+
+test('resuming a chat does not apply new-chat defaults and changing another pane leaves its controls alone', async () => {
+  const { choices } = await lib('choices.ts');
+  const previous = choices.codex;
+  const saved = chat('codex'), next = chat('codex');
+  const sent = [];
+  saved.set = next.set = (key, value) => sent.push([key, value]);
+  try {
+    choices.codex = { model: 'gpt-6.1-sol', effort: 'high', fast: true };
+    E.applyChoices(saved, 'codex', [], undefined, { model: 'gpt-6-luna', effort: 'medium', fast: false });
+    assert.deepEqual(sent, []);
+    E.applyChoices(next, 'codex', null);
+    assert.deepEqual(sent, [['model', 'gpt-6.1-sol'], ['effort', 'high'], ['fast', true]]);
+    next.handle({ kind: 'setting', key: 'effort', value: 'max' });
+    assert.equal(next.meta.effortPref, 'max');
+    assert.equal(saved.meta.effortPref, 'medium');
+    assert.equal(saved.meta.fastPref, false);
+    assert.equal(E.chatRow('codex', saved.meta).value, 'gpt-6-luna');
+    saved.handle({ kind: 'setting-failed', key: 'effort', value: 'low' });
+    assert.equal(saved.meta.effortPref, 'low');
+    assert.equal(next.meta.effortPref, 'max');
+    assert.equal(choices.codex.effort, 'high');
+  } finally { choices.codex = previous; }
 });

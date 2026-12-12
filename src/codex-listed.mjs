@@ -57,6 +57,7 @@ export class CodexListed {
    *   load: () => object | null | undefined,       the saved list (state.json's `codexListed`)
    *   save: (list: object) => unknown,             save it
    *   service?: object,                            a CodexService (core/codex-host.mjs): listThreads, call
+   *   isPinned?: (id: string) => boolean,         keep this chat even if its folder leaves Projects
    *   folders?: () => string[],                    your project folders, as Canopy spells them
    *   home?: string | (() => string),              the home folder (default: the user's)
    *   onChange?: () => void,                       the rows changed
@@ -64,10 +65,11 @@ export class CodexListed {
    *   log?: (msg: string) => void, now?: () => number
    * }} opts
    */
-  constructor({ load, save, service, folders, home, onChange, realpath, log, now } = {}) {
+  constructor({ load, save, service, folders, isPinned, home, onChange, realpath, log, now } = {}) {
     this.loadFn = typeof load === 'function' ? load : () => null;
     this.saveFn = typeof save === 'function' ? save : () => {};
     this.service = service ?? null;
+    this.isPinned = isPinned ?? (() => false);
     this.foldersFn = typeof folders === 'function' ? folders : () => [];
     this.home = home;
     this.onChange = typeof onChange === 'function' ? onChange : () => {};
@@ -141,7 +143,7 @@ export class CodexListed {
    * `chatsDir` is Canopy's own no-project folder: a `loose` chat is listed there, and only when that folder is
    * asked about. `skip(id)` leaves a chat out (Canopy's own row for the same chat wins).
    */
-  rows(dirs, { chatsDir, skip } = {}) {
+  rows(dirs, { pinned, chatsDir, skip } = {}) {
     const out = [];
     try {
       const want = Array.isArray(dirs) ? dirs.filter((d) => typeof d === 'string' && d) : null;
@@ -152,7 +154,7 @@ export class CodexListed {
         // A chat from another app with no project is left out: Recents holds only chats started in Canopy. Continuing
         // one in Canopy makes it Canopy's own (codex-chats.mjs), and then it is listed.
         if (e.loose === true) continue;
-        if (str(e.dir)) cwd = want ? want.find((d) => sameDir(d, e.dir)) ?? null : e.dir;
+        if (str(e.dir)) cwd = want && !pinned?.has(id) ? want.find((d) => sameDir(d, e.dir)) ?? null : e.dir;
         if (!cwd) continue;
         out.push({
           id, title: str(e.title) ?? (clip(e.firstLine, 80) || 'Untitled chat'), updated: Number.isFinite(e.updatedAt) && e.updatedAt > 0 ? e.updatedAt : this.now(),
@@ -205,7 +207,8 @@ export class CodexListed {
         const id = str(t?.id);
         if (!id || next.has(id) || !LISTED_SOURCES.includes(t.source) || !str(t.cwd)) continue;
         const at = path.resolve(t.cwd);
-        const dir = projects.get(at) ?? null;
+        // Preserve the folder as Canopy spelled it even after it leaves Projects.
+        const dir = projects.get(at) ?? (this.isPinned(id) ? before.get(id)?.dir ?? at : null);
         const loose = !dir && (at === root || at.startsWith(root + path.sep));
         if (!dir && !loose) continue;
         const was = before.get(id);

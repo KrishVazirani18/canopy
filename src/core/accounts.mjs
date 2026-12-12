@@ -37,8 +37,11 @@
 // Contract: nothing here throws except `envFor` and `launchFor`, which throw on purpose. Async methods resolve,
 // never reject.
 import path from 'node:path';
+import { ACCOUNT_ENGINES } from './engines.mjs';
 
-export const ENGINES = Object.freeze(['claude', 'codex']);
+// The engines that have accounts (src/core/engines.mjs): an engine without any is simply not in the list, the view
+// or what is saved.
+export const ENGINES = ACCOUNT_ENGINES;
 export const KINDS = Object.freeze(['plan', 'console', 'key', 'external']);
 // What can be said about an account. The window shows three things: fine, needs attention, checking.
 export const STATES = Object.freeze(['ok', 'checking', 'unknown', 'signed-out', 'expired', 'mismatch', 'missing', 'locked', 'invalid-key', 'blocked']);
@@ -81,6 +84,7 @@ function entryFrom(raw) {
     label: str(raw.label, 80),                      // null: named after what it is (see the engine's `label`)
     email: str(raw.email), org: str(raw.org), orgId: str(raw.orgId, 80), plan: str(raw.plan, 40),
     via: str(raw.via, 40),                          // an `external` account: what in the environment supplies the login
+    project: str(raw.project, 100),                 // Antigravity through a Google Cloud project: which one
     keyHint: typeof raw.keyHint === 'string' && /^[\w-]{1,4}$/.test(raw.keyHint) ? raw.keyHint : null,
     addedAt: num(raw.addedAt), lastOkAt: num(raw.lastOkAt),
     state: STATES.includes(raw.state) && raw.state !== 'checking' ? raw.state : 'unknown',
@@ -154,7 +158,7 @@ export class Accounts {
       active, inUse, own, checking: this.checking > 0,
       list: this.state.list.map((a) => ({
         id: a.id, engine: a.engine, kind: a.kind, label: this.#name(a), email: a.email, org: a.org, plan: a.plan,
-        via: a.via, keyHint: a.keyHint, state: a.state, why: a.why,
+        via: a.via, ...(a.project && { project: a.project }), keyHint: a.keyHint, state: a.state, why: a.why,
         found: this.engines[a.engine]?.ids?.includes(a.id) === true, // Canopy found it by asking the tool, and did not add it
       })),
     };
@@ -171,12 +175,12 @@ export class Accounts {
 
   /**
    * Which account a chat is on, given the id it was started with (see `pin`; null: the one the tool finds):
-   * its real id, its name and its kind, or null when Canopy does not know it.
-   * @returns {{id: string, label: string, kind: string} | null}
+   * its real id, its name, its kind and how it signed in, if known.
+   * @returns {{id: string, label: string, kind: string, via?: string} | null}
    */
   named(engine, account) {
     const a = this.#find(engine, account ?? this.#asFound(engine));
-    return a ? { id: a.id, label: this.#name(a), kind: a.kind } : null;
+    return a ? { id: a.id, label: this.#name(a), kind: a.kind, ...(a.via && { via: a.via }) } : null;
   }
 
   /**
@@ -402,7 +406,7 @@ export class Accounts {
     if (i < 0 || !STATES.includes(r.state)) return;
     const old = this.state.list[i];
     const who = r.state === 'ok'
-      ? { kind: r.kind ?? old.kind, via: r.via ?? null, email: r.email ?? null, org: r.org ?? null, orgId: r.orgId ?? null, plan: r.plan ?? null, lastOkAt: this.now() }
+      ? { kind: r.kind ?? old.kind, via: r.via ?? null, project: r.project ?? null, email: r.email ?? null, org: r.org ?? null, orgId: r.orgId ?? null, plan: r.plan ?? null, lastOkAt: this.now() }
       : {};
     const next = entryFrom({ ...old, ...who, state: r.state, why: r.state === 'ok' ? null : r.why ?? null });
     if (!next) return;

@@ -22,7 +22,7 @@
 //          `errors` are the page's console errors; `slow` means it was still loading when the picture was taken;
 //          `elements` the page's element map (what is where in the picture, shots.mjs cleanElements), if it made one.
 //          A page that cannot be shown throws an Error with `code`: 'load' (with `reason`, Chromium's own name for
-//          what went wrong), 'timeout', 'download' or 'aborted'.
+//          what went wrong), 'blocked', 'timeout', 'download' or 'aborted'.
 //   ownWindows()    -> [{ app, title, own: true, capture() -> image }]   the host's own windows: no permission needed
 //   otherWindows()  -> [{ app, title, capture() -> image | null }]       other apps' windows, front to back
 //   screenAccess()  -> 'granted' | 'denied' | 'not-determined' | …       macOS Screen Recording permission
@@ -185,6 +185,10 @@ function pageError(err, url) {
   if (code === 'aborted') return new LookError('The look was stopped before the page was captured.');
   if (code === 'timeout') return new LookError(`${url} did not load in time, so there is no screenshot. Check that the server answers (curl -I ${url}), then look again.`);
   if (code === 'download') return new LookError(`${url} is a download, not a page look can show. Pass the address of a page.`);
+  if (code === 'blocked') {
+    const detail = String(err.message ?? 'redirect or navigation was blocked').slice(0, 240);
+    return new LookError(`Could not open ${url}: ${detail}. Pass the destination address directly so the user can approve it.`);
+  }
   if (code === 'load') {
     const reason = String(err.reason ?? 'ERR_FAILED');
     return new LookError(`Could not open ${url}: ${LOAD_REASONS[reason] ?? `the browser said ${reason}. Check the address and that the server is running, then look again.`}`);

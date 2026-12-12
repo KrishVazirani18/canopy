@@ -21,7 +21,7 @@ import { randomBytes } from 'node:crypto';
 import { lstatSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { refuse } from './core/accounts.mjs';
+import { ENGINES, refuse } from './core/accounts.mjs';
 import { claudeAccounts, launchEnv } from './core/accounts-claude.mjs';
 import { authStatus, configHome } from './core/env.mjs';
 import { claudeConfigFiles } from './core/trust.mjs';
@@ -368,7 +368,7 @@ export class AccountFolders {
   #places(base) { return { root: this.root, baseHome: configHome(base), baseConfig: claudeConfigFiles(base) }; }
 
   #newId(accounts, root) {
-    const taken = new Set([...accounts.entries('claude'), ...accounts.entries('codex')].map((a) => a.id));
+    const taken = new Set(ENGINES.flatMap((e) => accounts.entries(e)).map((a) => a.id));
     for (let i = 0; i < 16; i++) {
       const id = `claude-${randomBytes(4).toString('hex')}`;
       if (!taken.has(id) && !there(path.join(root, id))) return id;

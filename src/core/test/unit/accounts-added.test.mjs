@@ -38,7 +38,7 @@ test('a pasted key is added as an account of its own, and adding never changes w
     id: 'claude-key-1', engine: 'claude', kind: 'key', label: 'API key ••••4f2a', email: null, org: null, plan: null,
     via: null, keyHint: '4f2a', state: 'ok', why: null, found: false,
   });
-  assert.deepEqual(reg.view().active, { claude: null, codex: null });
+  assert.deepEqual(reg.view().active, { claude: null, codex: null, antigravity: null });
   assert.equal(reg.view().inUse.claude, 'claude-default', 'still the login Claude Code found');
   assert.deepEqual(reg.envFor('claude'), BASE);
   const saved = saves.at(-1).list.find((a) => a.id === 'claude-key-1');
@@ -152,7 +152,7 @@ test('an account added in Canopy can be removed; Claude Code’s own login canno
   assert.equal(reg.view().inUse.claude, 'claude-default');
   assert.deepEqual(reg.envFor('claude'), BASE);
   assert.deepEqual(saves.at(-1).list.map((a) => a.id), ['claude-default']);
-  assert.deepEqual(saves.at(-1).active, { claude: null, codex: null });
+  assert.deepEqual(saves.at(-1).active, { claude: null, codex: null, antigravity: null });
   refused(() => reg.envFor('claude', { account: open }), 'account-missing');   // the chat still open on it does not move to another login
 
   for (const id of ['claude-default', 'claude-env']) {
@@ -228,5 +228,5 @@ test('through all of it, the key is in the launch and nowhere else: not the save
   const everything = JSON.stringify([saves, changes, reg.view()]) + logs.join('\n');
   assert.ok(!everything.includes(KEY) && !everything.includes('sk-ant'));
   assert.deepEqual(Object.keys(saves.at(-2).list.find((a) => a.kind === 'key')).sort(),
-    ['addedAt', 'dir', 'email', 'engine', 'id', 'keyHint', 'kind', 'label', 'lastOkAt', 'org', 'orgId', 'plan', 'state', 'via', 'why']);
+    ['addedAt', 'dir', 'email', 'engine', 'id', 'keyHint', 'kind', 'label', 'lastOkAt', 'org', 'orgId', 'plan', 'project', 'state', 'via', 'why']);
 });

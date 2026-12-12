@@ -12,7 +12,7 @@ import { createFakeCodex } from '../fake-codex.mjs';
 import { core, sleep, watch, within } from '../helpers.mjs';
 import { CodexSession } from '../../codex-session.mjs';
 
-const [CT, RL, T, L, R, F, A, W, K] = await Promise.all(['codex-tools.mjs', 'tool-relay.mjs', 'tool-registry.mjs', 'look.mjs', 'read-chat.mjs', 'facts.mjs', 'codex-adapter.mjs', 'widgets.mjs', 'task-tool.mjs'].map((f) => core(f)));
+const [CT, RL, T, L, R, F, A, W, K, S] = await Promise.all(['codex-tools.mjs', 'tool-relay.mjs', 'tool-registry.mjs', 'look.mjs', 'read-chat.mjs', 'facts.mjs', 'codex-adapter.mjs', 'widgets.mjs', 'task-tool.mjs', 'show-file.mjs'].map((f) => core(f)));
 const missing = [CT, RL, T, L, R, F, A, W, K].find((m) => m.__missing)?.__missing ?? (RL.RELAY_MISSING ? 'the relay cannot load' : false);
 const SH = await core('shots.mjs');
 
@@ -141,7 +141,7 @@ test('a new chat and a reopened one are both opened with Canopy\'s server, each 
   assert.equal(start.developerInstructions, F.CANOPY_FACTS_NEUTRAL, 'beside the facts about the Canopy host');
   assert.ok(!JSON.stringify(fake.last.args).includes(first.env.CANOPY_TOOLS_TOKEN), 'the token is never on Codex\'s command line');
   assert.ok(!fake.last.args.includes('-c'), 'and the app still passes no -c flags');
-  assert.deepEqual((await helper(first)).tools.map((t) => t.name), ['look', 'read_chat', 'show_widget', 'read_me', 'task']);
+  assert.deepEqual((await helper(first)).tools.map((t) => t.name), ['look', 'read_chat', 'show_widget', 'read_me', 'task', 'show_file']);
 
   const again = make({ resume: CHAT, tools: relay }, { known: [CHAT] });
   assert.equal((await again.s.warm()).ok, true);
@@ -156,7 +156,7 @@ test('a chat that is gone from disk starts anew with the same server', { skip: m
   const { s, fake } = make({ resume: CHAT }); // nothing is "on disk" for this fake
   assert.equal((await s.warm()).ok, true);
   assert.deepEqual(fake.sent('thread/start')[0].params.config, fake.sent('thread/resume')[0].params.config);
-  assert.equal((await helper(serverOf(fake))).tools.length, 5);
+  assert.equal((await helper(serverOf(fake))).tools.length, 6);
 });
 
 test('with no relay, or no tool the chat can have, a thread is opened as it always was', { skip: missing }, async () => {
@@ -209,7 +209,7 @@ test('a chat has the same tools every time its process starts, and a host with n
   await idle(w);
   const first = serverOf(fake);
   const before = (await helper(first)).tools;
-  assert.deepEqual(before, [L.LOOK, R.READ_CHAT, W.SHOW_WIDGET, W.READ_ME, K.TASK].map(T.mcpTool), 'look, read_chat, the widgets and task, as the registry defines them');
+  assert.deepEqual(before, [L.LOOK, R.READ_CHAT, W.SHOW_WIDGET, W.READ_ME, K.TASK, S.SHOW_FILE].map(T.mcpTool), 'look, read_chat, the widgets, task and show_file, as the registry defines them');
   assert.equal(before[0].description, L.LOOK_DESCRIPTION);
   assert.equal(before[1].description, R.READ_CHAT_BRIEF, 'read_chat in its short wording: Codex cannot keep it behind tool search');
   await s.stop();
@@ -222,11 +222,11 @@ test('a chat has the same tools every time its process starts, and a host with n
   assert.equal(fake.sent('thread/resume').length, 1);
   assert.notEqual(second.env.CANOPY_TOOLS_TOKEN, first.env.CANOPY_TOOLS_TOKEN);
   assert.deepEqual((await helper(second)).tools, before, 'the same list, in the same order, word for word');
-  assert.deepEqual(s.ownTools.names(), ['look', 'read_chat', 'show_widget', 'read_me', 'task']);
+  assert.deepEqual(s.ownTools.names(), ['look', 'read_chat', 'show_widget', 'read_me', 'task', 'show_file']);
 
   const blind = make({ look: null });
   assert.equal((await blind.s.warm()).ok, true);
-  assert.deepEqual((await helper(serverOf(blind.fake))).tools.map((t) => t.name), ['read_chat', 'show_widget', 'read_me', 'task']);
+  assert.deepEqual((await helper(serverOf(blind.fake))).tools.map((t) => t.name), ['read_chat', 'show_widget', 'read_me', 'task', 'show_file']);
 });
 
 test('when a chat\'s process goes, so does its token; the next process has a new one', { skip: missing }, async () => {
@@ -235,14 +235,14 @@ test('when a chat\'s process goes, so does its token; the next process has a new
   await idle(w);
   const first = serverOf(fake);
   const h = await helper(first);
-  assert.equal(h.tools.length, 5);
+  assert.equal(h.tools.length, 6);
   fake.last.die(1);
   await until(() => h.closed, 3000, 'the helper\'s connection to be closed');
   assert.equal((await helper(first)).tools, null, 'the old token opens nothing');
   const mark = w.mark();
   s.send('two');
   await idle(w, mark);
-  assert.equal((await helper(serverOf(fake))).tools.length, 5);
+  assert.equal((await helper(serverOf(fake))).tools.length, 6);
   await s.dispose({ graceMs: 50 });
   await sleep(20);
   assert.equal((await helper(serverOf(fake))).tools, null, 'and a chat that is closed leaves none behind');

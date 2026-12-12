@@ -1,12 +1,14 @@
 // The Usage tab's words: how a window, an amount, a moment and an account read. What is shown is decided in main
-// (src/core/usage.mjs); this file only says it. Plain TypeScript with no run-time imports, so node runs it as it
-// is: the rules are tested without a window (src/core/test/unit/usage-rules.test.mjs).
+// (src/core/usage.mjs); this file only says it. Plain TypeScript whose one run-time import (the engine registry) is
+// written with its `.ts` ending, so node runs it as it is: the rules are tested without a window
+// (src/core/test/unit/usage-rules.test.mjs).
 //
 // `locale` is there for the tests; the window leaves it out and gets the Mac's own.
-import type { Engine, UsageCount, UsageSection } from './api';
+import type { Engine, UsageSection } from './api';
+import { ENGINES, ENGINE_IDS, toolName } from './engine-registry.ts';
 
 /** What each maker's section is called. */
-export const MAKER: Record<Engine, string> = { claude: 'Claude', codex: 'Codex' };
+export const MAKER = Object.fromEntries(ENGINE_IDS.map((e) => [e, ENGINES[e].short])) as Record<Engine, string>;
 /** A window this full is drawn in amber: the same line main uses for "near a limit". */
 export const HOT = 90;
 
@@ -56,47 +58,16 @@ export function tokenText(n: number): string {
   return `${short} ${v === 1 ? 'token' : 'tokens'}`;
 }
 
-// Dollars, and beside them any tokens no price is known for: "$1.84", "$1.84 + 12.3k tokens", "12.3k tokens".
-const amount = (usd: number, tokens = 0) => (tokens > 0 ? (usd > 0 ? `${money(usd)} + ${tokenText(tokens)}` : tokenText(tokens)) : money(usd));
-
-/**
- * The lines for an account billed per use, the same for either maker: Today, This chat (only when the chat on
- * screen runs on it), and the month, which is called "Since Nov 16" until Canopy has counted a whole one.
- * A chat is counted whole, whichever days it ran on: when that is more than today holds, its line says "in total",
- * so it is not read as part of today. The month's line is left out while it would only repeat today's (counting
- * began today, or the month did).
- */
-export function countRows(c: UsageCount, locale?: string): [string, string][] {
-  const u = c.unpriced ?? null;
-  const today = amount(c.today, u?.today);
-  const rows: [string, string][] = [['Today', today]];
-  if (c.chat !== null) {
-    const more = c.chat - c.today >= 0.005 || (u?.chat ?? 0) > (u?.today ?? 0);
-    rows.push([more ? 'This chat, in total' : 'This chat', amount(c.chat, u?.chat)]);
-  }
-  const month = amount(c.month, u?.month);
-  if (month !== today) rows.push([c.since ? `Since ${new Date(c.since).toLocaleDateString(locale, { month: 'short', day: 'numeric' })}` : 'This month', month]);
-  return rows;
+/** A cost cell and the token detail shown on hover when some usage has no price. */
+export function spendAmount(dollars: number, unpriced = 0): { label: string; detail?: string } {
+  if (unpriced <= 0) return { label: money(dollars) };
+  return { label: dollars > 0 ? money(dollars) : 'Price unknown', detail: `${tokenText(unpriced)} excluded because the price is unknown` };
 }
 
-const listed = (names: string[]) => (names.length < 3 ? names.join(' and ') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`);
-
-/**
- * The faint line under the count: where the numbers come from. For Codex, how the dollars were worked out (OpenAI
- * gives no cost for a key, so they are tokens at its list prices), and which tokens have no price and are shown
- * as they are. For a provider of your own, who keeps the limits.
- */
-export function countNote(s: UsageSection): string {
-  const said = ['Counted from chats in Canopy.'];
-  if (s.engine === 'codex') {
-    said.push('Worked out from tokens at OpenAI’s list prices.');
-    const u = s.count?.unpriced;
-    if (u && (u.today > 0 || u.month > 0 || u.chat > 0)) {
-      said.push(u.models.length ? `Price not known for ${listed(u.models)}, so ${u.models.length > 1 ? 'their' : 'its'} tokens are shown instead.` : 'Some tokens have no known price, and are shown as tokens.');
-    }
-  }
-  if (s.account.kind === 'external') said.push('Limits are tracked by your provider.');
-  return said.join(' ');
+/** The line under the cost table for an Antigravity account on a Google Cloud project, which has no limits; else null. */
+export function spendNote(sections: UsageSection[]): string | null {
+  return sections.some((s) => s.engine === 'antigravity' && s.account.via === 'cloud')
+    ? `${ENGINES.antigravity.short} is billed through your Google Cloud project, so there are no limits.` : null;
 }
 
 function currency(n: number, code: string, locale?: string): string {
@@ -138,8 +109,11 @@ export function planName(s: UsageSection): string {
 /** The line under the maker's name: which account this is, and how it is paid for or what is wrong with it. */
 export function accountLine(s: UsageSection): string {
   const a = s.account;
+  // Antigravity signed out: nobody is signed in, so there is no account to name (its label is the plan it had).
+  if (s.shape === 'attention' && s.engine === 'antigravity' && a.kind !== 'key' && (a.state === 'signed-out' || a.state === 'expired')) return 'Not signed in';
   if (s.shape === 'attention') return `${a.label} · ${a.state === 'blocked' ? cap(a.why ?? 'your settings choose the login') : PROBLEM[a.state] ?? 'Needs attention'}`;
   if (s.shape === 'plan') return [planName(s), a.email].filter(Boolean).join(' · ');
+  if (a.engine === 'antigravity' && a.via === 'cloud') return [a.label, a.project, 'Pay as you go'].filter(Boolean).join(' · ');
   const cloud = a.kind === 'external' && a.engine === 'claude' && !!a.via && !OWN_KEYS.includes(a.via);
   return `${a.label} · ${cloud ? 'Billed by your provider' : 'Billed per use'}`;
 }
@@ -147,9 +121,11 @@ export function accountLine(s: UsageSection): string {
 /** An account that needs you: what to do, or what is in the way. Nothing is read for it until then. */
 export function attentionText(s: UsageSection): string {
   const what = s.account.kind === 'plan' ? 'limits' : 'usage';
+  // Antigravity has one login for this Mac, agy's own: signing in is signing agy in, not this account again.
+  if (s.engine === 'antigravity' && s.account.kind !== 'key' && (s.account.state === 'signed-out' || s.account.state === 'expired')) return 'Sign in to Antigravity to see its usage.';
   switch (s.account.state) {
     case 'signed-out': case 'expired': return `Sign in again to see this account’s ${what}.`;
-    case 'mismatch': return `${s.engine === 'codex' ? 'Codex' : 'Claude Code'} is signed in as someone else, so this account’s ${what} can’t be read.`;
+    case 'mismatch': return `${toolName(s.engine)} is signed in as someone else, so this account’s ${what} can’t be read.`;
     case 'missing': return `This account’s folder is missing, so its ${what} can’t be read.`;
     case 'locked': return `Its key could not be read from the Keychain, so its ${what} can’t be read.`;
     case 'invalid-key': return `Its key no longer works, so its ${what} can’t be read.`;

@@ -3,8 +3,12 @@
 import { useSyncExternalStore } from 'react';
 
 const KEY = 'canopy.markedUnread';
-let ids: Set<string> = (() => { try { return new Set(JSON.parse(localStorage.getItem(KEY) ?? '[]') as string[]); } catch { return new Set(); } })();
+const read = (): Set<string> => { try { return new Set(JSON.parse(localStorage.getItem(KEY) ?? '[]') as string[]); } catch { return new Set(); } };
+let ids = read();
 const subs = new Set<() => void>();
+window.addEventListener('storage', e => {
+  if (e.key === KEY || e.key === null) { ids = read(); subs.forEach(f => f()); }
+});
 const save = (next: Set<string>) => { ids = next; try { localStorage.setItem(KEY, JSON.stringify([...ids])); } catch { /* blocked */ } subs.forEach((f) => f()); };
 
 export const markUnread = (id: string) => { if (!ids.has(id)) save(new Set([...ids, id])); };

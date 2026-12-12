@@ -1,0 +1,21 @@
+.agent-step-list {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 220ms cubic-bezier(.25, .8, .25, 1);
+}
+.agent-step-list[data-ready="true"] { grid-template-rows: 1fr; }
+.agent-activity-fold {
+  overflow: clip;
+  transition: height 220ms cubic-bezier(.25, .8, .25, 1), opacity 150ms ease-out;
+}
+/* A collapsed transcript code block reserves 200px. Measure its actual lines before revealing it. */
+.agent-activity-fold [data-language] { content-visibility: visible !important; }
+.agent-activity-fold[aria-hidden="true"] { opacity: 0; }
+@keyframes agent-card-out { to { opacity: 0; transform: translateY(3px) scale(.985); } }
+@keyframes agent-scrim-out { to { opacity: 0; } }
+.agent-activity-card[data-state="closed"] { animation: agent-card-out 140ms ease-in both; }
+.agent-activity-scrim[data-state="closed"] { animation: agent-scrim-out 140ms ease-in both; }
+@media (prefers-reduced-motion: reduce) {
+  .agent-activity-fold, .agent-step-list { transition: none !important; }
+  .agent-activity-card[data-state], .agent-activity-scrim[data-state] { animation: none; }
+}

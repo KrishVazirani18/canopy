@@ -34,8 +34,8 @@ const SECTION: Record<GlanceKey, string> = { account: 'claude-accounts', updates
 // A row with no icon of its own, under one that has: its words start where the rows above start theirs.
 const indent = <span aria-hidden className="size-8 shrink-0" />;
 
-/** `part`: 'accounts' (on Accounts: who it runs as, and updates) or 'advanced' (where it lives, its own settings). */
-export function ClaudeCode({ env, close, part }: { env: EnvInfo | null; close: () => void; part?: 'accounts' | 'advanced' }) {
+/** `part`: on Accounts, 'accounts' (who it runs as) and then 'updates'; 'advanced' (where it lives, its own settings). */
+export function ClaudeCode({ env, close, part }: { env: EnvInfo | null; close: () => void; part?: 'accounts' | 'updates' | 'permissions' | 'advanced' }) {
   const up = useUpkeep(); // Canopy's upkeep of Claude Code, once main has looked at it
   const accounts = useAccounts();
   const using = accountInUse(accounts, 'claude');
@@ -68,8 +68,8 @@ export function ClaudeCode({ env, close, part }: { env: EnvInfo | null; close: (
           detail={<Status tone={head.tone}>{head.text}</Status>}>
           <Glances items={glances} />
         </Identity>}
-        {part !== 'advanced' && <ClaudeAccounts auth={env?.auth} id={SECTION.account} />}
-        {part !== 'advanced' && <Section id={SECTION.updates} title={part ? undefined : 'Updates'} footer={up ? up.blockedBy ?? (part ? undefined : 'Canopy updates Claude Code in the background, only while no chat is working.') : undefined}>
+        {(!part || part === 'accounts') && <ClaudeAccounts auth={env?.auth} id={SECTION.account} />}
+        {(!part || part === 'updates') && <Section id={SECTION.updates} title={!part || part === 'updates' ? 'Updates' : undefined} footer={up ? up.blockedBy ?? (part ? undefined : 'Canopy updates Claude Code in the background, only while no chat is working.') : undefined}>
           <Row icon={<RefreshCwIcon />} tint="green" label="Keep Claude Code up to date" title={line}
             detail={updates.tone === 'attention' ? <Status tone="attention">{line}</Status> : line}>
             {up && <Button onClick={check} busy={checking || up.doing === 'updating'}>Check Now</Button>}
@@ -77,7 +77,7 @@ export function ClaudeCode({ env, close, part }: { env: EnvInfo | null; close: (
           </Row>
           {fixups.map((f) => <Row key={f.from} lead={indent} label={fixupLabel(f)} detail={fixupLine(f)} title={fixupLine(f)} />)}
         </Section>}
-        {part !== 'accounts' && <Section title={part ? 'Claude Code' : 'Advanced'} footer={part ? undefined : 'Canopy uses your Claude Code setup as it is: settings, skills, plugins, MCP servers and CLAUDE.md.'}>
+        {(!part || part === 'advanced') && <Section title={part ? 'Claude Code' : 'Advanced'} footer={part ? undefined : 'Canopy uses your Claude Code setup as it is: settings, skills, plugins, MCP servers and CLAUDE.md.'}>
           <Row icon={<SquareTerminalIcon />} tint="gray" label="Installed at" detail={env?.claudePath ? tilde(env.claudePath) : 'Not known'}>
             {env?.claudePath && <Value text={env.claudePath} shown="Copy" mono={false} />}
           </Row>

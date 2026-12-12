@@ -80,3 +80,35 @@ test('history shows the switch above the message whose reply ran the other model
   ]);
   assert.equal(said(s), 'you:one | reply:claude-opus-5-5 | you:two | reply:claude-opus-5-5 | — Switched to Fable 5.2 | you:three | reply:claude-fable-5-2');
 });
+
+// A chat moved from Antigravity to Claude Code replays the whole thread. Antigravity's part keeps its title event
+// ({ kind: 'meta', engine: 'antigravity', title }), and that must not put the chat back on Antigravity: the chip and
+// the switch line would then look "opus" up among Google's rows and show the bare id.
+test('a moved chat stays on the maker it moved to while the other maker’s part replays', { skip: missing }, () => {
+  const s = chat();
+  s.setEngine('claude');
+  s.loadHistory([
+    { kind: 'user-text', text: 'find bugs' },
+    { kind: 'meta', engine: 'antigravity', title: 'Canopy Bugs' },
+    { kind: 'assistant-text', text: 'found some', model: 'gemini-4-carbon' },
+    { kind: 'init', engine: 'antigravity', sessionId: 'agy-1', model: 'gemini-4-carbon' },
+    { kind: 'handoff', dir: 'switch', from: { engine: 'antigravity', model: 'Gemini 4 Carbon' }, to: { engine: 'claude', model: 'Opus 5.5' } },
+  ]);
+  assert.equal(s.meta.engine, 'claude');
+  assert.notEqual(s.meta.sessionId, 'agy-1');
+  assert.notEqual(s.meta.model, 'gemini-4-carbon');
+  // The handoff line already names the model: no "Switched to" right under it.
+  s.handle({ kind: 'setting', key: 'model', value: 'opus' });
+  assert.deepEqual(lines(s), []);
+  // Later picks in the same chat still say so, by name.
+  s.handle({ kind: 'assistant-text', text: 'done', model: 'claude-opus-5-5' });
+  s.handle({ kind: 'setting', key: 'model', value: 'fable[1m]' });
+  assert.deepEqual(lines(s), ['Switched to Fable 5.2']);
+});
+
+test('an Antigravity chat’s own history still says it runs on Antigravity', { skip: missing }, () => {
+  const s = chat();
+  s.setEngine('antigravity');
+  s.loadHistory([{ kind: 'user-text', text: 'hi' }, { kind: 'meta', engine: 'antigravity', title: 'Hi' }]);
+  assert.equal(s.meta.engine, 'antigravity');
+});

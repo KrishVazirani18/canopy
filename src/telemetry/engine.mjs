@@ -26,6 +26,7 @@
 //   session:edit, pane:edit        onSend({ sid, text, images })               once the edit went through
 //   session/pane/home:respond      onPermissionAnswer({ sid, id, answer })
 //   quitting (closeTelemetry)      onQuit()                                    before telemetry's last flush
+import { ENGINES as REGISTRY, engineFrom } from '../core/engines.mjs';
 import { ENGINES, lengthBucket, toolKind } from './schema.mjs';
 
 const MAX_CHATS = 200; // records kept at once. A chat that closes is dropped at once; this only catches a close nobody reported.
@@ -60,10 +61,10 @@ function known(props) {
 function failure(engine, ev) {
   const code = typeof ev.code === 'string' && CODE.test(ev.code) ? ev.code : 'unknown';
   const cause = typeof ev.cause === 'string' && CODE.test(ev.cause) && ev.cause !== code ? ev.cause : null;
-  const codex = engine === 'codex';
-  const err = new Error(`${codex ? 'Codex' : 'Claude Code'} chat failed: ${code}${cause ? ` (${cause})` : ''}`);
+  const e = REGISTRY[engineFrom(engine)];
+  const err = new Error(`${e.tool} chat failed: ${code}${cause ? ` (${cause})` : ''}`);
   // The code is part of the name so each kind of failure is grouped on its own, however the core fingerprints.
-  err.name = `${codex ? 'Codex' : 'Claude'}Chat_${code.replace(/-/g, '_')}`;
+  err.name = `${e.agent}Chat_${code.replace(/-/g, '_')}`;
   err.stack = `${err.name}: ${err.message}`; // no frames: they would all be this file, and say nothing about the chat
   return err;
 }
@@ -106,7 +107,7 @@ export function createEngineTracker(deps) {
     if (st) { records.delete(sid); records.set(sid, st); return st; }
     if (records.size >= MAX_CHATS) drop(records.keys().next().value);
     st = {
-      engine: null,     // 'claude' | 'codex', once known (a chat never changes engine)
+      engine: null,     // one of the schema's engines, once known (a chat never changes engine)
       kind: null,       // how the chat came to be, as onOpen said: new | resumed | forked
       started: false,   // chat_started was sent for the conversation it holds now
       used: false,      // a message went out or a reply ran here: only then can its conversation be one of Canopy's
@@ -176,10 +177,13 @@ export function createEngineTracker(deps) {
   //                 So any Claude chat written in here is listed, wherever it began.
   //   Codex         names one app for a whole chat, so listing a chat begun in the terminal would turn all of it into
   //                 Canopy's. Only a Codex chat that began here is listed: opened new, or started over while open.
+  //   Antigravity   is never listed: the daily summary counts messages from each tool's own files, and Canopy never
+  //                 reads agy's, so there is nothing to tell Canopy's conversations apart from.
   //
-  // A chat that is opened and only read is never listed, on either engine.
+  // A chat that is opened and only read is never listed, on any engine.
   function note(st) {
     if (!st.used || !st.sessionId || st.sessionId === st.noted || !st.engine) return;
+    if (st.engine === 'antigravity') return;
     if (st.engine === 'codex' && !st.began) return;
     st.noted = st.sessionId;
     try { noteSession?.(st.engine, st.sessionId); } catch (err) { oops(err); }

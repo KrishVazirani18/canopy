@@ -223,3 +223,92 @@ test('a check that never answers is given up on, and the request is cancelled', 
   await new Promise((resolve) => setTimeout(resolve, 80));
   assert.equal(quick.aborted, false);
 });
+
+// ---- Gemini API keys, for Antigravity ----
+
+// Shaped like a Google AI Studio key (`AIza` and 35 more), and made up.
+const GEMINI = 'AIzaSyNOT-A-REAL-KEY_0123456789abcdeQ7';
+const geminiSaid = (status, message, reason) => {
+  const r = response(status);
+  for (const read of ['text', 'json']) r[read] = async () => { r.bodyRead = true; return JSON.stringify({ error: { code: status, message, status: 'INVALID_ARGUMENT', details: [{ reason }] } }); };
+  return r;
+};
+
+test('a Gemini API key is taken for Antigravity as it is, and only its last four characters are a hint', { skip: missing }, () => {
+  assert.equal(GEMINI.length, 38);
+  assert.deepEqual(K.keyShape('antigravity', GEMINI), { ok: true, key: GEMINI, hint: 'deQ7' });
+  for (const pasted of [`  ${GEMINI}\n`, `"${GEMINI}"`, `'${GEMINI}'`, `\`${GEMINI}\``, ` "${GEMINI}" \r\n`]) {
+    assert.deepEqual(K.keyShape('antigravity', pasted), { ok: true, key: GEMINI, hint: 'deQ7' }, JSON.stringify(pasted));
+  }
+});
+
+test('what is not a Gemini API key is refused for Antigravity with its own reason, and never repeated back', { skip: missing }, () => {
+  const claudes = K.keyShape('antigravity', KEY);
+  assert.deepEqual([claudes.ok, claudes.code], [false, 'wrong-maker']);
+  assert.match(claudes.message, /Anthropic API key.*under Claude/);
+  const openais = K.keyShape('antigravity', OPENAI);
+  assert.deepEqual([openais.ok, openais.code], [false, 'wrong-maker']);
+  assert.match(openais.message, /OpenAI API key.*under Codex/);
+  // What a Google sign-in holds is not a key, and never Canopy's to hold.
+  for (const token of [`ya29.${BODY}`, `1//0${BODY}`, `eyJhbGciOiJSUzI1NiIs.${BODY}.${BODY}`]) {
+    const r = K.keyShape('antigravity', token);
+    assert.deepEqual([r.ok, r.code], [false, 'plan-token'], token.slice(0, 8));
+    assert.match(r.message, /Google sign-in token/);
+  }
+  const notKeys = ['hello', 'AIza', 'AIzashort', `GEMINI_API_KEY=${GEMINI}`, `${GEMINI} extra`, `${GEMINI}\nsecond`, `x${GEMINI}`, `${GEMINI}!`, `AIza${'a'.repeat(600)}`, `aiza${GEMINI.slice(4)}`];
+  for (const text of notKeys) assert.deepEqual([K.keyShape('antigravity', text).ok, K.keyShape('antigravity', text).code], [false, 'not-a-key'], text.slice(0, 24));
+  for (const nothing of ['', '   ', '""', null, undefined, 7]) assert.equal(K.keyShape('antigravity', nothing).code, 'empty', String(nothing));
+  for (const text of [...notKeys, KEY, OPENAI, `ya29.${BODY}`]) {
+    const r = K.keyShape('antigravity', text);
+    assert.ok(!r.message.includes(BODY) && !r.message.includes(GEMINI) && !('key' in r) && !('hint' in r), text.slice(0, 24));
+  }
+  // A Gemini key pasted under Claude or Codex says where it goes.
+  for (const engine of ['claude', 'codex']) {
+    const r = K.keyShape(engine, GEMINI);
+    assert.deepEqual([r.ok, r.code], [false, 'wrong-maker'], engine);
+    assert.match(r.message, /Gemini API key.*under Antigravity/);
+  }
+});
+
+test('a Gemini key is checked with one GET to Google that lists models, the key in its header and nowhere else', { skip: missing }, async () => {
+  const ok = response(200);
+  const { fetch, calls } = fakeFetch(ok);
+  assert.deepEqual(await K.checkKey(GEMINI, { engine: 'antigravity', fetch }), { ok: true });
+  assert.equal(calls.length, 1);
+  const { url, init } = calls[0];
+  assert.equal(url, 'https://generativelanguage.googleapis.com/v1beta/models?pageSize=1');
+  assert.equal(K.GEMINI_CHECK_URL, url);
+  assert.ok(!url.includes(GEMINI) && !/[?&]key=/.test(url), 'never in the address');
+  assert.equal(init.method, 'GET');
+  assert.equal(init.body, undefined, 'no prompt, nothing billed');
+  assert.deepEqual(init.headers, { 'x-goog-api-key': GEMINI, accept: 'application/json' });
+  assert.equal(init.redirect, 'error', 'a redirect would carry the key to another address');
+  assert.equal(init.credentials, 'omit');
+  assert.deepEqual([ok.bodyRead, ok.cancelled], [false, true], 'an answer that says yes is let go unread');
+});
+
+test('Google: a key it does not know is "rejected"; another 400 or no usable answer says nothing about the key', { skip: missing }, async () => {
+  const check = (answer) => K.checkKey(GEMINI, { engine: 'antigravity', fetch: fakeFetch(answer).fetch });
+  // Google's own words for a key it does not know, and for one that has expired.
+  for (const answer of [
+    geminiSaid(400, 'API key not valid. Please pass a valid API key.', 'API_KEY_INVALID'),
+    geminiSaid(400, 'API key expired. Please renew the API key.', 'API_KEY_INVALID'),
+    response(401), response(403), geminiSaid(403, 'Generative Language API has not been used in project 1 before or it is disabled.', 'SERVICE_DISABLED'),
+  ]) {
+    const r = await check(answer);
+    assert.deepEqual([r.ok, r.code], [false, 'rejected'], String(answer.status));
+    assert.match(r.message, /^Google didn’t accept that key/);
+    assert.ok(!r.message.includes('API key not valid'), 'Google’s own words are never passed on');
+  }
+  const noAnswer = [
+    geminiSaid(400, 'User location is not supported for the API use.', 'FAILED_PRECONDITION'), response(400), { status: 400, text: async () => 'not json' },
+    response(429), response(500), response(503), response(404), response(302), {}, null,
+    new TypeError('fetch failed'), Object.assign(new Error(`getaddrinfo ENOTFOUND generativelanguage.googleapis.com ${GEMINI}`), { code: 'ENOTFOUND' }),
+  ];
+  for (const answer of noAnswer) {
+    const r = await check(answer);
+    assert.deepEqual([r.ok, r.code], [false, 'unreachable'], String(answer?.status ?? answer));
+    assert.match(r.message, /couldn’t reach Google/);
+    assert.ok(!JSON.stringify(r).includes(GEMINI) && !JSON.stringify(r).includes('ENOTFOUND'));
+  }
+});

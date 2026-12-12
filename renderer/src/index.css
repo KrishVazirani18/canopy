@@ -39,6 +39,7 @@
   --primary-foreground: oklch(0.99 0 0);
   --brand: #2a8450;
   --good: oklch(0.55 0.13 150);
+  --work-accent: var(--good);
   --warn: oklch(0.56 0.15 65);
   --secondary: oklch(0.935 0.004 95);
   --secondary-foreground: oklch(0.18 0.005 95);
@@ -348,6 +349,8 @@ html[data-style="notebook"].dark ::selection { background: color-mix(in oklch, v
 /* ---------- Surfaces (notebook) ---------- */
 html[data-style="notebook"] .composer-box { border-radius: var(--radius-xl) !important; box-shadow: none !important; background: var(--card) !important; border-color: var(--border) !important; }
 html[data-style="notebook"] .composer-box:has(textarea:focus) { border-color: color-mix(in oklch, var(--foreground) 35%, transparent) !important; }
+/* The side question panel docks on the box (side-question.tsx): the same paper and edge. */
+html[data-style="notebook"] [data-side-question] { background: var(--card); border-color: var(--border); }
 html .composer-box[data-drag] { border-style: dashed !important; border-color: color-mix(in oklch, var(--foreground) 50%, transparent) !important; }
 /* Your message is filled (light gray in light, a lifted gray in dark), with no outline. */
 html[data-style="notebook"] .user-bubble { border-radius: var(--radius-lg) !important; background: var(--secondary) !important; border: 1px solid transparent; }
@@ -361,11 +364,19 @@ html[data-style="notebook"] svg.lucide:is(.size-3, .size-3\.5) { stroke-width: 2
   .elev-pop { box-shadow: var(--elev-pop); }
   .elev-panel { box-shadow: var(--elev-panel); }
 
-  /* ---------- Motion (open-only; nothing ever animates on close) ---------- */
+  /* ---------- Surface motion ---------- */
   @keyframes pop-in { from { opacity: 0; transform: translate(var(--pop-x, 0), var(--pop-y, 0)) scale(var(--pop-s, 0.97)); } }
   .menu-pop { animation: pop-in 140ms var(--ease-out-quint); transform-origin: var(--radix-dropdown-menu-content-transform-origin, var(--radix-select-content-transform-origin, var(--radix-hover-card-content-transform-origin, var(--radix-popover-content-transform-origin, center)))); }
   .menu-pop[data-side="bottom"] { --pop-y: -4px; } .menu-pop[data-side="top"] { --pop-y: 4px; }
   .menu-pop[data-side="right"] { --pop-x: -4px; } .menu-pop[data-side="left"] { --pop-x: 4px; }
+  .usage-pop { --pop-s: .985; --pop-y: -3px; transform-origin: var(--radix-popover-content-transform-origin, top right); }
+  .usage-pop[data-side="top"] { --pop-y: 3px; }
+  .usage-pop[data-state="open"] { animation: pop-in 165ms var(--ease-out-quint) backwards; }
+  .usage-pop[data-state="closed"] { animation: usage-pop-out 95ms ease-in both; pointer-events: none; }
+  @keyframes usage-pop-out { to { opacity: 0; transform: translateY(var(--pop-y)) scale(var(--pop-s)); } }
+  @media (prefers-reduced-motion: reduce) {
+    .usage-pop[data-state] { animation: none; }
+  }
   .tip-pop { --pop-s: 0.98; animation: pop-in 120ms var(--ease-out-quint); transform-origin: var(--radix-tooltip-content-transform-origin, center); }
   .tip-pop[data-side="bottom"] { --pop-y: -2px; } .tip-pop[data-side="top"] { --pop-y: 2px; }
   .tip-pop[data-side="right"] { --pop-x: -2px; } .tip-pop[data-side="left"] { --pop-x: 2px; }
@@ -398,11 +409,11 @@ html[data-style="notebook"] svg.lucide:is(.size-3, .size-3\.5) { stroke-width: 2
   @keyframes breathe { 0%, 100% { opacity: 0.55; } 50% { opacity: 1; } }
   .breathe { animation: breathe 2.4s var(--ease-loop) infinite; }
 
-  /* ---------- Ultra: the only shimmering accent. Static on the chip, alive only inside the open menu. ---------- */
+  /* ---------- Persistent or Ultra: the only shimmering accent. Static on the chip, alive only inside the open menu. ---------- */
   @keyframes ultra-shift { to { background-position: 200% 50%; } }
   @keyframes ultra-slide { to { transform: translateX(-50%); } }
   .ultra-text { background-image: linear-gradient(90deg, var(--ultra-1), var(--ultra-2), var(--ultra-3)); -webkit-background-clip: text; background-clip: text; color: transparent; }
-  [role="menu"] .ultra-text { background-image: linear-gradient(90deg, var(--ultra-1), var(--ultra-2), var(--ultra-3), var(--ultra-1)); background-size: 200% 100%; animation: ultra-shift 3.5s linear infinite; }
+  [role="menu"] .ultra-text, [data-slot="effort-label"][data-persistent] { background-image: linear-gradient(90deg, var(--ultra-1), var(--ultra-2), var(--ultra-3), var(--ultra-1)); background-size: 200% 100%; animation: ultra-shift 3.5s linear infinite; }
   .ultra-fill { position: relative; overflow: hidden; background: var(--ultra-1); }
   .ultra-fill::before { content: ""; position: absolute; inset: 0; width: 200%; background-image: linear-gradient(90deg, var(--ultra-1), var(--ultra-2), var(--ultra-3), var(--ultra-1), var(--ultra-2), var(--ultra-3), var(--ultra-1)); animation: ultra-slide 3.5s linear infinite; will-change: transform; }
   .ultra-thumb { background-image: linear-gradient(135deg, var(--ultra-1), var(--ultra-3)); box-shadow: 0 0 0 2px var(--popover), 0 0 8px 0 color-mix(in oklch, var(--ultra-3) 35%, transparent); }
@@ -411,7 +422,7 @@ html[data-style="notebook"] svg.lucide:is(.size-3, .size-3\.5) { stroke-width: 2
 @media (prefers-reduced-motion: reduce) {
   *, ::before, ::after { animation-duration: 1ms !important; animation-delay: 0ms !important; animation-iteration-count: 1 !important; transition-duration: 1ms !important; transition-delay: 0ms !important; scroll-behavior: auto !important; }
   .live-dot { animation: none !important; transform: none; opacity: 0.8; }
-  .breathe, .ultra-fill::before, [role="menu"] .ultra-text { animation: none !important; }
+  .breathe, .ultra-fill::before, [role="menu"] .ultra-text, [data-slot="effort-label"][data-persistent] { animation: none !important; }
 }
 
 /* Fast boost pill: when it lights up, the bolt pops and a warm glow blooms around the pill. */
@@ -664,17 +675,16 @@ html:has([data-update-required]) [data-sonner-toaster][data-x-position="center"]
 @media (prefers-reduced-motion: reduce) { .unread-glow, .unread-sweep, .unread-edge { animation: none; } }
 
 
-/* A working chat's title in the sidebar: the same full-width sweep as .shimmer-text, its light in Canopy green. */
-/* "Working…" under a chat in the sidebar: solid Canopy green, with a lighter shine sweeping across it. */
+/* A working chat's title or status line carries the accent, with a shine sweeping across it. */
 .working-line {
   color: transparent; -webkit-background-clip: text; background-clip: text;
-  background-image: linear-gradient(90deg, var(--brand) 0%, var(--brand) 38%, color-mix(in oklch, var(--brand) 45%, white) 50%, var(--brand) 62%, var(--brand) 100%);
+  background-image: linear-gradient(90deg, var(--brand) 0%, var(--brand) 38%, var(--working-shine, color-mix(in oklch, var(--brand) 45%, white)) 50%, var(--brand) 62%, var(--brand) 100%);
   background-size: 250% 100%; animation: shimmer-sweep 1.4s linear infinite;
 }
 @media (prefers-reduced-motion: reduce) { .working-line { animation: none; color: var(--brand); background: none; } }
 .shimmer-green {
   color: transparent; -webkit-background-clip: text; background-clip: text;
-  background-image: linear-gradient(90deg, var(--muted-foreground) 0%, var(--muted-foreground) 38%, color-mix(in oklch, var(--good) 85%, white) 50%, var(--muted-foreground) 62%, var(--muted-foreground) 100%);
+  background-image: linear-gradient(90deg, var(--muted-foreground) 0%, var(--muted-foreground) 38%, var(--working-shine, color-mix(in oklch, var(--good) 85%, white)) 50%, var(--muted-foreground) 62%, var(--muted-foreground) 100%);
   background-size: 250% 100%; animation: shimmer-sweep 1.4s linear infinite;
 }
 @media (prefers-reduced-motion: reduce) { .shimmer-green { animation: none; color: var(--muted-foreground); background: none; } }

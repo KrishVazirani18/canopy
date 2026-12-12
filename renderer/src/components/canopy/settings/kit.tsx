@@ -48,13 +48,14 @@ export function useDrill<T>() {
 
 // ---------- page ----------
 
-export function Page({ title, back, actions, toolbar, dir, children }: {
+export function Page({ title, back, actions, toolbar, dir, stableScroll, children }: {
   title: string;
   /** A drill-in page: where ‹ goes back to. */
   back?: { label: string; onClick: () => void };
   actions?: React.ReactNode;
   toolbar?: React.ReactNode;
   dir?: 'in' | 'back';
+  stableScroll?: boolean;
   children: React.ReactNode;
 }) {
   const { close } = useContext(SettingsNav);
@@ -68,10 +69,11 @@ export function Page({ title, back, actions, toolbar, dir, children }: {
   const body = useRef<HTMLDivElement>(null);
   useEffect(() => { body.current?.scrollTo({ top: 0 }); setScrolled(false); }, [title]);
   const column = 'mx-auto w-full max-w-2xl';
+  const gutter = stableScroll && '[scrollbar-gutter:stable_both-edges]';
   if (frame.embed && own) return <div className="space-y-7">{children}</div>;
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className={cn('relative shrink-0 border-b px-10 transition-colors', scrolled ? 'border-hairline' : 'border-transparent')}>
+      <div className={cn('relative shrink-0 border-b px-10 transition-colors', stableScroll && 'overflow-hidden', gutter, scrolled ? 'border-hairline' : 'border-transparent')}>
         <header className={cn(column, 'flex h-14 items-center gap-2')}>
           {back && (
             <button onClick={back.onClick} aria-label={`Back to ${back.label}`} title={back.label}
@@ -89,7 +91,7 @@ export function Page({ title, back, actions, toolbar, dir, children }: {
         </button>
         {toolbar && <div className={cn(column, 'flex items-center gap-2 pb-4')}>{toolbar}</div>}
       </div>
-      <div ref={body} onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 2)} className="min-h-0 flex-1 overflow-y-auto px-10 pt-2 pb-12">
+      <div ref={body} onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 2)} className={cn('min-h-0 flex-1 overflow-y-auto px-10 pt-2 pb-12', gutter)}>
         <div key={title} className={cn(column, 'space-y-7', dir === 'in' ? 'slide-in' : dir === 'back' ? 'slide-back' : 'enter-fade')}>{children}</div>
       </div>
     </div>
@@ -348,12 +350,12 @@ export function Select<T extends string>({ value, options, onChange, label, widt
 }
 
 /** A few views of one page (Installed, Browse, Marketplaces). */
-export function Segmented<T extends string>({ value, options, onChange }: { value: T; options: { value: T; label: string }[]; onChange: (v: T) => void }) {
+export function Segmented<T extends string>({ value, options, onChange, label, disabled }: { value: T; options: { value: T; label: React.ReactNode; ariaLabel?: string }[]; onChange: (v: T) => void; label?: string; disabled?: boolean }) {
   return (
-    <div role="tablist" className="flex h-8 shrink-0 rounded-lg bg-muted p-0.5 text-small">
+    <div role="tablist" aria-label={label} className={cn('flex h-8 shrink-0 rounded-lg bg-muted p-0.5 text-small', disabled && 'opacity-55')}>
       {options.map((o) => (
-        <button key={o.value} role="tab" aria-selected={value === o.value} onClick={() => onChange(o.value)}
-          className={cn('rounded-md px-3 transition-colors', value === o.value ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground')}>{o.label}</button>
+        <button key={o.value} role="tab" aria-label={o.ariaLabel} aria-selected={value === o.value} disabled={disabled} onClick={() => onChange(o.value)}
+          className={cn('rounded-md px-3 transition-colors', value === o.value ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground enabled:hover:text-foreground')}>{o.label}</button>
       ))}
     </div>
   );
@@ -363,7 +365,7 @@ export function SearchField({ value, onChange, placeholder }: { value: string; o
   return (
     <label className="relative block min-w-0 flex-1">
       <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-faint" />
-      <input value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder}
+      <input type="search" aria-label={placeholder} value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder}
         onKeyDown={(e) => { if (e.key === 'Escape' && value) { e.stopPropagation(); onChange(''); } }}
         className="h-8 w-full rounded-lg border border-hairline bg-background pr-3 pl-8 text-ui outline-none placeholder:text-faint focus:border-foreground/30" />
     </label>

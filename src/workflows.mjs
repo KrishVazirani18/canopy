@@ -3,6 +3,8 @@
 // Used by the agents drawer to list a workflow's agents by phase. Read-only, and cheap (journals are small).
 import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { agentActivity } from './core/agent-activity.mjs';
+import { resultParts } from './core/adapter.mjs';
 import { configHome } from './core/env.mjs';
 import { projectFolder } from './core/transcript.mjs';
 
@@ -114,44 +116,27 @@ export async function workflowAgents(cwd, sessionId, { configDir = configHome(),
   return { run, agents, phases: await phasesOf(path.join(session, 'workflows', 'scripts'), run) };
 }
 
-// ---- one background agent, for its card in the agents drawer ----
-const STEP_VERB = { WebSearch: 'Searched', WebFetch: 'Read', Read: 'Read', Grep: 'Searched the code for', Glob: 'Found files', Bash: 'Ran', Edit: 'Edited', MultiEdit: 'Edited', Write: 'Wrote', Task: 'Started an agent', Agent: 'Started an agent', TodoWrite: 'Updated its to-do list' };
-const stepDetail = (input) => String(input?.description ?? input?.query ?? input?.url ?? input?.file_path ?? input?.pattern ?? input?.command ?? input?.prompt ?? '').replace(/\s+/g, ' ').trim().slice(0, 120);
-const base = (p) => String(p ?? '').split('/').pop();
-/** One step in words: "Read pricing.html", "Ran npm test", "Searched the web for …". */
-function stepWords(name, input) {
-  if (name === 'WebSearch') return `Searched the web for ${stepDetail(input)}`;
-  if (['Read', 'Edit', 'MultiEdit', 'Write'].includes(name)) return `${STEP_VERB[name]} ${base(input?.file_path) || 'a file'}`;
-  // A command's description is already a phrase ("Fix last line reference"); a bare command reads "Ran npm test".
-  if (name === 'Bash') { const d = String(input?.description ?? '').trim(); return d ? d.slice(0, 120) : `Ran ${stepDetail({ command: input?.command }) || 'a command'}`; }
-  if (String(name).startsWith('mcp__')) return `Used ${String(name).split('__')[1] ?? 'a connector'}${stepDetail(input) ? `: ${stepDetail(input)}` : ''}`;
-  const verb = STEP_VERB[name] ?? `Used ${name}`;
-  const d = stepDetail(input);
-  return d && name !== 'TodoWrite' ? `${verb} ${d}` : verb;
-}
-
-/**
- * A background agent's steps, from its transcript (<session>/subagents/agent-<id>.jsonl; the id is the task's id).
- * @returns {Promise<{ steps: { text: string, at: number | null }[], total: number, startedAt: number | null, lastAt: number | null, result: string | null } | null>}
- */
-export async function agentSteps(cwd, sessionId, agentId, { configDir = configHome(), limit = 300 } = {}) {
+/** Read the selected Claude agent's own transcript. Only the inspected call sends its input and output to the window. */
+export async function agentSteps(cwd, sessionId, agentId, { configDir = configHome(), detailId, limit } = {}) {
   if (!cwd || !/^[\w-]+$/.test(String(sessionId ?? '')) || !/^[\w-]+$/.test(String(agentId ?? ''))) return null;
   const file = path.join(projectFolder(cwd, configDir), String(sessionId), 'subagents', `agent-${agentId}.jsonl`);
   let text;
   try { text = await readFile(file, 'utf8'); } catch { return null; }
-  const steps = [];
-  let startedAt = null, lastAt = null, result = null;
+  const activity = agentActivity(detailId);
   for (const line of text.split('\n')) {
-    if (!line.trim()) continue;
     let row;
     try { row = JSON.parse(line); } catch { continue; }
-    const at = Date.parse(row.timestamp ?? '') || null;
-    if (at) { startedAt ??= at; lastAt = at; }
-    if (row.type !== 'assistant' || !Array.isArray(row.message?.content)) continue;
-    for (const b of row.message.content) {
-      if (b?.type === 'tool_use' && b.name !== 'StructuredOutput') steps.push({ text: stepWords(b.name, b.input), at });
-      if (b?.type === 'text' && b.text?.trim()) result = b.text.trim(); // its last words are its report
+    const at = Date.parse(row?.timestamp) || null;
+    if (at) activity.stamp(at);
+    if (!Array.isArray(row?.message?.content)) continue;
+    for (const block of row.message.content) {
+      if (row.type === 'assistant') {
+        if (block?.type === 'tool_use') activity.start(block.id, block.name, block.input, at);
+        if (block?.type === 'text') activity.report(block.text);
+      } else if (row.type === 'user' && block?.type === 'tool_result' && detailId && detailId === block.tool_use_id) {
+        activity.finish(block.tool_use_id, resultParts(block.content, false).text, !!block.is_error);
+      }
     }
   }
-  return { steps: steps.slice(-limit), total: steps.length, startedAt, lastAt, result: result ? result.slice(0, 20_000) : null };
+  return activity.snapshot(limit);
 }

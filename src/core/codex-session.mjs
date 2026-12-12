@@ -49,6 +49,7 @@ import { statSync } from 'node:fs';
 import path from 'node:path';
 import * as codexAdapter from './codex-adapter.mjs';
 import { KEY_PROVIDER } from './accounts-codex.mjs';
+import { agentActivity } from './agent-activity.mjs';
 import { createAgents } from './codex-agents.mjs';
 import { CODEX_COMMANDS, callFor, failedText, goalChange, goalKey, goalSaid, parseCommand, sendFirst } from './codex-commands.mjs';
 import { cleanLimits, limitsFromCodex, mergeCodex } from './limits.mjs';
@@ -63,7 +64,7 @@ import { forCodex, isHandoffText } from './handoff.mjs';
 import { NoteQueue, escapeNoteTag, isNoteText, noteForCodex } from './notes.mjs';
 import { CANOPY_SERVER } from './tool-registry.mjs';
 import { CHROME_SERVER, backgroundChromeConfig } from './background-chrome.mjs';
-import { canopyMemoryNote, claudeMemoryNote } from './memory.mjs';
+import { TurnMemory, reusableMemory, canopyMemoryNote, claudeMemoryNote } from './memory.mjs';
 import { toolIcons } from './tool-icons.mjs';
 
 // Helpers owned by other files load softly: one that fails to load takes its own feature with it, never the app's start.
@@ -118,7 +119,6 @@ const EFFORT_RE = /^[a-z][a-z0-9_-]{0,31}$/;
 const BYPASS_NOTICE = 'Full Access is off. Turn on bypass permissions in Claude Code settings first.';
 const SLOW_START = 'Codex is taking a long time to start (hooks or MCP servers?).';
 const CHAT_GONE = 'That chat is no longer on disk, so Canopy started a new one.';
-const API_KEY_BILLING = 'This conversation is billed to an API key, not your ChatGPT plan.';
 const NOT_INSTALLED = 'Codex was not found. Install it, or check that `codex` is on your PATH.';
 // Codex lets one process write a chat at a time. This is what a chat says when another app has it and the host has
 // no words of its own for that (`heldElsewhere`), and how Codex itself says that it refused.
@@ -185,7 +185,6 @@ const attachmentsOf = (content) => (Array.isArray(content) ? content.filter((c) 
 const wordsOf = (content) => (Array.isArray(content) ? content.filter((c) => isPlain(c) && c.type === 'text' && typeof c.text === 'string').map((c) => c.text).join('\n') : '');
 
 let requestSeq = 1_000_000_000;  // permission ids are unique across sessions, and never one a Claude session counts to
-let apiKeyNoticeShown = false;   // once per app process
 
 function dirExists(p) { try { return statSync(p).isDirectory(); } catch { return false; } }
 
@@ -313,16 +312,11 @@ export class CodexSession extends EventEmitter {
     // adds Claude Code's own notes, which are then sent to OpenAI's model: only ever on because the user turned it on.
     this.memoryStore = memory && typeof memory.save === 'function' ? memory : null;
     this.memoryBridge = memoryBridge === true;
-    // The user's own words to this chat, as far as this object saw them: what remember checks a note filed as
-    // "the user said" against (memory-tools.mjs saidByUser).
-    this.heard = [];
-    // A thread that already existed was talked to before this object: with only part of what the user wrote, the
-    // check is not made, rather than judge a real preference against half the conversation (see `said`).
-    this.heardAll = !this.sessionId;
+    this.turnMemory = new TurnMemory(this.memoryStore, this.cwd);
     this.memo = undefined;     // what this chat was told of memory when it started (null: nothing); see developerNote
     this.ownTools = typeof tools?.connect === 'function' && toolsMod.createCodexTools ? toolsMod.createCodexTools({
       relay: tools,
-      chat: () => ({ cwd: this.cwd, sessionId: this.sessionId, look: this.lookBackend, shots: this.shots, chats: this.otherChats, widgetReport: this.widgetReport, memory: this.memoryStore, said: () => (this.heardAll ? this.heard : null) }),
+      chat: () => ({ cwd: this.cwd, sessionId: this.sessionId, look: this.lookBackend, shots: this.shots, chats: this.otherChats, widgetReport: this.widgetReport, memory: this.memoryStore, said: () => this.turnMemory.heard, startedAt: this.turnMemory.startedAt }),
       ask: (tool, args, meta) => this.askTool(tool, args, meta),
       free: () => this.mode === 'bypassPermissions',
       log: (level, msg, data) => this.log(level, msg, data),
@@ -381,7 +375,7 @@ export class CodexSession extends EventEmitter {
     this.lastError = null;
     this.lastMeta = null;
     this.pending = new Map();  // permission id -> { id, req, ev, proc }
-    this.outbox = new Outbox({ onChange: (e, state) => { this.event({ kind: 'send-state', id: e.id, state }); this.notes.settle(e.id, state); } });
+    this.outbox = new Outbox({ onChange: (e, state) => { this.event({ kind: 'send-state', id: e.id, state }); this.notes.settle(e.id, state); this.turnMemory.delivery(e, state); } });
     this.budget = new RestartBudget({ max: 3, windowMs: 60000 });
     this.turn = [];
     this.tails = new Map();    // command id -> { text, seq }: the end of its live output; null once it has finished
@@ -418,18 +412,11 @@ export class CodexSession extends EventEmitter {
     this.hostStopped = false;
     this.budget.reset();
     this.clearTimer('restart'); // a user action beats any restart backoff
-    this.hear(text);
     this.outbox.add(id, buildInput(text, images), text, images.length);
     this.setBusy(true, this.busy ? this.state : 'starting');
     this.withdraw(null, 'kept'); // a new message takes down a waiting plan (it is feedback on it) and a question asked in passing
     this.fire(this.deliver());
     return { ok: true, id };
-  }
-
-  // The user wrote this to the chat: a message, or what they typed on a card.
-  hear(...texts) {
-    for (const t of texts) if (typeof t === 'string' && t.trim()) this.heard.push(t.slice(0, 20_000));
-    if (this.heard.length > 200) this.heard.splice(0, this.heard.length - 200);
   }
 
   /**
@@ -773,7 +760,7 @@ export class CodexSession extends EventEmitter {
       this.event({ kind: 'permission-resolved', id, stale: true });
       return { ok: false, code: 'stale', message: 'That request is no longer waiting for an answer.' };
     }
-    if (isPlain(answer)) this.hear(answer.message, ...(isPlain(answer.answers) ? Object.values(answer.answers).flat() : []));
+    if (isPlain(answer)) this.turnMemory.hear(answer.message, ...(isPlain(answer.answers) ? Object.values(answer.answers).flat() : []));
     let reply;
     try { reply = this.A.replyTo(p.req, isPlain(answer) ? answer : {}); }
     catch (err) { this.log('error', 'respond failed', { error: errText(err) }); reply = null; }
@@ -943,6 +930,42 @@ export class CodexSession extends EventEmitter {
     }
   }
 
+  /** Inspect one of this chat's children. Saved items fill gaps from before the child subscription started. */
+  async agentSteps(id, detailId) {
+    if (!this.agents.has(id)) return null;
+    const activity = agentActivity(detailId);
+    const accept = (ev, at) => {
+      if (ev.kind === 'tool-start') activity.start(ev.id, ev.name, ev.input, at);
+      if (ev.kind === 'tool-result') activity.finish(ev.id, ev.content, ev.isError);
+      if (ev.kind === 'assistant-text') activity.report(ev.text);
+    };
+    const proc = this.q;
+    let read = false;
+    if (proc) {
+      // A fast switch between rows can happen while the child thread is still being read.
+      let request = this.agentStepRead;
+      if (request?.id !== id || request.proc !== proc) {
+        const turns = readTurns((...args) => proc.request(...args), id, {
+          timeoutMs: this.t.history, budgetMs: this.t.historyBudget,
+        });
+        request = this.agentStepRead = { id, proc, turns };
+      }
+      try {
+        const { turns } = await request.turns;
+        // Codex history timestamps the turn, not its individual calls. Only live calls have a step timestamp.
+        for (const ev of this.A.adaptHistory(turns, { threadId: id, inFlight: this.agents.isRunning(id), images: false })) accept(ev, null);
+        read = true;
+      } catch { /* The child may still be starting or finishing. Its observed events are still available. */ }
+      finally { if (this.agentStepRead === request) this.agentStepRead = null; }
+    }
+    const live = this.turn.filter(ev => ev.agentId === id);
+    for (const ev of live) accept(ev, ev.at);
+    if (!read && !live.length) return null;
+    const tail = this.tails?.get(detailId);
+    if (tail) activity.outputSoFar(tail.text);
+    return activity.snapshot();
+  }
+
   // The user's MCP servers as this process started them.
   async mcpStatus() { return [...this.mcpRows.values()].map((r) => ({ ...r })); }
 
@@ -1061,6 +1084,7 @@ export class CodexSession extends EventEmitter {
       queueMicrotask(() => { if (this.restartWhenIdle && !this.working) this.fire(this.recycle(this.restartWhenIdle)); });
     }
     if (ev.kind === 'turn-end') this.keepMemo();
+    if (ev.kind === 'notice' && ev.code === 'compacted') this.turnMemory.compact();
     const gate = KIND_GATE[ev.kind];
     if (gate && !this.ext.has(gate)) return;
     if (ev.kind === 'raw' && !this.debug && ev.label !== 'adapter-error') return;
@@ -1484,7 +1508,7 @@ export class CodexSession extends EventEmitter {
     this.outbox.mark(entry.id, 'written'); // on its way, as while turn/start is out
     try {
       await proc.request('thread/inject_items', { threadId: thread, items: [{ type: 'message', role: 'developer', content: [{ type: 'input_text', text }] }] }, { timeoutMs: this.t.turn });
-      this.notes.settle(entry.id, 'started'); // the thread has it now, whatever becomes of the turn
+      this.notes.settle(entry.id, 'started'); this.turnMemory.settle(entry.id, 'started'); // the thread has it now, whatever becomes of the turn
     } catch (err) {
       if (this.proc !== proc || err?.code === 'closed') return false; // the process went away: its exit owns the clean-up
       const said = this.redact(errText(err));
@@ -1504,7 +1528,7 @@ export class CodexSession extends EventEmitter {
 
   // The notes for the message `id` to carry, as the block Codex is handed. Null when there is nothing to tell.
   takeNote(id) {
-    const block = this.notes.take(id);
+    const block = this.turnMemory.attach(this.notes.take(id), this.outbox.get(id)?.text, this, id);
     if (!block) return null;
     this.log('info', 'the model is told what the user did', { id, lines: block.split('\n').length - 2 });
     return noteForCodex(block);
@@ -1560,11 +1584,14 @@ export class CodexSession extends EventEmitter {
   // The model list's row for the model in use, or null while that is not known.
   modelRow() { const id = this.settings.model ?? this.actual.model; return id ? this.rowOf(id) : null; }
 
-  // The tier a turn asks for: 'priority' (Fast on) or null (standard). Canopy has one speed switch, Fast, so a chat
-  // where it was never touched runs at standard speed too: the user's own Codex tier (Ultrafast, say) is never used.
-  tierFor() {
-    if (this.settings.fast !== true) return null;
-    return this.modelRow()?.supportsFastMode === false ? null : FAST_TIER; // a model with no faster tier runs at standard speed
+  // The tier Fast asks for: 'priority', or null on a model with no faster tier. Canopy has one speed switch, so the
+  // user's own Codex tier (Ultrafast, say) is never used.
+  fastTierForModel(id = this.settings.model ?? this.actual.model) {
+    return this.rowOf(id)?.supportsFastMode === false ? null : FAST_TIER;
+  }
+
+  tierFor(id) {
+    return this.settings.fast === true ? this.fastTierForModel(id) : null;
   }
 
   fastState() { return this.tierFor() === null ? 'off' : 'on'; }
@@ -1628,7 +1655,8 @@ export class CodexSession extends EventEmitter {
       }
       case 'fast': {
         if (!unset && typeof value !== 'boolean') return this.settingFailed(key, s.fast, 'Could not change fast: it must be on or off', 'invalid-input');
-        if (value === true && this.modelRow()?.supportsFastMode === false) return this.settingFailed(key, s.fast, 'Could not change fast: this model has no faster tier.', 'invalid-input');
+        // The composer can restore Fast before model/list comes back. Keep the choice and resolve the tier when the model is known.
+        if (value === true && this.modelRow() && this.fastTierForModel() === null) return this.settingFailed(key, s.fast, 'Could not change fast: this model has no faster tier.', 'invalid-input');
         s.fast = unset ? undefined : value;
         this.syncModel();
         this.event({ kind: 'setting', key, value });
@@ -1734,11 +1762,12 @@ export class CodexSession extends EventEmitter {
     const facts = this.kit && pluginMod.KIT_NOTE ? `${CANOPY_FACTS_NEUTRAL}\n- ${pluginMod.KIT_NOTE}` : CANOPY_FACTS_NEUTRAL;
     if (this.memo === undefined && !this.memoryStore) this.memo = null;
     if (this.memo === undefined) {
-      // A chat opened again within the hour is told what it was told before, word for word (memory-store.mjs told()).
-      const kept = this.sessionId ? this.memoryStore.told(this.sessionId) : undefined;
+      // Reuse warm prompts only while the shared defaults still match.
+      const opening = canopyMemoryNote({ store: this.memoryStore, cwd: this.cwd, recallName: `mcp__${CANOPY_SERVER}__recall`, forgetName: `mcp__${CANOPY_SERVER}__forget` });
+      const kept = reusableMemory(this, opening);
       const env = kept === undefined && this.memoryBridge ? this.resolve(this.env) : null; // where Claude Code keeps its notes
       this.memo = kept !== undefined ? kept || null : [
-        canopyMemoryNote({ store: this.memoryStore, cwd: this.cwd, recallName: `mcp__${CANOPY_SERVER}__recall`, forgetName: `mcp__${CANOPY_SERVER}__forget` }),
+        opening,
         this.memoryBridge && claudeMemoryNote(this.cwd, { home: env?.HOME || undefined, configDir: env?.CLAUDE_CONFIG_DIR || undefined }),
       ].filter(Boolean).join('\n\n') || null;
       this.keepMemo();
@@ -1749,7 +1778,7 @@ export class CodexSession extends EventEmitter {
   // What this chat was told of memory is kept under its id for an hour past its last turn: said again when the chat
   // gets its id and at the end of every turn.
   keepMemo() {
-    if (this.memoryStore && this.memo !== undefined && this.sessionId) this.memoryStore.tell(this.sessionId, this.memo ?? '');
+    this.turnMemory.keep(this.sessionId, this.memo);
   }
 
   // Tell an open thread about a changed setting between turns. Best effort: every turn/start carries the full
@@ -1773,7 +1802,7 @@ export class CodexSession extends EventEmitter {
     else if (this.sent.model && this.base.model) params.model = this.base.model;
     if (s.effort) params.effort = s.effort;
     else if (this.sent.effort && this.base.effort) params.effort = this.base.effort;
-    const tier = this.tierFor();
+    const tier = this.tierFor(params.model ?? this.actual.model);
     if (tier !== undefined) params.serviceTier = tier;
     else if (this.sent.tier && this.base.tier !== undefined) params.serviceTier = this.base.tier === 'default' ? null : this.base.tier;
     // A new thread starts in default; what a resumed one was left in is not reported, so its first turn says.
@@ -1980,11 +2009,6 @@ export class CodexSession extends EventEmitter {
         effort: this.effortNow(), fastState: this.fastState(), fastReason: null,
         version: this.version, account: this.account, startupMs: this.startupMs, restricted: false, codeBlocked: null,
       });
-      if (!apiKeyNoticeShown && this.account?.type === 'apiKey') {
-        apiKeyNoticeShown = true;
-        this.noticed.add('api-key-billing');
-        this.event({ kind: 'notice', code: 'api-key-billing', text: API_KEY_BILLING });
-      }
       return proc;
     } catch (err) {
       const aborted = this.closed || (proc !== null && this.proc !== proc);
@@ -2133,7 +2157,7 @@ export class CodexSession extends EventEmitter {
   async loadThread(proc) {
     const w = MODE_WIRE[this.mode] ?? MODE_WIRE.default;
     const s = this.settings;
-    const tier = this.tierFor();
+    const tier = this.tierFor(s.model ?? null);
     const note = this.developerNote();
     const own = await this.linkTools(proc);
     const chrome = this.chromeNameTaken === false ? backgroundChromeConfig(this.chrome) : {};
@@ -2484,15 +2508,14 @@ export class CodexSession extends EventEmitter {
   }
 
   // What a chat says about its account, once, when its first turn starts: a chat that is opened and never used says
-  // nothing. The words are the host's, which names accounts, and it has none when nothing changed since the chat
-  // before. Left unsaid in a chat that has just said the older line about a key Codex holds itself.
+  // nothing. The host names the account when it changes from the previous chat.
   sayAccount() {
     if (!this.accountNotice || this.noticed.has('account')) return;
     this.noticed.add('account');
     let text = null;
     try { text = this.accountNotice({ provider: this.provider }, this.accountId); }
     catch (err) { this.log('warn', 'observer failed', { error: errText(err) }); }
-    if (typeof text === 'string' && text && !this.noticed.has('api-key-billing')) this.event({ kind: 'notice', code: 'account', text });
+    if (typeof text === 'string' && text) this.event({ kind: 'notice', code: 'account', text });
   }
 
   onTurnCompleted(p, msg) {

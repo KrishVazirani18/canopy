@@ -1,7 +1,8 @@
 /// <reference types="vite/client" />
 
 interface Window {
-  __getThemePreference(): import('./themes/theme').Theme;
+  __getThemePreference(): import('./themes/theme').Theme | 'monkeytype';
+  __getMonkeytypeAppearance(): import('./themes/monkeytype').MonkeytypeAppearance | null;
   __applyTheme(control?: Element, instant?: boolean): void;
 }
 

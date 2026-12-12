@@ -1,0 +1,94 @@
+.zen-garden, .zen-garden > div {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.zen-garden {
+  container: garden / size;
+  overflow: hidden;
+  color: var(--foreground);
+}
+.dark .zen-garden { opacity: .72; }
+.zen-garden .grove-pine {
+  /* Let the topmost needles sway without revealing the cut edge of the sheet. */
+  top: -3.4%;
+  left: -.6%;
+  width: min(113%, 208cqh);
+  opacity: .23;
+  mask-image: radial-gradient(ellipse 62% 65% at 46% 44%, transparent 16%, black 86%);
+}
+.grove-stones {
+  background: currentColor;
+  mask: url('./assets/zen-garden/stones.webp') center / 100% 100% no-repeat;
+  opacity: .32;
+}
+.zen-garden .grove-ridge {
+  inset: 16% -1% auto auto;
+  width: 36%;
+  height: 68%;
+  background: currentColor;
+  mask: url('./assets/zen-garden/ridge.webp') center / 100% 100% no-repeat;
+  transform-origin: 50% 100%;
+  animation: pine-distance 6.4s -2.4s ease-in-out infinite alternate;
+  opacity: .145;
+}
+.zen-garden .grove-cedars {
+  inset: auto -1% 14% auto;
+  width: 54%;
+  height: 46%;
+  background: currentColor;
+  mask: url('./assets/zen-garden/cedars.webp') center / 100% 100% no-repeat;
+  opacity: .20;
+  transform-origin: 50% 100%;
+  animation: pine-distance 4.6s -1s ease-in-out infinite alternate;
+}
+.zen-garden .grove-far {
+  inset: auto auto 12% -2%;
+  width: 46%;
+  height: 37%;
+  scale: -1 1;
+  opacity: .115;
+  animation-duration: 5.3s;
+  animation-delay: -2.1s;
+  animation-direction: alternate-reverse;
+}
+
+.grove-pine div, .grove-pine div::before { position: absolute; }
+.grove-pine div::before {
+  content: '';
+  inset: 0;
+  background: currentColor;
+  mask: var(--drawing) center / 100% 100% no-repeat;
+}
+.grove-bough {
+  animation: pine-wind calc(var(--period) * .8) var(--delay) ease-in-out infinite;
+}
+.grove-bough .grove-bough {
+  animation-name: pine-tip;
+}
+.zen-garden[data-paused='true'] * { animation-play-state: paused; }
+
+@keyframes pine-wind {
+  0%, 100% { transform: rotate(calc(var(--arc) * -.92)) skewX(.42deg); }
+  28% { transform: rotate(calc(var(--arc) * 1.24)) skewX(-.6deg); }
+  55% { transform: rotate(calc(var(--arc) * -.6)) skewX(.32deg); }
+  74% { transform: rotate(calc(var(--arc) * .6)) skewX(-.25deg); }
+}
+/* The lighter ends flex and spring back while the bough is still moving. */
+@keyframes pine-tip {
+  0%, 100% { transform: rotate(calc(var(--arc) * -1.1)); }
+  34% { transform: rotate(calc(var(--arc) * 1.22)); }
+  57% { transform: rotate(calc(var(--arc) * -.42)); }
+  72% { transform: rotate(calc(var(--arc) * .18)); }
+}
+@keyframes pine-distance {
+  from { transform: skewX(-1deg); }
+  to { transform: skewX(1.08deg); }
+}
+@container garden (max-width: 800px) {
+  .zen-garden .grove-pine { left: -1%; width: 122%; opacity: .19; }
+  .zen-garden .grove-ridge { width: 40%; height: 57%; top: 25%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .zen-garden * { animation: none !important; }
+}

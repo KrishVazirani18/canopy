@@ -624,7 +624,7 @@ test('the server has one tool, behind tool search and read-only', { skip: missin
   assert.deepEqual(seen, [[{ chat: 'x' }, { y: 1 }]]);
   // The benchmarked wording (see the note at the top of read-chat.mjs), with the facts brought up to
   // date: this project's chats, Codex ones among them, "changed" for "edited". Change it only with a new measurement.
-  assert.equal(R.READ_CHAT_DESCRIPTION, 'Read the user\'s other chats in this project (other Claude Code or Codex sessions they have open in Canopy, often in parallel). '
+  assert.equal(R.READ_CHAT_DESCRIPTION, 'Read the user\'s other chats in this project (other Claude Code, Codex or Antigravity sessions they have open in Canopy, often in parallel). '
     + 'No arguments: lists the most recent other chats with title, whether each is working right now, what it was last asked, and the files it changed. '
     + 'With `chat` (an id, or words from a title): that chat\'s recent conversation, user and assistant messages verbatim with each tool call as one line, plus the files it changed. '
     + 'Use it when the user refers to another chat, when your task continues or depends on work done in another chat, or before editing a file another chat is changing. '

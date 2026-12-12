@@ -228,7 +228,7 @@ export function planEventRule(store: Store, ev: CanopyEvent, history: boolean, h
         const { plan, reply } = sinceYou(store.items);
         const waiting = plan && !plan.outcome && !plan.ev.toolUseId ? plan : null; // an OpenAI chat's: a Claude plan's result says its own outcome
         if (String(ev.text ?? '').trim() !== BUILD_WORDS) return waiting ? { handled: false, item: waiting, outcome: 'kept' } : null;
-        if (store.meta.engine !== 'codex') return null;
+        if (store.meta.engine === 'claude') return null; // Claude Code's plans are answered through its own tool
         if (waiting) return { handled: true, item: waiting, outcome: 'approved' };
         if (plan) return null; // that plan was answered already: these are your own words
         // The plan was an ordinary reply nobody marked (the usual case): Build it having been pressed says it was one.

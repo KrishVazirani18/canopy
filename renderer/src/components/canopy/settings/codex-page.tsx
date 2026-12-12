@@ -41,10 +41,10 @@ export type CodexPageActions = {
 const mark = <Mark icon={<MakerLogo maker="openai" />} size="lg" />;
 
 /** The page under its title. `accounts`: the Accounts section, which keeps its own state. */
-export function CodexBody({ data: d, act, accounts, part }: { data: CodexPageData; act: CodexPageActions; accounts: React.ReactNode; part?: 'accounts' | 'advanced' }) {
+export function CodexBody({ data: d, act, accounts, part }: { data: CodexPageData; act: CodexPageActions; accounts: React.ReactNode; part?: 'accounts' | 'updates' | 'permissions' | 'advanced' }) {
   const root = useRef<HTMLDivElement>(null);
   const [skipped, setSkipped] = useState(false); // is "Not shown yet" unfolded
-  if (!d.installed) return part === 'advanced' ? null : (
+  if (!d.installed) return part === 'advanced' || part === 'updates' || part === 'permissions' ? null : (
     <div className="space-y-7">
       {part ? <ToolHead mark={<OpenAILogo className="text-foreground" />} name="Codex" aside={<Status tone="off">Not installed</Status>} />
         : <Identity mark={mark} title="Codex" detail={<Status tone="off">Not installed</Status>} />}
@@ -76,16 +76,16 @@ export function CodexBody({ data: d, act, accounts, part }: { data: CodexPageDat
         detail={<Status tone={head.tone}>{head.text}</Status>} actions={<Refresh busy={d.looking} onClick={act.lookAgain} />}>
         <Glances items={glances} />
       </Identity>}
-      {part !== 'advanced' && accounts}
-      {part !== 'advanced' && <ComputerUseSection id={CODEX_SECTION['computer-use']} cu={d.computerUse} />}
-      {part !== 'advanced' && <Section id={CODEX_SECTION.updates} title={part ? undefined : 'Updates'} footer={up ? up.blockedBy ?? (part ? undefined : 'Canopy updates Codex in the background, only while no chat is working.') : undefined}>
+      {(!part || part === 'accounts') && accounts}
+      {(!part || part === 'permissions') && <ComputerUseSection id={CODEX_SECTION['computer-use']} cu={d.computerUse} />}
+      {(!part || part === 'updates') && <Section id={CODEX_SECTION.updates} title={part ? undefined : 'Updates'} footer={up ? up.blockedBy ?? (part ? undefined : 'Canopy updates Codex in the background, only while no chat is working.') : undefined}>
         <Row icon={<RefreshCwIcon />} tint="green" label="Keep Codex up to date" title={line}
           detail={updates.tone === 'attention' ? <Status tone="attention">{line}</Status> : line}>
           {up && <Button onClick={act.checkUpdate} busy={d.updating || up.doing === 'updating'}>Check Now</Button>}
           {up && <Switch label="Keep Codex up to date" on={switchOn(up)} disabled={!!up.blockedBy} onChange={act.setAuto} />}
         </Row>
       </Section>}
-      {part !== 'accounts' && <Section title={part ? 'Codex' : 'Advanced'} footer={part ? undefined : 'Canopy uses your Codex setup as it is: config.toml, MCP servers and AGENTS.md.'}>
+      {(!part || part === 'advanced') && <Section title={part ? 'Codex' : 'Advanced'} footer={part ? undefined : 'Canopy uses your Codex setup as it is: config.toml, MCP servers and AGENTS.md.'}>
         <Row icon={<SquareTerminalIcon />} tint="gray" label="Installed at" detail={d.path ? tilde(d.path) : 'Not known'}>
           {d.path && <Value text={d.path} shown="Copy" mono={false} />}
         </Row>
@@ -106,7 +106,7 @@ export function CodexBody({ data: d, act, accounts, part }: { data: CodexPageDat
   );
 }
 
-export function Codex({ env, part }: { env: EnvInfo | null; part?: 'accounts' | 'advanced' }) {
+export function Codex({ env, part }: { env: EnvInfo | null; part?: 'accounts' | 'updates' | 'permissions' | 'advanced' }) {
   const { codex } = useModels();
   const upkeep = useUpkeep()?.codex ?? null; // Canopy's upkeep of Codex, once main has looked at it
   const using = accountInUse(useAccounts(), 'codex');
@@ -124,7 +124,7 @@ export function Codex({ env, part }: { env: EnvInfo | null; part?: 'accounts' | 
     setAuto: (on) => { setting('auto_update', on); api.upkeep?.setAuto(on, 'codex'); },
     openConfig: () => { open(dir ? `${dir}/config.toml` : undefined, 'config.toml'); },
     openFolder: () => { open(dir ?? undefined, 'Codex folder', true); },
-    clearDrift: () => { api.upkeep?.clearDrift('codex'); },
+    clearDrift: () => { api.upkeep?.clearDrift(); },
   };
   return (
     <Page title="Codex">

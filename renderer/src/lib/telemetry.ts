@@ -70,8 +70,6 @@ function watchPanels(): () => void {
     if (now.multi && !before.multi) feature('multi_view_opened');
     if (panel(now) === 'terminal' && panel(before) !== 'terminal') feature('terminal_opened');
     else if (panel(now) && !panel(before)) feature('inspector_opened');
-    // The Usage tab, however it came on screen: picked in the open panel, or the tab the panel opened at.
-    if (panel(now) === 'usage' && panel(before) !== 'usage') feature('usage_opened');
   });
 }
 

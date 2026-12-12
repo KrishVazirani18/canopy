@@ -1,7 +1,7 @@
 // A chat row's state in the sidebar, shown as ambience rather than badges:
 //   working  → the title shimmers, a soft light sweeping across it on a loop
 //   needs you → a small amber dot (the one thing that should be unmissable)
-//   finished, not seen → a faint green glow rising from the row's right edge
+//   finished, not seen → a faint accent glow rising from the row's right edge
 import { useChatStatus } from '@/lib/chats';
 import { useMarkedUnread } from '@/lib/unread';
 import { useStore } from '@/lib/store';
@@ -36,7 +36,7 @@ export function ChatRowTitle({ sessionId, title, className }: { sessionId: strin
   return (
     <>
       {/* Always there, faded in and out: marking read or unread eases instead of popping. */}
-      <span aria-hidden className={cn('pointer-events-none absolute inset-0 bg-[linear-gradient(to_left,color-mix(in_oklch,var(--good)_22%,transparent),transparent_70%)] transition-opacity duration-700 ease-out',
+      <span aria-hidden className={cn('pointer-events-none absolute inset-0 bg-[linear-gradient(to_left,color-mix(in_oklch,var(--work-accent)_22%,transparent),transparent_70%)] transition-opacity duration-700 ease-out',
         mark === 'unread' ? 'opacity-100' : 'opacity-0')} />
       {/* The shimmer sits on the text itself, so it moves with the title when hover scrolls it. */}
       <Marquee className={cn('relative flex-1', className)} title={mark === 'working' ? 'Working' : mark === 'unread' ? 'Finished, not seen yet' : undefined}

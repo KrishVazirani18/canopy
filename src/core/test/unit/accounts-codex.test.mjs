@@ -47,7 +47,7 @@ test('in the registry: an OpenAI row beside Claude’s, in use, and Codex launch
   const reg = new A.Accounts({ engines: { claude, codex: eng } });
   const view = await reg.refresh();
   assert.deepEqual(view.list, [{ id: 'codex-default', engine: 'codex', kind: 'key', label: 'API key', email: null, org: null, plan: null, via: null, keyHint: null, state: 'ok', why: null, found: true }]);
-  assert.deepEqual(view.inUse, { claude: null, codex: 'codex-default' });
+  assert.deepEqual(view.inUse, { claude: null, codex: 'codex-default', antigravity: null });
   assert.deepEqual(reg.envFor('codex'), BASE, 'the environment Codex gets is the base, key for key');
   assert.equal(JSON.stringify(reg.envFor('codex')), JSON.stringify(BASE));
   assert.deepEqual(reg.launchFor('codex'), { env: BASE, config: {}, provider: null }, 'and no setting of Canopy’s goes with it');
@@ -352,7 +352,9 @@ test('a pasted key reaches Codex one way: a variable in its own process. It is n
   assert.deepEqual(at(/CANOPY_OPENAI_API_KEY/), [path.join('src', 'core', 'accounts-codex.mjs')]);
   // Codex's own ways of taking a key would write it into Codex's folder as its login: none is used. Not the
   // sign-in that takes a key (codex-account.test.mjs refuses it at the gate too), and not the `codex login` command.
-  assert.deepEqual(at(/with-api-key|login',\s*'--|\['login'/), []);
+  // Antigravity's own files are left out: `agy login` is how agy signs in, and it never takes a key.
+  const agyOwn = (f) => /^(agy-|accounts-agy)/.test(path.basename(f));
+  assert.deepEqual(at(/with-api-key|login',\s*'--|\['login'/).filter((f) => !agyOwn(f)), []);
   assert.deepEqual(at(/type:\s*['"`]apiKey['"`]\s*,\s*apiKey/), []);
   // Nor is a key ever a setting on a command line, where other processes could read it: the settings Canopy
   // writes there name the variable, and no setting of Codex's that holds a secret itself is written anywhere.
