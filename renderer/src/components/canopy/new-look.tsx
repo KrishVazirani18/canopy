@@ -5,7 +5,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Logo } from './logo';
-import { markNewLookSeen, openWhatsNew } from '@/lib/new-look';
+import { markNewLookSeen, openWhatsNewAfterIntro } from '@/lib/new-look';
 import './new-look.css';
 
 const TURN_MS = 1800;  // the page turn, to the last tier settling
@@ -48,7 +48,7 @@ export function NewLookIntro({ ready }: { ready: boolean }) {
         s?.setProperty('--nl-end', `${Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y)) + 10}px`);
         setStage('open');
         later(OPEN_MS, () => setStage('gone'));
-        later(OPEN_MS + WHATS_NEW_AFTER_MS, openWhatsNew);
+        later(OPEN_MS + WHATS_NEW_AFTER_MS, openWhatsNewAfterIntro);
       }); });
     });
     return () => { cancelAnimationFrame(raf); timers.forEach(clearTimeout); };

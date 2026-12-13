@@ -4,7 +4,7 @@ import { useSyncExternalStore } from 'react';
 import { toast } from 'sonner';
 import { api, type AppUpdateStatus } from './api';
 import { updateToast } from './app-update-words';
-import { openWhatsNew, WHATS_NEW_VERSION, whatsNewSeen } from './new-look';
+import { hasPendingReleaseWelcome, rememberReleaseWelcome, startReleaseWelcome, WHATS_NEW_VERSION, whatsNewSeen } from './new-look';
 
 let status: AppUpdateStatus | null = null;
 const subs = new Set<() => void>();
@@ -15,9 +15,12 @@ type Note = NonNullable<AppUpdateStatus['note']>;
 let toastsAllowed = false;
 let heldNote: Note | null = null;
 let lastNote = '';
-const WHATS_NEW_AFTER_MS = 1200;
+const RELEASE_WELCOME_AFTER_MS = 1200;
 const showNote = (n: Note) => {
-  if (n.kind === 'updated' && n.version === WHATS_NEW_VERSION && !whatsNewSeen()) { setTimeout(openWhatsNew, WHATS_NEW_AFTER_MS); return; }
+  if (n.kind === 'updated' && n.version === WHATS_NEW_VERSION) {
+    if (!whatsNewSeen()) setTimeout(startReleaseWelcome, RELEASE_WELCOME_AFTER_MS);
+    return;
+  }
   const t = updateToast(n);
   toast(t.title, { id: t.id, description: t.description });
 };
@@ -25,6 +28,7 @@ export function allowUpdateToast() {
   if (toastsAllowed) return;
   toastsAllowed = true;
   if (heldNote) { showNote(heldNote); heldNote = null; }
+  else if (hasPendingReleaseWelcome()) setTimeout(startReleaseWelcome, RELEASE_WELCOME_AFTER_MS);
 }
 
 function set(next: AppUpdateStatus | { error: string } | null | undefined) {
@@ -34,6 +38,7 @@ function set(next: AppUpdateStatus | { error: string } | null | undefined) {
   // The same note can come twice: sent as the window loaded, and in the answer to its first ask (src/main.mjs).
   if (next.note && `${next.note.kind} ${next.note.version}` !== lastNote) {
     lastNote = `${next.note.kind} ${next.note.version}`;
+    if (next.note.kind === 'updated' && next.note.version === WHATS_NEW_VERSION) rememberReleaseWelcome();
     if (toastsAllowed) showNote(next.note); else heldNote = next.note;
   }
 }

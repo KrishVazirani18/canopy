@@ -34,6 +34,8 @@ It needs: a Mac, about 3 GB of free disk, nothing uncommitted, and `gh` signed i
 
 To see everything it would do without publishing: add `--dry-run`. That builds all the files and stops; no commit, no tag, nothing online.
 
+For 0.1.6, set `CANOPY_RELEASE_FILM` to the approved MP4 when building the release. The installer and updater carry the video inside the signed app so it can play offline.
+
 ## A required release
 
 When everyone has to update (a fix they must not go without, or a change the old version cannot work with):

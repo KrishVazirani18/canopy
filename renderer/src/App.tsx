@@ -38,6 +38,7 @@ import { reorderAs } from '@/lib/chat-order';
 import { applyChoices, expectedEngine, rememberEngines, startModels } from '@/lib/engines';
 import { startReleases } from '@/lib/releases';
 import { NewLookIntro } from '@/components/canopy/new-look';
+import { ReleaseFilm } from '@/components/canopy/release-film';
 import { WhatsNewDialog } from '@/components/canopy/whats-new';
 import { useWelcoming } from '@/lib/new-look';
 import { movedHereFrom, type Back, type Move } from '@/lib/move';
@@ -842,6 +843,7 @@ export default function App() {
       <Toaster position="top-center" offset={52} />
       {/* once, for someone who used Canopy before Paper: the old look, then the new one (see new-look.tsx) */}
       <NewLookIntro ready={view.name !== 'loading'} />
+      <ReleaseFilm />
       <WhatsNewDialog />
       {/* over everything: this version may no longer be used (see update-required.tsx) */}
       <UpdateRequired />

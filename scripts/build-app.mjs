@@ -262,6 +262,12 @@ export async function buildApp(o = {}) {
   fs.renameSync(packed, app);
   fs.rmSync(packDir, { recursive: true, force: true });
 
+  // A version's film is signed with the app and can play offline, including on the first launch after an update.
+  const film = version === '0.1.6' ? process.env.CANOPY_RELEASE_FILM : undefined;
+  if (film) {
+    fs.copyFileSync(film, path.join(app, 'Contents', 'Resources', 'canopy-launch-0.1.6.mp4'));
+  }
+
   await signApp(app, log);
   const rel = path.relative(process.cwd(), app);
   log(`Built ${rel.startsWith('..') ? app : rel}`);
