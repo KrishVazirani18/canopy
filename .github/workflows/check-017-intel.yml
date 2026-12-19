@@ -1,0 +1,41 @@
+name: Verify Canopy 0.1.7 on Intel
+on:
+  push:
+    branches: [release-017-intel-check]
+
+permissions:
+  contents: write
+
+jobs:
+  signed-app:
+    runs-on: macos-15-intel
+    timeout-minutes: 12
+    steps:
+      - name: Download the checksummed signed release candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for try in {1..24}; do
+            if gh release download v0.1.7 --repo "$GITHUB_REPOSITORY" --pattern Canopy-0.1.7-mac-x64.zip --clobber; then
+              break
+            fi
+            sleep 15
+          done
+          echo 'bc05287b3837b6e45430bceed0b5761d8ad6e4633e9b0c8af4aee5e9a322e99f  Canopy-0.1.7-mac-x64.zip' | shasum -a 256 -c
+          ditto -x -k Canopy-0.1.7-mac-x64.zip "$RUNNER_TEMP"
+      - name: Check the Apple signature and run the installed app natively
+        run: |
+          test "$(uname -m)" = x86_64
+          APP="$RUNNER_TEMP/Canopy.app"
+          codesign --verify --deep --strict "$APP"
+          xcrun stapler validate "$APP"
+          export CANOPY_USER_DATA="$RUNNER_TEMP/canopy-selftest"
+          export CANOPY_SELFTEST=1
+          export CANOPY_SELFTEST_OFFICIAL=1
+          set +e
+          "$APP/Contents/MacOS/Canopy" > "$RUNNER_TEMP/report.json"
+          RESULT=$?
+          set -e
+          jq '{version,arch,pass:([.checks[]|select(.ok)]|length),failed:[.checks[]|select(.ok==false)]}' "$RUNNER_TEMP/report.json"
+          test "$RESULT" = 0
+          jq -e '.version == "0.1.7" and .arch == "x64" and all(.checks[]; .ok)' "$RUNNER_TEMP/report.json"
