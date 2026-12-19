@@ -29,7 +29,7 @@ test('a new install says it is not done before anything else is saved, and quitt
   const s = new StateFile({ file, saveMs: 1, onLoad: onboardingOnLoad, log: (m) => seen.push(m) });
   s.load();
   await s.settled();
-  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { onboarded: false }, 'the first thing on disk');
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { onboarded: false, ...(process.platform === 'win32' && { windowsWelcomePending: true }) }, 'the first thing on disk');
   // Quit at Hello, after signing in, after choosing providers: each launch after it still runs the first run.
   for (const step of [firstSaves, (x) => x.save({ canopyAccount: { id: 'u1' } }), (x) => x.save({ projects: ['/p'], lastFolder: '/p' })]) {
     assert.equal(await launch(file, step), false);
@@ -53,9 +53,16 @@ test('a profile from before onboarding is settled once: used means done, a quit 
 });
 
 test('the rule on its own', () => {
-  assert.deepEqual(onboardingOnLoad({}, { fresh: true }), { onboarded: false });
+  assert.deepEqual(onboardingOnLoad({}, { fresh: true }, 'darwin'), { onboarded: false });
   assert.equal(onboardingOnLoad({ onboarded: true }, { fresh: false }), null);
   assert.equal(onboardingOnLoad({ onboarded: false, projects: ['/a'] }, { fresh: false }), null, 'an explicit not-done is never overruled');
   assert.deepEqual(onboardingOnLoad({ lastSession: 'abc' }, { fresh: false }), { onboarded: true });
   assert.deepEqual(onboardingOnLoad({ projects: [] }, { fresh: false }), { onboarded: false });
+});
+
+test('the Windows welcome film is queued only for a fresh Windows profile', () => {
+  assert.deepEqual(onboardingOnLoad({}, { fresh: true }, 'win32'), { onboarded: false, windowsWelcomePending: true });
+  assert.equal(onboardingOnLoad({ onboarded: false }, { fresh: false }, 'win32'), null);
+  assert.equal(onboardingOnLoad({ onboarded: false, windowsWelcomePending: false }, { fresh: false }, 'win32'), null);
+  assert.deepEqual(onboardingOnLoad({ lastSession: 'saved' }, { fresh: false }, 'win32'), { onboarded: true });
 });

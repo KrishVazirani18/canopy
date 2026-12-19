@@ -13,17 +13,27 @@
 // moment (a date, a folder, a count of open chats): it sits at the start of what Canopy adds to the system prompt,
 // so one changed character would make every chat re-read its whole conversation at full price.
 
-/** For a Claude chat: first in the system prompt's `append`, before the personal memory note (session.mjs). */
-export const CANOPY_FACTS = [
+// Every maker's chats are told these.
+const SHARED = [
   'You\'re running inside Canopy, a Mac app for working with Claude.',
   '- The user reads your last message first; earlier steps are collapsed. Put everything they need there: the result, what\'s left, what you need from them.',
   '- The user may run several chats at once. If a message seems meant for another chat, ask.',
   '- For unrelated work, you can suggest starting a new chat.',
   '- A shell command in a ```bash block of yours has a Run button: the user can run it in a terminal inside Canopy, in this folder, and what it prints comes back to you. When a step needs a terminal you can\'t use (a sign-in that opens the browser, a command that asks questions), give it that way and say to click Run, instead of asking them to open the Terminal app.',
-].join('\n');
+];
+
+// Claude chats also have Claude Code's own SendMessage, which reaches only Claude chats that are running. Without this
+// line Claude reaches for it (it is always loaded; message_chat sits behind tool search) and tells the user a chat that
+// is not running, or a Codex chat, cannot be messaged. Added Dec 19 2026, not benchmarked.
+const CLAUDE_ONLY = [
+  '- To message another of the user\'s chats (Claude, Codex or Antigravity, running or not), use mcp__canopy_chats__message_chat, after read_chat to find it. SendMessage only reaches Claude chats that are running.',
+];
+
+/** For a Claude chat: first in the system prompt's `append`, before the personal memory note (session.mjs). */
+export const CANOPY_FACTS = [...SHARED, ...CLAUDE_ONLY].join('\n');
 
 /** For Codex: the same facts with no maker named, plus which of its visualization formats works inline. */
 export const CANOPY_FACTS_NEUTRAL = [
-  CANOPY_FACTS.replace('working with Claude.', 'working with AI coding agents.'),
+  SHARED.join('\n').replace('working with Claude.', 'working with AI coding agents.'),
   '- For inline visuals in Canopy, use mcp__canopy__read_me and mcp__canopy__show_widget when available. The bundled Codex Visualize skill targets a different renderer. Link to saved files with Markdown.',
 ].join('\n');

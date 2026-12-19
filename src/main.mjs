@@ -30,7 +30,7 @@ import { chatAccount, isFolderLogin, isPastedKey } from './core/accounts-codex.m
 import { folderEnv } from './core/accounts-codex-home.mjs';
 import { registerCodexFolders } from './codex-account-folders.mjs';
 import { refuse } from './core/accounts.mjs';
-import { chatAccountLine, moveUnusedChats, registerAccountActions, recheckModels, restartChatsOn } from './account-actions.mjs';
+import { chatAccountLine, moveChats, registerAccountActions, recheckModels, restartChatsOn } from './account-actions.mjs';
 import { Secrets } from './secrets.mjs';
 import { StateFile } from './state-file.mjs';
 import { onboardingOnLoad } from './first-run-state.mjs';
@@ -396,16 +396,16 @@ function chatHost() {
       const draftId = fork?.draftId === o.resume ? o.resume : null;
       if (draftId) o = { ...o, resume: null };
       // An Antigravity chat (src/core/agy-session.mjs): the same surface again, the user's own `agy` underneath, spoken
-      // to over ACP. Built as a Codex chat is, with these differences: the account is the one the chat began on (a new
-      // chat takes the one in use now), and nothing else holds an agy chat open, so there is no `heldElsewhere`. A fork
-      // that carries a digest (chat-forks.mjs) sends it with its first message, as a chat moved here does.
+      // to over ACP. Built as a Codex chat is, with this difference: nothing else holds an agy chat open, so there is
+      // no `heldElsewhere`. A fork that carries a digest (chat-forks.mjs) sends it with its first message, as a chat
+      // moved here does.
       if (o.engine === 'antigravity') {
         const agyChat = new AgySession({
           cwd: fork?.runCwd ?? agyChats.folderOf(o.resume) ?? o.cwd, resume: o.resume,
           agyPath: () => envInfo?.agyPath ?? null, env: () => envInfo?.env,
           ...handoffs.sessionOpts(o), // { handoff } for a chat moved here from another maker, else {}
           ...(draftId && typeof fork.handoff === 'string' && fork.handoff && { handoff: { text: fork.handoff } }),
-          account: fork ? fork.account ?? null : o.resume ? agyChats.accountOf(o.resume) : accounts.pin('antigravity'),
+          account: accounts.pin('antigravity'),
           // Started as its account is launched (src/agy-ipc.mjs: agy's own sign-in, or a pasted key in this process's
           // environment), and its plan's limits read through the one reader.
           launch: (base, account) => agy.launch(base, account), usage: (account) => agy.usageFor(account),
@@ -427,28 +427,16 @@ function chatHost() {
       // A Codex chat (src/core/codex-session.mjs): the same surface, the user's own `codex` underneath. `hostPrefs.fast`
       // is not applied: it mirrors the user's Claude Code config, and unset Fast in a Codex chat means their Codex config.
       if (o.engine === 'codex') {
-        // The account the chat is on. A new chat takes the one in use now; a saved one goes back to the kind it
-        // began on (Codex's own login, or a pasted key), because Codex opens a chat nowhere else. Its process is
-        // started as that account is launched, at every start (`launchFor`): with nothing chosen, exactly as Codex
-        // finds itself, and for a pasted key with the key in that process's own environment. A start that cannot
-        // use the account fails instead of running on another login.
+        // The account the chat is on: the one in use, for a new chat and a saved one alike (and a switch moves it).
+        // Its process is started as that account is launched, at every start (`launchFor`): with nothing chosen,
+        // exactly as Codex finds itself, and for a pasted key in that key's own folder. A start that cannot use the
+        // account fails instead of running on another login.
         const codex = new CodexSession({
           // A chat from the Codex app with no project is listed under Chats and still runs in its own folder.
           cwd: fork?.runCwd ?? codexChats.folderOf(o.resume) ?? o.cwd, resume: o.resume, codexPath: () => envInfo?.codexPath ?? null, env: () => envInfo?.env,
           ...handoffs.sessionOpts(o), // { handoff } for a chat moved here from the other maker, else {}
-          account: fork ? fork.account : chatAccount({
-            saved: !!o.resume, began: o.resume ? codexChats.accountOf(o.resume) : null, inUse: accounts.pin('codex'), isKey: (id) => !!codexKey(id),
-            // The login it recorded when it began decides (src/codex-chats.mjs); a chat from before that was kept
-            // and begun on a second login stays on it (and says its account is gone once that login is removed).
-            login: o.resume ? codexChats.loginOf(o.resume)?.login ?? null : null,
-            beganOn: o.resume && isFolderLogin(accounts.get('codex', codexChats.accountOf(o.resume))) ? 'login' : null,
-          }),
-          launch: (base) => {
-            // Never started on a guess: a chat whose login is in doubt, or was chosen after this chat was made.
-            const why = o.resume && !fork ? codexLoginDoubt(o.resume, codex.accountId) : null;
-            if (why) throw refuse('account-unknown', why);
-            return accounts.launchFor('codex', { account: codex.accountId, base });
-          },
+          account: chatAccount({ inUse: accounts.pin('codex') }),
+          launch: (base) => accounts.launchFor('codex', { account: codex.accountId, base }),
           accountNotice: (reported, id) => chatLine('codex', id, reported),
           // A chat another app has open is not started here (src/codex-held.mjs). When Codex itself refuses one
           // nobody was seen to hold, every process is looked at, so the window can say which app it is.
@@ -479,15 +467,15 @@ function chatHost() {
         codex.forkDraftId = draftId;
         return codex;
       }
-      // A new chat takes the account in use now and keeps it: its environment is built again at each start, for
-      // that same account, and a start that cannot use it fails instead of running on another login. The chat
-      // itself says which account that is (`s.accountId`): until it has a conversation, a switch moves it too.
+      // A chat takes the account in use now, new or reopened: its environment is built again at each start, for that
+      // account, and a start that cannot use it fails instead of running on another login. The chat itself says
+      // which account that is (`s.accountId`), and a switch moves it.
       // 'tasks': the live model of helpers and background commands (with progress summaries) for the helpers drawer.
       // 'task-stop': the drawer stops tasks one by one, so Claude Code's Stop may spare them (otherwise it kills them all).
       // 'elicitation': a question an MCP server asks mid-turn (a form, a sign-in link) is a card, as in an OpenAI chat.
       const pinned = startedWith(loadState().chatTools, o.resume);
       const s = new Session({
-        ...o, ...picks, claudePath: envInfo.claudePath, findClaudePath: () => envInfo?.claudePath ?? null, env: () => accounts.envFor('claude', { account: s.accountId }), account: fork ? fork.account : accounts.pin('claude'), appVersion: app.getVersion(),
+        ...o, ...picks, claudePath: envInfo.claudePath, findClaudePath: () => envInfo?.claudePath ?? null, env: () => accounts.envFor('claude', { account: s.accountId }), account: accounts.pin('claude'), appVersion: app.getVersion(),
         allowBypass: !!hostPrefs.allowBypass, extended: ['tasks', 'task-stop', 'elicitation'],
         // Canopy Kit (src/core/plugin.mjs): on unless turned off in Settings > General; read as the chat is made.
         canopyKit: kitOn(),
@@ -1005,9 +993,15 @@ handle('setup:apps', () => desktopApps({ home: app.getPath('home') }));
 // The first run (onboarding, then the tour) shows once. CANOPY_ONBOARD=1 shows it again, for checking it. A new
 // install records that it is not done before anything else is saved, and an older profile is settled once, as
 // state.json is read (src/first-run-state.mjs). Settings that could not be read are not a new install: no first run.
-handle('onboarding:get', () => ({
-  done: process.env.CANOPY_ONBOARD === '1' ? false : loadState().onboarded === true || ['unreadable', 'damaged'].includes(stateFile.problem?.kind),
-}));
+handle('onboarding:get', () => {
+  const state = loadState();
+  const blocked = ['unreadable', 'damaged'].includes(stateFile.problem?.kind);
+  const done = process.env.CANOPY_ONBOARD === '1' ? false : state.onboarded === true || blocked;
+  return { done, windowsWelcome: WINDOWS && !done && !blocked && state.windowsWelcomePending === true };
+});
+handle('onboarding:windowsWelcomeDone', async () => {
+  if (WINDOWS) await saveState({ windowsWelcomePending: false });
+});
 handle('onboarding:done', async () => {
   try { await saveState({ onboarded: true }, { reportFailure: true }); return { ok: true }; } catch { return { ok: false }; } // tried again by itself
 });
@@ -1131,6 +1125,13 @@ const accounts = registerAccounts(handle, {
       return codexFolders.guard(account);
     },
     checkLogin: (account) => (codexFolders ? codexFolders.verify(account) : Promise.resolve({ state: 'unknown' })),
+    // A pasted key: a folder of its own too, with the key in it as Codex's API-key login, so its chats run on Codex's
+    // own provider and move between keys and plans with the account in use.
+    keyHome: (account, key) => {
+      if (!codexFolders) throw refuse('no-env', 'Canopy is still starting. Try again in a moment.', { recoverable: true });
+      return codexFolders.guardKey(account, key);
+    },
+    keyDir: (account) => codexFolders?.keyDir(account) ?? null,
   },
   antigravity: agy.engine,
   load: () => loadState().accounts ?? null, save: (s) => saveState({ accounts: s }),
@@ -1146,6 +1147,8 @@ const accountActions = registerAccountActions(handle, {
   // such a key is shown as not usable rather than letting its chats run, unseen, on the settings' login.
   outranked: (engine) => { if (engine !== 'claude') return false; const set = settingsEnv(); return LOGIN_VARS.some((name) => name in set); },
   onSwitch: (engine) => switched(engine),
+  // A removed Codex key's folder goes with it: its login file at once, the rest once no chat is filed there.
+  onRemoved: (engine, id) => { if (engine === 'codex') codexFolders?.dropKey({ id, kind: 'key', engine }); },
   // A replaced key reaches the chats on its account at their next start, which is now for the idle ones.
   onRekeyed: (engine, id) => {
     restartChatsOn(chats?.manager.sessions(), id, engine);
@@ -1163,13 +1166,13 @@ function modelsChangedFor(engine) {
   else if (engine === 'antigravity') agy.modelsChanged();
   else if (engine === 'claude') recheckModels(upkeep);
 }
-// The account an engine's new chats use changed: another was chosen, or the chosen one was removed.
-// A switch is for new chats: a chat nobody has used yet moves too, a chat with a conversation never does.
+// The account an engine's chats use changed: another was chosen, or the chosen one was removed.
+// Every open chat of that engine moves to it (a chat at work once its turn ends), and so does every chat opened later.
 // Models and Fast can differ by account (and by key), so the model check runs again. (The Connectors list is read
 // as the account in use too: the window reads it again by itself when the accounts list says that changed.)
 function switched(engine) {
   if (!isEngine(engine)) return;
-  moveUnusedChats(chats?.manager.sessions(), accounts.pin(engine), engine);
+  moveChats(chats?.manager.sessions(), accounts.pin(engine), engine);
   // A new chat on screen that was held back because its login was gone (or that could not start on the account
   // before) starts ahead of its first message again, now that it is on an account that works.
   for (const s of shownChats()) { if (engineOf(s) === engine && !s.q && !s.sessionId && !s.busy) warmUp(s); }
@@ -1326,7 +1329,6 @@ async function messageOtherChat({ to, text, from } = {}) {
       if (!to.cwd || !(await isDir(to.cwd))) return { ok: false, reason: `its folder is gone. ${MESSAGE_ASK}` };
       if (codexGate(to.id, { engine }) || agy.gate(engine)) return { ok: false, reason: `its app needs an update before it can open. ${MESSAGE_ASK}` };
       if (await heldCheck(to.id)) return { ok: false, reason: `it is open in another app (Codex itself, or a terminal), so Canopy cannot write to it. ${MESSAGE_ASK}` };
-      if (engine === 'codex' && codexLoginsFor(to.id).length) return { ok: false, reason: `Canopy does not know which of the user's logins it began on until they open it. ${MESSAGE_ASK}` };
       hostPrefs = await userPrefs();
       await recoverPicks(engine, to.id);
       hit = await host.openQuiet(to.cwd, to.id, engine !== 'claude' ? { engine, startMode: hostPrefs.defaultMode } : {});
@@ -2329,8 +2331,6 @@ handle('session:open', async (cwd, resume, opts) => {
   if (!(await isDir(cwd))) return { error: `This folder no longer exists: ${cwd}` };
   if (!isCurrent()) return { error: 'Another chat was opened.' };
   const tooOld = codexGate(resume, opts) ?? agy.gate(engineToOpen(resume, opts)); if (tooOld) return tooOld;
-  const unasked = await codexLoginKnown(resume); // before anything is saved for this open
-  if (unasked) return unasked;
   if (!isCurrent()) return { error: 'Another chat was opened.' };
   const moved = await startMove(cwd, resume, opts);
   if (moved?.error) return moved; // refused (the old chat is working): nothing was opened, the old chat stays as it is
@@ -2381,45 +2381,6 @@ handle('session:open', async (cwd, resume, opts) => {
 function keptFor(sid, sessionId, history) {
   const kept = chats?.takeKept(sid, sessionId, history) ?? [];
   return kept.length ? { kept } : {};
-}
-// A Codex chat recorded before Canopy kept the login a chat began on, begun after a second login was added, may be on
-// either: Codex carries a chat on with whichever login opens it, so it is not guessed. You are asked, once, and the
-// answer is kept with the chat (src/codex-chats.mjs `setLogin`). Null: nothing to ask, or asked; { error }: not answered.
-const loginAsks = new Map();
-const codexLoginsFor = (id) => codexChats.loginsItMayBeOn(id, accounts.entries('codex').filter(isFolderLogin));
-// What keeps a Codex chat's process from starting on the account `accountId`, or null: its login is in doubt (opening
-// it asks), or the login it began on was chosen after it was made on another (it is made again when next opened).
-function codexLoginDoubt(id, accountId) {
-  if (codexLoginsFor(id).length) return 'Canopy needs to know which login this chat began on. Open it to choose.';
-  const rec = codexChats.loginOf(id);
-  if (rec && rec.login !== 'key' && (rec.account ?? null) !== (accountId ?? null)) return 'This chat was opened before its login was chosen. Open it again to carry on with that login.';
-  return null;
-}
-function codexLoginKnown(resume) {
-  if (!resume || !codexChats.has(resume) || forkInfo(resume)) return null;
-  const could = codexLoginsFor(resume);
-  if (!could.length) return null;
-  if (loginAsks.has(resume)) return loginAsks.get(resume);
-  const named = (a) => { const n = accounts.named('codex', a.id)?.label ?? 'Second login'; return a.email && !n.includes(a.email) ? `${n} (${a.email})` : n; };
-  const own = accounts.get('codex', null);
-  const options = [{ login: 'own', label: own ? `Codex’s own login: ${named(own)}` : 'Codex’s own login' }, ...could.map((a) => ({ login: 'folder', account: a.id, label: named(a) }))];
-  const asked = (async () => {
-    const title = codexChats.titleOf(resume);
-    const { response } = await dialog.showMessageBox(win, {
-      type: 'question', message: 'Which login did this chat begin on?',
-      detail: `${title ? `“${title}” was` : 'This chat was'} started before Canopy noted the login a chat begins on. It carries on with the login you choose, and Canopy remembers it.`,
-      buttons: [...options.map((o) => o.label), 'Cancel'], cancelId: options.length, defaultId: options.length, noLink: true,
-    }).catch(() => ({ response: options.length }));
-    const pick = options[response];
-    if (!pick) return { error: 'This chat wasn’t opened, because the login it began on wasn’t chosen. Open it again to choose.' };
-    codexChats.setLogin(resume, pick);
-    // Made before the answer (in the background, say), it was made on no login: let go, it is made again on this one.
-    const stale = chats?.manager.find({ sessionId: resume });
-    if (stale && !stale.session?.busy && codexLoginDoubt(resume, stale.session?.accountId ?? null)) await chats.manager.close(stale.sid).catch(() => {});
-    return null;
-  })().finally(() => loginAsks.delete(resume));
-  loginAsks.set(resume, asked);
-  return asked;
 }
 // Is the Codex chat about to be opened open in another app? Asked while its conversation is read, so opening waits
 // for nothing more: { app, line, text } (as `codex:held` gives it), or null for any other chat.
@@ -2482,8 +2443,6 @@ handle('pane:open', async (cwd, resume, opts) => {
   if (missing) return { error: missing };
   if (!(await isDir(cwd))) return { error: `This folder no longer exists: ${cwd}` };
   const tooOld = codexGate(resume, opts) ?? agy.gate(engineToOpen(resume, opts)); if (tooOld) return tooOld;
-  const unasked = await codexLoginKnown(resume); // before anything is saved for this open
-  if (unasked) return unasked;
   const moved = await startMove(cwd, resume, opts);
   if (moved?.error) return moved;
   const back = await startBack(cwd, resume, opts);

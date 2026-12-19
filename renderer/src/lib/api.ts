@@ -96,6 +96,8 @@ export type UsageCount = {
  *  numbers were read, null when there are none yet. `error`: the last read did not work; what there was is kept. */
 export type UsageSection = {
   engine: Engine; account: Account; shape: 'plan' | 'spend' | 'attention';
+  /** False: not the account new chats use, but one an open chat runs on (a chat keeps the account it started on). */
+  primary?: boolean;
   at: number | null; loading: boolean; error: 'unavailable' | 'unsupported' | 'no-limits' | null;
   plan?: string | null; windows?: UsageWindow[];
   /** Extra usage on a Claude plan. Amounts are in `currency`'s own unit (dollars, not cents), null when not known. */
@@ -558,7 +560,8 @@ export interface CanopyApi {
   };
   /** Whether the first run (onboarding, then the tour) is behind you. */
   onboarding?: {
-    get(): Promise<{ done: boolean } | { error: string }>;
+    get(): Promise<{ done: boolean; windowsWelcome?: boolean } | { error: string }>;
+    windowsWelcomeDone?(): Promise<void>;
     done(): Promise<{ ok: boolean }>;
   };
   /** Canopy Kit's switch: guidance new chats get for work the user leaves open. */

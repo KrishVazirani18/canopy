@@ -1,6 +1,6 @@
-// A Codex chat begun on a second ChatGPT login (one kept in a folder of its own) carries on on that login: through a
-// restart of Canopy, after the login in use changes, and never on Codex's own when that login is gone. Before a turn
-// is sent, the process itself must say it keeps its login in that folder.
+// A Codex chat begun on a second ChatGPT login (one kept in a folder of its own) carries on with the login in use:
+// through a restart of Canopy, on Codex's own login once that is in use, and on Codex's own when the second login is
+// gone. Before a turn is sent on a folder login, the process itself must say it keeps its login in that folder.
 //
 // The registry, the chat list, the session and the account recipe are the real ones, wired as main wires them
 // (src/main.mjs `create`); Codex is fake-codex.mjs. No Codex is started and nothing under a real Codex folder is touched.
@@ -59,7 +59,7 @@ async function turn(W, chats, { resume = null, fake = createFakeCodex() } = {}) 
   };
 }
 
-test('a chat begun on a second login is resumed on it, after a restart and with another login in use', async () => {
+test('a chat begun on a second login carries on with the login in use, after a restart', async () => {
   const W = world();
   const fake = createFakeCodex(); // one Codex install: what one process wrote, the next one finds
   const first = await turn(W, W.list(), { fake });
@@ -67,27 +67,27 @@ test('a chat begun on a second login is resumed on it, after a restart and with 
   assert.equal(first.turns, 1);
   const id = first.sessionId;
   await first.s.dispose({ graceMs: 50 });
-  // Canopy restarts, and new chats now use Codex's own login.
+  // Canopy restarts, with the second login still in use: the chat is on it again.
+  const back = await turn(W, W.list(), { resume: id, fake });
+  assert.deepEqual([back.sessionId, back.s.accountId, back.home, back.turns], [id, ID, second, 2]);
+  await back.s.dispose({ graceMs: 50 });
+  // Codex's own login in use: the chat carries on there.
   assert.ok(W.accounts.setActive('codex', null).ok);
-  const chats = W.list();
-  assert.deepEqual(chats.loginOf(id), { login: 'folder', account: ID });
-  const again = await turn(W, chats, { resume: id, fake });
+  const again = await turn(W, W.list(), { resume: id, fake });
   assert.equal(again.sessionId, id);
-  assert.equal(again.s.accountId, ID);
-  assert.equal(again.home, second, 'the process is pointed at the login it began on, not the default');
-  assert.equal(again.turns, 2);
+  assert.equal(again.s.accountId, null);
+  assert.equal(again.home, codexHome, 'the process is on the login in use, Codex’s own');
+  assert.equal(again.turns, 3);
 });
 
-test('the login a chat began on is gone: it says so, and nothing is sent on another login', async () => {
+test('the login a chat began on is gone: it carries on with the login in use', async () => {
   const W = world();
   const first = await turn(W, W.list());
   await first.s.dispose({ graceMs: 50 });
   assert.ok(W.accounts.remove('codex', ID).ok);
-  const fake = createFakeCodex();
+  const fake = createFakeCodex({ known: [first.sessionId] });
   const again = await turn(W, W.list(), { resume: first.sessionId, fake });
-  assert.equal(fake.spawns.length, 0, 'no process at all');
-  assert.equal(fake.received.filter((x) => x.method === 'turn/start').length, 0);
-  assert.match(again.errors.join(' '), /no longer in Canopy/);
+  assert.deepEqual([again.s.accountId, again.home, again.turns, again.errors], [null, codexHome, 1, []]);
 });
 
 test('a process that does not say it keeps its login in the login\'s folder is sent nothing', async () => {

@@ -6,8 +6,8 @@
 // lib/account-rules.ts, and whether it happens is main's to say (src/account-actions.mjs): a refusal comes back as
 // one line, shown as a toast.
 //
-// One account per maker is in use at a time. Choosing another is for new chats; open chats keep the account they
-// started on, so nothing here touches a chat.
+// One account per maker is in use at a time. Choosing another moves every chat to it, open ones included (main
+// does that: src/main.mjs `switched`), so a chat's usage is billed to the account in use.
 import { Fragment, useEffect, useRef, useState } from 'react';
 import { CheckIcon, KeyRoundIcon, LogInIcon, MoreHorizontalIcon, PlusIcon } from 'lucide-react';
 import { toast } from 'sonner';

@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, afterEach, test } from 'node:test';
-import { chatAccountLine, moveUnusedChats, restartChatsOn } from '../../../account-actions.mjs';
+import { chatAccountLine, moveChats, restartChatsOn } from '../../../account-actions.mjs';
 import { createFake } from '../fake-query.mjs';
 import { core, watch, within } from '../helpers.mjs';
 
@@ -63,7 +63,7 @@ function app({ active = null, keys = { 'claude-key-1': KEY }, lastChat = {} } = 
     chats.push(c);
     return c;
   };
-  const use = (id) => { reg.setActive('claude', id); return moveUnusedChats(chats.map((c) => c.s), reg.pin('claude')); };
+  const use = (id) => { reg.setActive('claude', id); return moveChats(chats.map((c) => c.s), reg.pin('claude')); };
   return { reg, store, keys, chats, chat, use };
 }
 
@@ -259,7 +259,7 @@ test('a chat nobody has used yet moves to the account chosen; it starts there, a
   assert.deepEqual(store.chatAccount, { claude: 'claude-key-1' });
 });
 
-test('a chat with a conversation keeps the account it started on, whatever is chosen later', { skip: missing }, async () => {
+test('a chat with a conversation goes on with the account chosen: at once when idle, after its turn when working', { skip: missing }, async () => {
   const { chat, use, reg } = app({ lastChat: { claude: 'claude-default' } });
   const used = chat();
   await turn(used);
@@ -270,40 +270,31 @@ test('a chat with a conversation keeps the account it started on, whatever is ch
   busy.s.send('working on it');
   await busy.w.waitFor('text-delta', { ms: 5000 });
 
-  assert.equal(use('claude-key-1'), 0);
-  for (const c of [used, resumed, busy]) {
-    assert.equal(c.s.accountId, null);
-    assert.equal(c.s.snapshot().accountId, null);
-    assert.deepEqual(c.w.all((e) => e.kind === 'meta' && 'accountId' in e), [], 'and nothing is said about its account: it has not changed');
-  }
+  assert.equal(use('claude-key-1'), 3, 'every open chat moves');
   assert.equal(reg.pin('claude'), 'claude-key-1');
+  for (const c of [used, resumed, busy]) {
+    assert.equal(c.s.accountId, 'claude-key-1');
+    assert.equal(c.w.all((e) => e.kind === 'meta' && 'accountId' in e).at(-1).accountId, 'claude-key-1', 'whoever shows the chat is told');
+  }
+  assert.equal(busy.fake.starts, 1, 'never mid-turn');
   letGo();
   await idle(busy.w);
   await turn(used, 'again');
   await turn(busy, 'and again');
-  await used.s.stop();
-  await turn(used, 'after a restart');
-  for (const c of [used, busy]) {
-    for (const run of c.fake.runs) assert.ok(!('ANTHROPIC_API_KEY' in run.options.env), 'every process of it ran on the login it started on');
-    assert.deepEqual(said(c.w), []);
+  for (const c of [used, busy]) assert.equal(c.fake.current.options.env.ANTHROPIC_API_KEY, KEY, 'its next turn runs on the key');
+  // The reopened chat was never started: its first start is on the key.
+  await turn(resumed);
+  assert.equal(resumed.fake.current.options.env.ANTHROPIC_API_KEY, KEY);
+  assert.equal(resumed.fake.starts, 1);
+  // Switching back: every chat is back on the login.
+  assert.equal(use(null), 3);
+  for (const c of [used, busy, resumed]) {
+    await turn(c, 'back');
+    assert.ok(!('ANTHROPIC_API_KEY' in c.fake.current.options.env));
   }
-  assert.deepEqual([used.fake.starts, busy.fake.starts], [2, 1], 'and the switch restarted nothing');
-  // A new chat is on the key, and is the one that says so.
-  const next = chat();
-  await turn(next);
-  assert.equal(next.fake.current.options.env.ANTHROPIC_API_KEY, KEY);
-  assert.deepEqual(said(next.w), [['account', 'This chat uses API key ••••4f2a.']]);
-  // Switching back: the open chat on the key keeps the key, and the next new chat says where it is.
-  use(null);
-  await turn(next, 'still here');
-  assert.equal(next.fake.current.options.env.ANTHROPIC_API_KEY, KEY);
-  const back = chat();
-  await turn(back);
-  assert.ok(!('ANTHROPIC_API_KEY' in back.fake.current.options.env));
-  assert.deepEqual(said(back.w), [['account', 'This chat uses Console.']]);
 });
 
-test('moveAccount moves only a chat with nothing in it', { skip: missing }, async () => {
+test('moveAccount moves any chat that is open, and none that is parked or closed', { skip: missing }, async () => {
   const blank = make();
   assert.equal(blank.s.moveAccount(null), false, 'already there');
   assert.equal(blank.s.moveAccount(''), false);
@@ -315,7 +306,7 @@ test('moveAccount moves only a chat with nothing in it', { skip: missing }, asyn
   const waiting = make({}, { auto: false });   // a message sent that Claude Code has not started on yet
   waiting.s.send('first');
   await waiting.fake.run(1);
-  assert.equal(waiting.s.moveAccount('a'), false);
+  assert.equal(waiting.s.moveAccount('a'), true, 'it moves once its turn is over');
 
   const parked = make();
   await parked.s.stop({ park: true });         // open in the terminal view
@@ -327,25 +318,26 @@ test('moveAccount moves only a chat with nothing in it', { skip: missing }, asyn
 
   const failed = make({ env: () => { throw Object.assign(new Error('signed out'), { canopy: { code: 'account-signed-out', message: 'Max is signed out.', recoverable: false } }); } });
   assert.equal(failed.s.send('hello').ok, false);   // its account could not start it: the message came back
-  assert.equal(failed.s.moveAccount('a'), true, 'a chat that never got going is still a new chat');
-  for (const c of [waiting, parked, closed]) assert.equal(c.s.accountId, null);
+  assert.equal(failed.s.moveAccount('a'), true);
+  for (const c of [parked, closed]) assert.equal(c.s.accountId, null);
+  assert.deepEqual([waiting.s.accountId, failed.s.accountId], ['a', 'a']);
 });
 
-test('moveUnusedChats leaves OpenAI chats and anything that is not a chat alone', { skip: missing }, () => {
+test('moveChats leaves OpenAI chats and anything that is not a chat alone', { skip: missing }, () => {
   const moved = [];
   const claude = { moveAccount: (a) => { moved.push(a); return true; } };
   const settled = { moveAccount: () => false };
   const codex = { engine: 'codex', moveAccount: (a) => { moved.push(`codex:${a}`); return true; } };
   const broken = { moveAccount: () => { throw new Error('boom'); } };
-  assert.equal(moveUnusedChats([claude, settled, codex, broken, null, {}, claude], 'k'), 2);
+  assert.equal(moveChats([claude, settled, codex, broken, null, {}, claude], 'k'), 2);
   assert.deepEqual(moved, ['k', 'k'], 'a Codex chat has no Claude account to move to');
-  assert.equal(moveUnusedChats(undefined, 'k'), 0);
-  assert.equal(moveUnusedChats(null, null), 0);
+  assert.equal(moveChats(undefined, 'k'), 0);
+  assert.equal(moveChats(null, null), 0);
   // The same for a switch between Codex's accounts: only Codex's chats are looked at, and Claude's are left alone.
   moved.length = 0;
-  assert.equal(moveUnusedChats([claude, settled, codex, broken, null, {}, codex, { engine: 'codex', moveAccount: () => false }], 'codex-key-1', 'codex'), 2);
+  assert.equal(moveChats([claude, settled, codex, broken, null, {}, codex, { engine: 'codex', moveAccount: () => false }], 'codex-key-1', 'codex'), 2);
   assert.deepEqual(moved, ['codex:codex-key-1', 'codex:codex-key-1']);
-  assert.equal(moveUnusedChats([claude, codex], null, 'gemini'), 0);
+  assert.equal(moveChats([claude, codex], null, 'gemini'), 0);
 });
 
 // ---- a replaced key ----

@@ -759,3 +759,5 @@ html.mm-vt::view-transition-old(*):only-child { animation: mm-out 180ms ease-in 
 
 /* Task card folds: no height animation for reduced motion (after the rules it overrides). */
 @media (prefers-reduced-motion: reduce) { .task-fold.fold-in[data-state] { animation: none; } }
+
+@keyframes windows-welcome-enter { from { opacity: 0; } to { opacity: 1; } }

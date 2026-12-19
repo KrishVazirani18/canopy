@@ -6,12 +6,17 @@
 // Nothing under Codex's own folder is read or written, and this file calls nothing on the app-server itself: it only
 // uses what it is handed. Signing in and out are in accounts-codex-login.mjs.
 //
-// Beside that login, an OpenAI API key pasted into Canopy is an account of its own. Codex takes no key from the
-// environment as a login, and signing in with one would replace the login it holds. So a key is never made a
-// login: its Codex process is told, on its command line, of a model provider of Canopy's own that reads its key
-// from one variable, and that variable is set on that process only (`launchEnv`, `launchConfig`). The key is
-// written nowhere: not in Codex's folder, not in its settings. Codex's own login stays exactly as it was, and with
-// nothing chosen Codex is launched as it finds itself: the same environment, and no setting of Canopy's.
+// Beside that login, an OpenAI API key pasted into Canopy is an account of its own. Signing Codex in with it would
+// replace the login Codex holds, so the key gets a folder of its own instead, as a second login does (below): the
+// host keeps the key there as Codex's own API-key login file, written afresh from the Keychain at every launch
+// (src/codex-account-folders.mjs `guardKey`). Its chats run on Codex's own OpenAI provider, the one every other
+// login uses, so a chat moves between a plan and a key whenever the account in use changes. Codex's own login stays
+// exactly as it was, and with nothing chosen Codex is launched as it finds itself: the same environment, and no
+// setting of Canopy's.
+//
+// Chats begun on a key before that ran on a model provider of Canopy's own (KEY_PROVIDER), reading the key from one
+// variable. A key's process still names that provider (without choosing it) and still gets the variable, so those
+// chats open on whichever key is in use. Codex will not move them to a plan: only they stay tied to a key.
 //
 // A second Codex login can be added too: a ChatGPT plan signed in to through Codex's own browser sign-in, into a
 // folder of its own that Canopy keeps (src/codex-account-home.mjs). Codex holds that login as it holds its own, in
@@ -20,9 +25,7 @@
 // (accounts-codex-home.mjs has that recipe). The folder is the host's to look after
 // (src/codex-account-folders.mjs): this file only names it, and still opens no file itself.
 //
-// Codex ties a chat to the provider it began on, for good: a chat begun on Codex's own login cannot carry on on a
-// pasted key, nor the other way round. Canopy keeps a chat on the login it began on as well: one begun on a second
-// login is not moved to another (`chatAccount`).
+// Every chat runs on the account in use (`chatAccount`): new ones, reopened ones, and open ones when it changes.
 //
 // Two things Codex's answer cannot say are remembered here, for as long as Canopy runs:
 //  - OpenAI refused the login in a chat (`refused`). Codex still holds that login, so it still answers "signed in".
@@ -39,7 +42,7 @@
 //   isFolderLogin(account)    is this a login kept in a folder of its own (and not the one Codex holds itself)?
 //   sameLogin(a, b)           are these two the same ChatGPT account?
 //   launchEnv / launchConfig  the recipe: what a Codex process gets for an account, in its environment and as settings
-//   chatAccount(...)          the account a chat opens on: a new one by what is in use, a saved one by how it began
+//   chatAccount(...)          the account a chat opens on: the one in use
 //   codexAccounts(...)        the engine object the registry works with (see accounts.mjs)
 import path from 'node:path';
 import { keyLockedText, refuse } from './accounts.mjs';
@@ -47,7 +50,7 @@ import { folderEnv } from './accounts-codex-home.mjs';
 
 /** The login Codex itself holds. */
 export const DEFAULT_ID = 'codex-default';
-/** The model provider a pasted key's chats run on. Canopy names it on that process's command line, and nowhere else. */
+/** The model provider chats begun on a pasted key ran on before keys had folders. Still named on a key's command line, never chosen. */
 export const KEY_PROVIDER = 'canopy-openai';
 /** The variable that provider reads its key from: set on a pasted key's own Codex process, and on no other. */
 export const KEY_VAR = 'CANOPY_OPENAI_API_KEY';
@@ -114,7 +117,7 @@ export function sameLogin(a, b) {
  *
  *   nothing chosen (account null)   the base, unchanged: what Canopy has always launched it with
  *   the login Codex holds           the base, unchanged: Codex finds that login by itself
- *   a pasted API key                the base, plus the key in KEY_VAR
+ *   a pasted API key                as a login in a folder of its own (the key's folder), plus the key in KEY_VAR
  *   a login in a folder of its own  the base, with Codex pointed at that folder for its login and at the user's own
  *                                   Codex folder for its index of chats (accounts-codex-home.mjs `folderEnv`)
  *
@@ -123,11 +126,12 @@ export function sameLogin(a, b) {
  * variable of Canopy's own): the key is added to that, so it reaches this process and no other.
  * @param {object | null} account a registry entry, or null
  * @param {Record<string, string>} base
- * @param {{ key?: string | null, name?: string, codexHome?: string | null }} [opts] `key`: a pasted key's secret,
- *   which is never kept in the registry. `codexHome`: the user's own Codex folder, as their Codex itself reports it
- *   (the host asks: src/codex-account-folders.mjs). A login in a folder of its own is not launched without it.
+ * @param {{ key?: string | null, name?: string, codexHome?: string | null, dir?: string | null }} [opts] `key`: a
+ *   pasted key's secret, which is never kept in the registry. `codexHome`: the user's own Codex folder, as their
+ *   Codex itself reports it (the host asks: src/codex-account-folders.mjs). `dir`: a pasted key's folder, put in
+ *   order by the host with the key in it. Neither kind is launched without what it needs.
  */
-export function launchEnv(account, base, { key, name = 'This account', codexHome } = {}) {
+export function launchEnv(account, base, { key, name = 'This account', codexHome, dir } = {}) {
   if (!isPlain(base)) throw refuse('no-env', 'Canopy has not finished checking your setup yet.', { recoverable: true });
   if (!account || account.id === DEFAULT_ID) return { ...base };
   if (isFolderLogin(account)) {
@@ -140,14 +144,16 @@ export function launchEnv(account, base, { key, name = 'This account', codexHome
   // Codex holds instead.
   if (!isPastedKey(account)) throw refuse('account-unsupported', `${name} is not an account Codex can be started on.`);
   if (typeof key !== 'string' || !key) throw refuse('account-locked', keyLockedText(name));
+  if (!isAbs(codexHome) || !isAbs(dir)) throw refuse('account-unsupported', `${name} is not an account Codex can be started on.`);
   // Like a key exported in a terminal, the commands Codex runs in that chat can read it.
-  return { ...base, [KEY_VAR]: key };
+  return { ...folderEnv({ dir }, base, { codexHome, name }), [KEY_VAR]: key };
 }
 
 /**
  * The settings Codex is launched with for an account, as `-c` flags (codex-host.mjs `configArgs`). None, except for
- * a pasted key: a model provider that is OpenAI's own API with the key read from KEY_VAR, and that provider chosen.
- * It needs no login of Codex's (`requires_openai_auth` false), so Codex's own is neither used nor asked for. The
+ * a pasted key: its login is the file in its folder, so Codex is told to keep logins in files for this process
+ * (whatever the user's settings say), and the provider chats begun on a key used to run on is named, reading the
+ * key from KEY_VAR, so those chats still open. It is not chosen: new chats run on Codex's own OpenAI provider. The
  * user's settings file is not written: these override it for this one process. The key itself is never in them.
  * @param {object | null} account
  * @returns {Record<string, unknown>}
@@ -155,48 +161,22 @@ export function launchEnv(account, base, { key, name = 'This account', codexHome
 export function launchConfig(account) {
   if (!isPastedKey(account)) return {};
   return {
+    cli_auth_credentials_store: 'file',
     [`model_providers.${KEY_PROVIDER}`]: { name: 'OpenAI', base_url: OPENAI_API, env_key: KEY_VAR, wire_api: 'responses', requires_openai_auth: false },
-    model_provider: KEY_PROVIDER,
   };
 }
 
 /**
- * The account a Codex chat opens on (an id; null: Codex as it finds itself).
- *
- * A new chat takes the account in use. A saved chat cannot: Codex keeps a chat on the provider it began on, and
- * refuses to open it on another. So a chat begun on Codex's own login opens on that login whatever is in use, and
- * a chat begun on a pasted key opens on a pasted key: the one it began on while that is still in Canopy, else the
- * one in use if that is a key. With neither, it is given the account it began on all the same, so the chat says
- * that its account is gone instead of starting on another login.
- *
- * A chat begun on a login kept in a folder of its own opens on that login and no other, for as long as it is in
- * Canopy, and says its account is gone after that. Codex itself would open it on any login. Canopy does not: a
- * chat is never moved from one plan's login to another's.
- *
- * `login` is what the chat recorded of its login when it began (codex-chats.mjs): when it is there it alone decides,
- * whatever is in use now and whatever happened to the account since. Without it (a chat recorded before it was
- * kept) the kind is told from `beganOn`, as before.
- * @param {{
- *   saved?: boolean,              the chat has a conversation on disk
- *   began?: string | null,        the account it began on, as Canopy recorded it (null: Codex's own login)
- *   beganOn?: 'login' | null,     what kind that was: 'login' for one kept in a folder of its own, else a pasted key
- *   login?: 'own' | 'key' | 'folder' | null,   the kind the chat recorded when it began (null: not recorded)
- *   inUse?: string | null,        the account new chats use (the registry's `pin`)
- *   isKey?: (id: string) => boolean,   is this id a pasted key that is in Canopy now?
- * }} o
+ * The account a Codex chat opens on (an id; null: Codex as it finds itself): the account in use, for every chat,
+ * new or saved. Every login runs Codex's own OpenAI provider, so a chat carries on with whichever one is in use.
+ * (A chat begun on a key before keys had folders is on Canopy's own provider: only a key can open it, and it says
+ * so when the account in use is a plan.) The other fields are accepted and ignored, for callers that still pass them.
+ * @param {{ inUse?: string | null }} o
  * @returns {string | null}
  */
-export function chatAccount({ saved = false, began = null, beganOn = null, login = null, inUse = null, isKey } = {}) {
-  const key = (id) => { try { return typeof id === 'string' && !!id && isKey?.(id) === true; } catch { return false; } };
-  // The login Codex holds is never named: it is "as Codex finds itself". So a chat's account, when it has one, is
-  // an account added in Canopy: a pasted key, or a login in a folder of its own.
-  const pin = typeof inUse === 'string' && inUse && inUse !== DEFAULT_ID ? inUse : null;
-  if (!saved) return pin;
-  if (login === 'own') return null;
-  if (typeof began !== 'string' || !began || began === DEFAULT_ID) return null;
-  if (login === 'folder' || beganOn === 'login') return began;
-  if (key(began)) return began;
-  return key(pin) ? pin : began;
+export function chatAccount({ inUse = null } = {}) {
+  // The login Codex holds is never named: it is "as Codex finds itself".
+  return typeof inUse === 'string' && inUse && inUse !== DEFAULT_ID ? inUse : null;
 }
 
 // How a kind of login is named where Codex's own word for it is expected (`models:list` reports the method in Codex's
@@ -240,9 +220,14 @@ export function codexStatus(row, known) {
  *   checkLogin?: (account: object) => Promise<{ state: string, why?: string }>,
  *                                       how a login in a folder of its own is checked: the host asks Codex, for
  *                                       that very folder
+ *   keyHome?: (account: object, key: string, opts?: { name?: string }) => ({ codexHome: string, dir: string } | void),
+ *                                       the host's care of a pasted key's folder: called before every launch on the
+ *                                       key, it puts the folder in order with the key in it, and throws `refuse(...)`
+ *                                       when it cannot. Without it no key is ever launched.
+ *   keyDir?: (account: object) => string | null,   where a pasted key's folder is (nothing is made or read)
  * }} deps
  */
-export function codexAccounts({ account, installed, env, works, checkKey, home, checkLogin } = {}) {
+export function codexAccounts({ account, installed, env, works, checkKey, home, checkLogin, keyHome, keyDir } = {}) {
   // What Codex last said in this run, and the two things it cannot say itself (see the top of this file).
   const mem = { found: null, refused: null, left: false };
   const who = (f) => `${f.kind}:${f.email ?? ''}`;
@@ -286,14 +271,23 @@ export function codexAccounts({ account, installed, env, works, checkKey, home, 
     // A login in a folder of its own is launched only on a folder the host has put in order, and with the place
     // the host says the user's own Codex keeps its index.
     launchEnv: (chosen, base, opts) => {
+      if (isPastedKey(chosen) && isPlain(base) && typeof opts?.key === 'string' && opts.key) {
+        // The key's folder is put in order, with the key in it, only once the key itself has been read.
+        const where = typeof keyHome === 'function' ? keyHome(chosen, opts.key, { name: opts.name }) : null;
+        return launchEnv(chosen, base, { ...opts, codexHome: isPlain(where) ? where.codexHome : null, dir: isPlain(where) ? where.dir : null });
+      }
       const where = isFolderLogin(chosen) && isPlain(base) && typeof home === 'function' ? home(chosen, base, opts) : null;
       return launchEnv(chosen, base, { ...opts, codexHome: isPlain(where) ? where.codexHome : null });
     },
     launchConfig,
-    /** The model provider a chat launched for this account must come up on (null: whichever Codex's own settings name). */
-    provider: (chosen) => (isPastedKey(chosen) ? KEY_PROVIDER : null),
+    /** The model provider a chat launched for this account must come up on: none is held to one any more. */
+    provider: () => null,
     /** The folder a process launched for this account must say it keeps its login in (null: wherever Codex finds its own). */
-    home: (chosen) => (isFolderLogin(chosen) ? chosen.dir : null),
+    home: (chosen) => {
+      if (isFolderLogin(chosen)) return chosen.dir;
+      if (!isPastedKey(chosen) || typeof keyDir !== 'function') return null;
+      try { const d = keyDir(chosen); return isAbs(d) ? d : null; } catch { return null; }
+    },
     // Choosing the login Codex holds is choosing nothing: "as Codex finds itself" is how that login is launched,
     // and how it was launched before there was anything to choose between.
     choice: (id) => (id === DEFAULT_ID ? null : id),

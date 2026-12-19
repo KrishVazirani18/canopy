@@ -955,15 +955,13 @@ export class Session extends EventEmitter {
   }
 
   /**
-   * The host chose another account for new chats. A chat nobody has used yet (no conversation, nothing sent or
-   * waiting) is a new chat, so it starts on that account instead; a process already warmed up on the old one is
-   * started again. Any other chat keeps the account it started on. Returns whether it moved.
+   * The host chose another account for its chats: this chat goes on with it. Its process is started again on it, at
+   * once when idle and after the turn when working (`recycle`). Returns whether it moved.
    * @param {string | null} account the host's name for the login (null: whatever Claude Code finds on its own)
    */
   moveAccount(account) {
     const next = typeof account === 'string' && account ? account : null;
     if (next === this.accountId || this.closed || this.parked) return false;
-    if (this.sessionId || this.lostSessionId || this.busy || this.outbox.size > 0) return false;
     this.accountId = next;
     this.publishMeta({ accountId: next }); // whoever shows this chat goes by its account (is it signed out?), so it is told
     if (this.run) this.fire(this.recycle('account'));

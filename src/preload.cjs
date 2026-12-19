@@ -255,6 +255,7 @@ contextBridge.exposeInMainWorld('canopy', {
   setup: { install: (engine) => ipcRenderer.invoke('setup:install', engine), apps: () => ipcRenderer.invoke('setup:apps') },
   onboarding: {
     get: () => ipcRenderer.invoke('onboarding:get'),
+    windowsWelcomeDone: () => ipcRenderer.invoke('onboarding:windowsWelcomeDone'),
     done: () => ipcRenderer.invoke('onboarding:done'),
   },
   kit: {

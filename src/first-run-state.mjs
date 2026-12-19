@@ -10,10 +10,11 @@
  * What to record as state.json is read (src/state-file.mjs `onLoad`), or null when nothing needs recording.
  * @param {object} state
  * @param {{ fresh: boolean }} info  `fresh`: there was no state.json at all
- * @returns {{ onboarded: boolean } | null}
+ * @param {string} [platform]
+ * @returns {{ onboarded: boolean, windowsWelcomePending?: boolean } | null}
  */
-export function onboardingOnLoad(state, { fresh }) {
-  if (fresh) return { onboarded: false };
+export function onboardingOnLoad(state, { fresh }, platform = process.platform) {
+  if (fresh) return { onboarded: false, ...(platform === 'win32' && { windowsWelcomePending: true }) };
   if (typeof state?.onboarded === 'boolean') return null;
   const used = (Array.isArray(state?.projects) && state.projects.length > 0) || !!state?.lastFolder || !!state?.lastSession;
   return { onboarded: used };

@@ -80,7 +80,7 @@ const STUCK_MS = 4000;
 const ease = (k: number) => (k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2);
 
 /** `onFinished`: the tour is over (done or skipped). `design`: show Replay (the harness), never on a real first run. */
-export function TourOverlay({ onFinished, design = true }: { onFinished?: () => void; design?: boolean } = {}) {
+export function TourOverlay({ onFinished, onReady, design = true }: { onFinished?: () => void; onReady?: () => void; design?: boolean } = {}) {
   const [at, setAt] = useState(START);
   const [cardOn, setCardOn] = useState(false);
   const [noticeIn, setNoticeIn] = useState(false);
@@ -154,6 +154,9 @@ export function TourOverlay({ onFinished, design = true }: { onFinished?: () => 
     raf = requestAnimationFrame(frame);
     return () => cancelAnimationFrame(raf);
   }, [at]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (cardOn) onReady?.();
+  }, [cardOn, onReady]);
   useEffect(() => { const id = requestAnimationFrame(() => setShown(true)); return () => cancelAnimationFrame(id); }, []);
   useEffect(() => { if (!done) return; onFinished?.(); const id = setTimeout(() => setNoticeIn(true), 450); return () => clearTimeout(id); }, [done]); // eslint-disable-line react-hooks/exhaustive-deps
   // Keyboard: Return or → goes on, ← goes back, Esc skips.

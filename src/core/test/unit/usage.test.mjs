@@ -305,6 +305,7 @@ const planReport = (five = 34, week = 12) => ({ plan: 'max', windows: [win('five
 // A registry view, two scripted sources, a clock and timers the test moves by hand.
 function harness({ list = [acct({})], inUse, saved = null } = {}) {
   const t = {
+    chats: [], // the accounts open chats run on: [{ engine, id, live }]
     now: T0, timers: [], asked: [], changes: [], drift: [], saved, saves: 0, logs: [],
     reg: { inUse: inUse ?? { claude: list.find((a) => a.engine === 'claude')?.id ?? null, codex: list.find((a) => a.engine === 'codex')?.id ?? null }, list, checking: false },
     live: { claude: false, codex: false }, screen: { claude: null, codex: null },
@@ -318,7 +319,7 @@ function harness({ list = [acct({})], inUse, saved = null } = {}) {
     count: (a) => { t.asked.push([engine, 'count', a.id]); return t.count[engine](a); },
   });
   const usage = new Usage({
-    accounts: () => t.reg, sources: { claude: source('claude'), codex: source('codex') },
+    accounts: () => t.reg, open: () => t.chats, sources: { claude: source('claude'), codex: source('codex') },
     load: () => t.saved, save: (s) => { t.saved = s; t.saves += 1; },
     onChange: (view) => t.changes.push(view), onDrift: (label, keys) => t.drift.push([label, keys]), log: (m) => t.logs.push(m), now: () => t.now,
     timers: { set: (fn, ms) => { const h = { fn, at: t.now + ms }; t.timers.push(h); return h; }, clear: (h) => { t.timers = t.timers.filter((x) => x !== h); } },
@@ -772,4 +773,32 @@ test('the window is told once per change, and only while the tab is on screen', 
   await flush();
   assert.equal(t.changes.length, 3, 'the last thing it heard was that a read had started');
   assert.deepEqual(t.claude().windows.map((w) => w.percent), [60, 20]);
+});
+
+test('an account an open chat runs on is shown beside the one new chats use, and only ever read through that chat', async () => {
+  const team = acct({ id: 'codex-team', engine: 'codex', kind: 'plan', label: 'ChatGPT Team', email: 'me@example.com', plan: 'team' });
+  const key = acct({ id: 'codex-key', engine: 'codex', kind: 'key', label: 'API key ••••f5a7', email: null, plan: null, keyHint: 'f5a7', found: false });
+  const { usage, t } = harness({ list: [acct({}), team, key], inUse: { claude: 'claude-default', codex: 'codex-key' } });
+  // A chat on the plan is open, but its process is not up: a plan is only read through it, so it is not shown yet.
+  t.chats = [{ engine: 'codex', id: 'codex-team', live: false }];
+  assert.deepEqual(usage.view().sections.map((s) => [s.account.id, s.primary]), [['claude-default', undefined], ['codex-key', undefined]]);
+  // Its process is up: shown after the key, marked as not the account new chats use, and read without a new process.
+  t.chats = [{ engine: 'codex', id: 'codex-team', live: true }];
+  t.live.codex = true;
+  await t.open();
+  assert.deepEqual(usage.view().sections.map((s) => [s.account.id, s.primary]), [['claude-default', undefined], ['codex-key', undefined], ['codex-team', false]]);
+  assert.deepEqual(t.asked.filter((a) => a[2] === 'codex-team'), [['codex', 'limits', 'codex-team', false]], 'never a process started only to ask');
+  usage.refresh();
+  assert.ok(t.asked.filter((a) => a[2] === 'codex-team').every((a) => a[3] === false), 'not even on a click');
+  // A pasted key a chat runs on is Canopy's own count: any open chat on it will do.
+  t.reg = { ...t.reg, inUse: { claude: 'claude-default', codex: 'codex-team' } };
+  t.chats = [{ engine: 'codex', id: 'codex-key', live: false }];
+  assert.deepEqual(usage.view().sections.map((s) => s.account.id), ['claude-default', 'codex-team', 'codex-key']);
+  // No chat on it any more: it goes, and nothing about it is kept.
+  await t.open();
+  t.chats = [];
+  await t.open();
+  assert.deepEqual(usage.view().sections.map((s) => s.account.id), ['claude-default', 'codex-team']);
+  assert.ok(!Object.keys(usage.slots).includes('codex:codex-key'));
+  assert.ok(!Object.keys(t.saved?.reports ?? {}).some((k) => k.includes('codex-key')));
 });

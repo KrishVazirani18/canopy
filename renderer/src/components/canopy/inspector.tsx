@@ -70,7 +70,7 @@ function Stats() {
   let add = 0, del = 0;
   for (const [, f] of files) { add += f.add; del += f.del; }
   const totals = useChatTotals();
-  // The account this chat runs on: a chat keeps the one it started on, whatever new chats use now.
+  // The account this chat runs on: the one in use (a chat at work moves to a new choice once its turn ends).
   const { account } = useChatTrouble();
   const facts = chatFacts(totals, items.filter((i) => i.t === 'user').length, { n: files.length, add, del });
   if (account) {

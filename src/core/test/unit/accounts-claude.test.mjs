@@ -309,11 +309,19 @@ test('nothing in the app reads a login where the tools keep it', { skip: missing
   // One exception, and only for a name: the Codex account folder keeps a list of the names it must never link (the
   // login file first among them). That list, and the comment above it, are taken out before the file is scanned like
   // any other, so a read of the file anywhere else in it still fails here.
+  // A second, for a write: a pasted OpenAI key is written, from the Keychain, as Codex's API-key login file in the
+  // key's own folder of Canopy's (codex-account-folders.mjs). The file's name is said once, in KEY_FILE, which is
+  // taken out too; the file is never read anywhere, and any other mention of it still fails here.
   const scrub = (file, text) => (file === path.join('src', 'codex-account-home.mjs')
     ? text.replace(/\/\/ What else is found in a Codex folder[\s\S]*?\nconst LEFT = \[[\s\S]*?\n\];/, '')
-    : text);
+    : file === path.join('src', 'codex-account-folders.mjs') ? text.replace(/\nconst KEY_FILE = 'auth\.json';\n/, '\n') : text);
   const home = files.find((f) => f.file === path.join('src', 'codex-account-home.mjs'));
   if (home) assert.notEqual(scrub(home.file, home.text), home.text, 'the never-linked list is where the scan expects it');
+  const keys = files.find((f) => f.file === path.join('src', 'codex-account-folders.mjs'));
+  if (keys) {
+    assert.notEqual(scrub(keys.file, keys.text), keys.text, 'the key file’s name is where the scan expects it');
+    assert.ok(!/readFile|createReadStream/.test(keys.text), 'and the folder that writes a key never reads a file');
+  }
   for (const { file, text } of files) for (const re of STORES) assert.ok(!re.test(scrub(file, text)), `${file} mentions ${re}`);
 });
 

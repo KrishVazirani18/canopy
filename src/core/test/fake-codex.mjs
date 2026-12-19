@@ -34,6 +34,8 @@
 //   reverts                           every thread/revert that was carried out: { threadId, beforeTurnId, dropped }
 //   models, modelPageSize, account, mcp, resumeUsage, reply, version
 //   codexHome                         the folder a child says it keeps its login in (default: its CODEX_HOME, else /Users/test/.codex)
+//   accountByHome                     { folder: account } (or folder => account) what account/read says in a child
+//                                     started with that CODEX_HOME
 //   requiresAuth                      what account/read says about needing an OpenAI sign-in (false: a provider of the user's own)
 //   loginIds, authUrl                 the ids a sign-in is given, and the address of its page (a string, or (loginId) => string)
 //   loginEnds                         a sign-in ends by itself right after its start is answered: { success, error, account }
@@ -381,7 +383,15 @@ class FakeChild extends EventEmitter {
         ok({ userAgent: `canopy/${fake.version} (Mac OS 26.0.0; arm64) fake (canopy; ${params.clientInfo?.version ?? '?'})`, codexHome: this.options?.env?.CODEX_HOME || fake.codexHome || '/Users/test/.codex', platformFamily: 'unix', platformOs: 'macos' });
         return this.note('remoteControl/status/changed', { status: 'disabled', serverName: 'Mac', installationId: '00000000-0000-0000-0000-000000000000', environmentId: null });
       // On a provider named at launch Codex's own login is not in play: nobody is signed in, and nobody needs to be.
-      case 'account/read': return own ? ok({ account: fake.account, requiresOpenaiAuth: fake.requiresAuth }) : ok({ account: null, requiresOpenaiAuth: false });
+      case 'account/read':
+        // A login kept in a folder (a pasted key's, say): what that folder holds, when the test said.
+        {
+          const dir = this.options?.env?.CODEX_HOME ?? '';
+          const by = typeof fake.accountByHome === 'function' ? fake.accountByHome(dir)
+            : fake.accountByHome && typeof fake.accountByHome === 'object' && Object.hasOwn(fake.accountByHome, dir) ? fake.accountByHome[dir] : undefined;
+          if (by !== undefined) return ok({ account: by, requiresOpenaiAuth: true });
+        }
+        return own ? ok({ account: fake.account, requiresOpenaiAuth: fake.requiresAuth }) : ok({ account: null, requiresOpenaiAuth: false });
       case 'config/read': return ok({ config: { model: fake.configModel, sandbox_mode: null, sandbox_workspace_write: fake.configSandbox ?? null, developer_instructions: fake.configNote ?? null, ...(fake.configMcp && { mcp_servers: fake.configMcp }) }, origins: {} });
       case 'model/list': {
         const all = fake.models.filter((m) => params.includeHidden || !m.hidden);

@@ -68,12 +68,23 @@ test('files mentioned in passing from scratch and dependency folders never count
     const results = path.join(s.root, 'home', '.claude', 'projects', 'p', 'sess', 'tool-results');
     await mkdir(results, { recursive: true });
     await writeFile(path.join(results, 'mcp-canopy_look-blob-1-a.png'), 'png');
+    const put = async (rel) => { const f = path.join(s.root, 'home', rel); await mkdir(path.dirname(f), { recursive: true }); await writeFile(f, 'x'); return f; };
+    const codexLog = await put('.codex/sessions/out.txt');
+    const agyShot = await put('.gemini/antigravity/brain/c1/3f2a9c1e-77aa-4b1e-9d2f-0a1b2c3d4e5f.jpg');
+    const agyNotes = await put('.gemini/antigravity/brain/c1/walkthrough.md');
+    const agyUpload = await put('.gemini/antigravity/brain/c1/uploaded_media_1770226746371.png');
     const got = await s.p.files([
       { path: 'node_modules/x/README.md', named: false },
       { path: path.join(lib, 'shot.png'), named: false },
       { path: path.join(results, 'mcp-canopy_look-blob-1-a.png'), named: false },
+      ...[codexLog, agyShot, agyNotes, agyUpload].map((p) => ({ path: p, named: false })),
     ], s.project, since);
     assert.deepEqual(got, []);
+    // An image an agent was asked to make is kept in its own folder, and does count.
+    const codexImage = await put('.codex/generated_images/019e/ig_0926.png');
+    const agyImage = await put('.gemini/antigravity/brain/c1/hero_aurora_background_1769402673883.png');
+    const made = await s.p.files([codexImage, agyImage].map((p) => ({ path: p, named: false })), s.project, since);
+    assert.deepEqual(made.map((f) => f.name), ['ig_0926.png', 'hero_aurora_background_1769402673883.png']);
   } finally { await s.done(); }
 });
 

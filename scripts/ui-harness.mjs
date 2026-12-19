@@ -796,7 +796,7 @@ function bridge(data) {
     onClosed: on('pane:closed'),
   };
   /** Any call the window makes: the known ones answer like main, a listener is kept, the rest answer nothing. */
-  const GROUPS = ['accounts', 'usage', 'signin', 'codexLogin', 'agyLogin', 'agyCloud', 'setup', 'accountFolders', 'codexFolders', 'memory', ...(previewStub ? ['preview'] : [])];
+  const GROUPS = ['accounts', 'usage', 'signin', 'codexLogin', 'agyLogin', 'agyCloud', 'setup', 'accountFolders', 'codexFolders', 'memory', 'storage', ...(previewStub ? ['preview'] : [])];
   const stand = (name, target) => new Proxy(target, {
     get(t, key) {
       if (typeof key !== 'string') return undefined;

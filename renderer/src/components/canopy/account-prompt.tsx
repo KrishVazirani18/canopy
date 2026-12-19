@@ -16,10 +16,10 @@
 // API key that stopped working does, through the same prompt and row as Claude's.
 //
 // The prompt asks about the account new chats start on. The row and the notice's button go by the account their
-// own chat is on: a chat keeps the account it started on, so one chat can be held up while a new one is not.
+// own chat is on (every chat moves to the account in use, but a chat at work only once its turn ends).
 //
 // Sign in… opens Claude Code's own sign-in (signin-sheet.tsx). Canopy never asks for a login itself. "Use <account>"
-// is the same switch as "Use" on an account's row in Settings (lib/accounts.ts `chooseAccount`): it is for new chats.
+// is the same switch as "Use" on an account's row in Settings (lib/accounts.ts `chooseAccount`): every chat follows it.
 import { useEffect, useRef } from 'react';
 import { LogInIcon } from 'lucide-react';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
@@ -120,14 +120,13 @@ const small = 'press flex h-6 items-center justify-center rounded-lg px-2.5 text
 
 /** The row on the message box of a chat whose account needs you. It folds away once the account works again. */
 export function AccountBlocker() {
-  const { trouble, fresh } = useChatTrouble();
+  const { trouble } = useChatTrouble();
   // While the row folds away it keeps the words it had.
   const held = useRef(trouble);
   if (trouble) held.current = trouble;
   const t = held.current;
-  // "Use Console" is for new chats. A chat nobody has used yet moves with it, so there it is the way on; a chat
-  // with a conversation keeps its account, and the button would change nothing for it.
-  const other = fresh ? t?.other ?? null : null;
+  // "Use Console" moves every open chat to it, this one included, so it is the way on for any chat.
+  const other = t?.other ?? null;
   return (
     <Reveal show={!!trouble} from="bottom" duration={200}>
       {t && (

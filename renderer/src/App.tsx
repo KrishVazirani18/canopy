@@ -42,7 +42,6 @@ import { reorderAs } from '@/lib/chat-order';
 import { applyChoices, expectedEngine, rememberEngines, startModels } from '@/lib/engines';
 import { startReleases } from '@/lib/releases';
 import { NewLookIntro } from '@/components/canopy/new-look';
-import { ReleaseFilm } from '@/components/canopy/release-film';
 import { WhatsNewDialog } from '@/components/canopy/whats-new';
 import { useWelcoming } from '@/lib/new-look';
 import { moveDone, movedHereFrom, type Back, type Move } from '@/lib/move';
@@ -248,7 +247,7 @@ export default function App() {
   const accounts = useAccounts();
   // Your Canopy account (Google): its name and photo stand in for the Mac's name and initials wherever you're shown.
   const me = useCanopyAccount();
-  const [firstRun, firstRunDone] = useFirstRun();
+  const [firstRun, firstRunDone, showWindowsWelcome] = useFirstRun();
   useEffect(() => followStorage(), []); // saved settings that could not be read, or a save not landed yet
   // A usable screen is up (the app, a setup screen or the first run), not the loading logo: Canopy started.
   const usable = view.name !== 'loading' || firstRun;
@@ -885,12 +884,11 @@ export default function App() {
       <Toaster position="top-center" offset={52} />
       {/* once, for someone who used Canopy before Paper: the old look, then the new one (see new-look.tsx) */}
       <NewLookIntro ready={view.name !== 'loading'} />
-      <ReleaseFilm />
       <WhatsNewDialog />
       {/* over everything: this version may no longer be used (see update-required.tsx) */}
       <UpdateRequired />
       {/* the first run: once, over the app (see useFirstRun) */}
-      {firstRun && <FirstRun design={new URLSearchParams(location.search).has('mock')} onDone={firstRunDone} appReady={view.name === 'main'} />}
+      {firstRun && <FirstRun design={new URLSearchParams(location.search).has('mock')} onDone={firstRunDone} showWindowsWelcome={showWindowsWelcome} appReady={view.name === 'main'} />}
     </TooltipProvider>
   );
 }

@@ -2,7 +2,7 @@
 // (settings/claude-page.tsx), Codex's on the Codex page (settings/codex-page.tsx), Antigravity's on its own
 // (settings/antigravity-page.tsx). The logins Canopy found and the accounts added in it (a second
 // Claude sign-in, a pasted API key), and which one new chats use. One account per maker at a time: the one in use
-// has a check at the end of its row, and "Use" on another row chooses that one, for new chats.
+// has a check at the end of its row, and "Use" on another row chooses that one, for every chat.
 //
 // The section is Settings' own (settings/kit.tsx `Section`), and a row has the measure of its `Row`: the same
 // padding, the same two lines of words, between the same hairlines. What a row adds is its lead, the maker's mark,

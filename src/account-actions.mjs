@@ -11,14 +11,14 @@
 //   accountActions(deps)             use / addKey / replaceKey / rename / remove / verifyKey / keyInDoubt
 //   registerAccountActions(handle, deps)   the same, with the window's five calls
 //   recheckModels(upkeep)            the model check, again, after the account in use changed
-//   moveUnusedChats(sessions, account, engine)   a switch reaches the chats nobody has used yet, and only those
+//   moveChats(sessions, account, engine)         a switch reaches every open chat of that engine
 //   restartChatsOn(sessions, account, engine)    a replaced key reaches the chats on its account
 //   chatAccountLine(deps)            what a chat says about its account when it starts: "This chat uses Max."
 //
 // An Anthropic key is an account for Claude's chats, an OpenAI key one for Codex's, a Gemini key one for
-// Antigravity's, each checked with its own maker. None is ever made a login of the tool's: a Codex or Gemini key
-// rides in its own process's environment (see core/accounts-codex.mjs, core/accounts-agy.mjs), and nothing is
-// written into Codex's or agy's folder. Nothing here signs anyone in or out of anything.
+// Antigravity's, each checked with its own maker. None is ever made a login of the tool's own folder: a Gemini key
+// rides in its own process's environment (core/accounts-agy.mjs), and a Codex key is kept in a folder of Canopy's
+// for its own processes (core/accounts-codex.mjs). Nothing here signs anyone in or out of anything.
 import { randomUUID } from 'node:crypto';
 import { checkKey, keyShape } from './core/account-keys.mjs';
 import { ENGINES, noVaultText } from './core/accounts.mjs';
@@ -53,10 +53,11 @@ const RECHECK_TIMEOUT_MS = 8_000;
  *   outranked?: (engine: string) => boolean,         the tool's own settings choose its login, over any launch
  *   onSwitch?: (engine: string) => void,             the account an engine's new chats use changed
  *   onRekeyed?: (engine: string, id: string) => void,   an account's key was replaced
+ *   onRemoved?: (engine: string, id: string) => void,   a key account was removed (after it left the list)
  *   log?: (msg: string) => void, now?: () => number, newId?: () => string, recheckTimeoutMs?: number,
  * }} deps
  */
-export function accountActions({ accounts, secrets, fetch, outranked, onSwitch, onRekeyed, log, now = Date.now, newId = () => randomUUID().slice(0, 8), recheckTimeoutMs = RECHECK_TIMEOUT_MS } = {}) {
+export function accountActions({ accounts, secrets, fetch, outranked, onSwitch, onRekeyed, onRemoved, log, now = Date.now, newId = () => randomUUID().slice(0, 8), recheckTimeoutMs = RECHECK_TIMEOUT_MS } = {}) {
   const checkedAt = new Map();   // account id -> when its key last checked out
   let doubting = null;           // the asking that `keyInDoubt` started, while it runs
   let doubtAgain = false;        // and whether it has to run once more
@@ -202,6 +203,7 @@ export function accountActions({ accounts, secrets, fetch, outranked, onSwitch, 
       const r = accounts.remove(engine, id);
       if (!r.ok) return r;
       secrets.keep(keyIds());
+      tell(onRemoved, engine, id);
       if (r.wasActive) tell(onSwitch, engine);
       return { ok: true };
     });
@@ -286,14 +288,14 @@ export function recheckModels(upkeep) {
 }
 
 /**
- * The account new chats use changed. A chat nobody has used yet is a new chat, so it starts on that account too
- * (Session.moveAccount decides; a chat with a conversation keeps the account it started on, always).
+ * The account an engine's chats use changed: every open chat of that engine goes on with it (Session.moveAccount:
+ * a chat at work restarts on it once its turn ends).
  * @param {Iterable<object>} sessions every open chat
  * @param {string | null} account where new chats start now (the registry's `pin`)
  * @param {import('./core/engines.mjs').EngineId} [engine] whose account changed: only that maker's chats are looked at
  * @returns {number} how many moved
  */
-export function moveUnusedChats(sessions, account, engine = 'claude') {
+export function moveChats(sessions, account, engine = 'claude') {
   let moved = 0;
   for (const s of sessions ?? []) {
     try { if (engineOf(s) === engine && typeof s?.moveAccount === 'function' && s.moveAccount(account)) moved += 1; }

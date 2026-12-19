@@ -196,7 +196,7 @@ function stage(stageDir, { version, arch, platform }) {
 
   stageSource(stageDir);
   if (!fs.existsSync(path.join(ROOT, 'dist-ui', 'index.html'))) throw new Error('dist-ui is not built. Run npm run build:ui.');
-  copyDir(path.join(ROOT, 'dist-ui'), path.join(stageDir, 'dist-ui'));
+  copyDir(path.join(ROOT, 'dist-ui'), path.join(stageDir, 'dist-ui'), (src) => platform !== 'win32' && path.basename(src) === 'windows-welcome.mp4');
   fs.mkdirSync(path.join(stageDir, 'assets'));
   fs.copyFileSync(path.join(ROOT, 'assets', 'icon.png'), path.join(stageDir, 'assets', 'icon.png'));
   // Windows: the window's icon (src/main.mjs). Canopy.exe, the installer and the Start menu entry take theirs from

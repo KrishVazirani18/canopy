@@ -58,7 +58,7 @@ async function ask(call: Promise<AccountReply> | undefined): Promise<AccountDone
   const why = refusal(r);
   return why === null ? { ok: true, id: r?.id } : { ok: false, message: why, code: r?.code };
 }
-/** Make this the account a maker's new chats start on (null: the login the tool finds). Open chats keep theirs. */
+/** Make this the account a maker's chats run on (null: the login the tool finds). Open chats move to it too. */
 export const chooseAccount = (engine: Engine, id: string | null) => ask(api.accounts?.use?.(engine, id));
 /** Add a pasted API key as an account. It is checked first, and adding does not switch to it. */
 export const addAccountKey = (engine: Engine, key: string) => ask(api.accounts?.addKey?.(engine, key));

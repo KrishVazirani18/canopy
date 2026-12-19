@@ -69,17 +69,24 @@ export const frameUrl = (full) => `${PREVIEW_SCHEME}://local${pathToFileURL(full
 const hashOf = (s) => createHash('sha1').update(s).digest('hex').slice(0, 16);
 
 /** Places a file mentioned in passing never comes from: scratch folders, app data, the agents' own folders (where
- *  Claude Code keeps a tool's screenshots), dependencies. */
+ *  the agents keep tool output, screenshots and working notes), dependencies. Generated images are the exception. */
 const SCRATCH = process.platform === 'win32' ? [os.tmpdir()] : [os.tmpdir(), '/tmp', '/private/tmp', '/private/var/folders', '/var/folders'];
 // Where apps keep their own data in the home folder: ~/Library on a Mac, AppData (Roaming and Local) on Windows.
 const APP_DATA = { darwin: 'Library', win32: 'AppData' };
+const MADE_THERE = [
+  /\/\.codex\/generated_images\//,
+  /\/\.gemini\/antigravity\/brain\/[^/]+\/(?!uploaded_|media_)[^/]+_\d{13}\.png$/,
+];
 function scratch(full, home, tmp, platform) {
   const sep = platform === 'win32' ? '\\' : '/';
   // Windows does not tell C:\Users from c:\users, so neither does this there.
   const same = platform === 'win32' ? (s) => s.toLowerCase() : (s) => s;
   const under = (folder) => same(full).startsWith(same(folder.endsWith(sep) ? folder : `${folder}${sep}`));
   if (tmp.some(under)) return true;
-  if (home && [APP_DATA[platform] ?? 'Library', '.claude', '.codex'].some((d) => under(path.join(home, d)))) return true;
+  if (home && [APP_DATA[platform] ?? 'Library', '.claude', '.codex', '.gemini'].some((d) => under(path.join(home, d)))) {
+    const portable = platform === 'win32' ? full.replaceAll('\\', '/').toLowerCase() : full;
+    return !MADE_THERE.some((re) => re.test(portable));
+  }
   // Windows paths are written with backslashes, so either kind of slash marks a folder there.
   return platform === 'win32'
     ? /[\\/](node_modules|\.git|\.next|dist|build|\.venv|__pycache__)[\\/]/i.test(full)

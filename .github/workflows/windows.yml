@@ -1,11 +1,11 @@
 name: Windows app
 
-# The Windows app as people get it, on every push to main. The typecheck, tests and interface build run on Windows
-# in ci.yml, beside the Mac's; this builds, installs, opens and updates the app itself.
+# The Windows app as people get it. The public windows branch also keeps the exact tested installers and
+# update ZIPs for a release. The typecheck, tests and interface build run in ci.yml.
 
 on:
   push:
-    branches: [main]
+    branches: [main, windows]
   workflow_dispatch:
 
 permissions:
@@ -56,6 +56,31 @@ jobs:
 
       - name: Inno Setup
         run: choco upgrade innosetup -y --no-progress
+
+      # Only the public client values that an official Mac build also ships. Keep this file out of Git and of
+      # diagnostics. The release branch must fail if the account or stats configuration is unavailable.
+      - name: Configure official release candidates
+        if: github.ref == 'refs/heads/windows'
+        shell: pwsh
+        env:
+          CANOPY_BUILD_CONFIG_JSON: ${{ secrets.CANOPY_BUILD_CONFIG_JSON }}
+        run: |
+          @'
+          import fs from 'node:fs';
+          import { accountService, readBuildFile } from './src/build-config.mjs';
+          import { resolveConfig } from './src/telemetry/config.mjs';
+
+          const config = readBuildFile(() => process.env.CANOPY_BUILD_CONFIG_JSON);
+          const account = accountService({}, config);
+          const telemetry = resolveConfig({}, { key: config.posthogKey, host: config.posthogHost });
+          if (!account.url.startsWith('https://') || !account.key.startsWith('sb_publishable_') ||
+              !telemetry.endpoint.startsWith('https://') || !telemetry.key.startsWith('phc_')) {
+            throw new Error('CANOPY_BUILD_CONFIG_JSON must contain the official HTTPS endpoints and public client keys.');
+          }
+          fs.writeFileSync('src/build-config.json', JSON.stringify(config));
+          '@ | node --input-type=module
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          'CANOPY_SELFTEST_OFFICIAL=1' >> $env:GITHUB_ENV
 
       - name: Build the app, have it check itself, make the installer
         run: node scripts/release-windows.mjs --arch ${{ matrix.arch }} --out dist/release-win
@@ -137,6 +162,13 @@ jobs:
           Copy-Item (Join-Path $data 'canopy.log') canopy.log -ErrorAction SilentlyContinue
           Get-Process -Name Canopy -ErrorAction SilentlyContinue | Stop-Process -Force
           if (-not $shown) { throw 'Canopy did not show a window within 90 seconds' }
+
+      - name: Play the welcome film from a fresh install, then relaunch
+        if: github.ref == 'refs/heads/windows'
+        shell: pwsh
+        run: |
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs\Canopy\Canopy.exe'
+          node scripts/check-windows-welcome.mjs "$exe"
 
       - name: Build the next version, for x64 and Arm, as the release does
         if: matrix.arch == 'x64'
@@ -221,6 +253,11 @@ jobs:
           if (Test-Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\io.github.krishvazirani18.canopy_is1') { throw 'still listed under Installed apps' }
           'uninstalled'
 
+      - name: Remove the client configuration from the checkout
+        if: always() && github.ref == 'refs/heads/windows'
+        shell: pwsh
+        run: Remove-Item -LiteralPath src/build-config.json -Force -ErrorAction SilentlyContinue
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -235,6 +272,7 @@ jobs:
             dist/update/latest.json
             dist/update/selftest-*
             dist/release-win/${{ matrix.setup }}
+            dist/release-win/Canopy-*-win-*.zip
             dist/release-win/selftest-*.json
             dist/release-win/selftest-*.log
             dist/release-win/windows.json

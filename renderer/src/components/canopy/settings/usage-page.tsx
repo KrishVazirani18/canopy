@@ -205,7 +205,7 @@ export function UsagePage() {
       <h3 className="text-ui font-medium text-muted-foreground">Subscription limits</h3>
       <p className="mt-1 text-small text-faint">Limits apply to your accounts across apps.</p>
       <div className="mt-3 border-t border-hairline">
-        {limits.length ? limits.map(s => <UsageAccountSection key={s.engine} s={s} now={Date.now()} refresh={refreshUsage}
+        {limits.length ? limits.map(s => <UsageAccountSection key={`${s.engine}:${s.account.id}`} s={s} now={Date.now()} refresh={refreshUsage}
           loading={refreshingLimits || (s.at === null && !s.error) ? <LimitMeterSkeletons windows={s.windows} /> : undefined} />)
           : refreshingLimits || !usage || usage.checking ? <div className="space-y-3 py-3.5">
             <div aria-hidden="true" className="flex items-start gap-1.5">
