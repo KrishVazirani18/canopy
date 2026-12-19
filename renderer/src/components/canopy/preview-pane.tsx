@@ -12,6 +12,7 @@ import { cn } from '@/lib/utils';
 import { MessageResponse } from '@/components/ai-elements/message';
 import { TitleBarButton } from './title-bar';
 import { FileArt } from './file-art';
+import { isMac, systemWords } from '@/lib/platform';
 
 const PdfView = lazy(() => import('./preview-pdf'));
 
@@ -41,7 +42,7 @@ export function PreviewBar({ name, title, at, total, onStep, onReveal, onOpen, o
           <TitleBarButton label="Newer version" disabled={at >= total - 1} onClick={() => onStep(at + 1)} className="disabled:pointer-events-none disabled:opacity-35"><ChevronRightIcon className="size-4" /></TitleBarButton>
           <span aria-hidden className="mx-1 h-4 w-px bg-hairline" />
         </>}
-        <TitleBarButton label="Show in Finder" onClick={onReveal}><FolderIcon className="size-4" /></TitleBarButton>
+        <TitleBarButton label={systemWords().showInFiles} onClick={onReveal}><FolderIcon className="size-4" /></TitleBarButton>
         <TitleBarButton label="Open" onClick={onOpen}><ExternalLinkIcon className="size-4" /></TitleBarButton>
         <TitleBarButton label="Close preview" onClick={onClose}><XIcon className="size-4" /></TitleBarButton>
       </div>
@@ -112,6 +113,7 @@ function TextView({ version, kind, path }: { version: PreviewVersion; kind: Prev
   return <pre className="min-h-0 flex-1 overflow-auto p-5 font-mono text-[12px] leading-[1.55] whitespace-pre-wrap">{text.text}</pre>;
 }
 
+
 function OfficeView({ version, path }: { version: PreviewVersion; path: string }) {
   const [url, setUrl] = useState<string | null | undefined>(undefined);
   useEffect(() => {
@@ -121,8 +123,10 @@ function OfficeView({ version, path }: { version: PreviewVersion; path: string }
     return () => { live = false; };
   }, [version.file, version.mtime]);
   if (url === undefined) return <Waiting />;
-  if (url === null) return <Note>macOS has no preview for {baseName(path)}. Open it to see it.</Note>;
-  // Quick Look's own page, from canopy-preview:// (an origin of its own) and with no scripts: it needs none to draw.
+  // The Mac's words name macOS, which would be untrue anywhere else (lib/platform.ts says which this is).
+  if (url === null) return <Note>{isMac() ? <>macOS has no preview for {baseName(path)}.</> : <>There’s no preview of {baseName(path)} on this {systemWords().computer}.</>} Open it to see it.</Note>;
+  // Quick Look's own page (on Windows, a page holding the picture Windows draws of the file), from canopy-preview://
+  // (an origin of its own) and with no scripts: it needs none to draw.
   return <iframe key={url} title={baseName(path)} src={url} sandbox="allow-same-origin" className="min-h-0 w-full flex-1 border-0 bg-white" />;
 }
 

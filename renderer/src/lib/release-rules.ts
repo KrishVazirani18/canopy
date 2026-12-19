@@ -13,6 +13,8 @@
 //    GPT-5.5-Pro that an account switch suddenly lists is not.
 //  - Nothing the first time a maker's list is read (a new install, Codex just set up): that list is what there is.
 //  - A model with no version in its id is never news (its family has nothing to be newer than).
+//  - Only a maker's own models: Antigravity also lists the GPT and Claude models a Google plan runs, and those are
+//    OpenAI's and Anthropic's releases, not Google's (an Antigravity card about GPT-6.2 Sol makes no sense).
 // Models a maker ships together share one card; one that arrives while that maker's card is still up joins it.
 import { MAKERS, MAKER_NAME, compareVersions, type Maker, type Model } from './model-rules.ts';
 
@@ -39,6 +41,9 @@ const isMaker = (v: unknown): v is Maker => (MAKERS as unknown[]).includes(v);
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string' && s !== '') : []);
 // The 1M-context variant of a Claude family ships with it: one release, not two.
 const baseFamily = (family: string) => family.replace(/\[1m\]$/, '');
+// Is this the maker's own model? Antigravity's list has Gemini and the other makers' models Google runs; Claude
+// Code's and Codex's lists are their maker's alone.
+const own = (m: Pick<Model, 'maker' | 'id'>) => m.maker !== 'google' || /^gemini\b/i.test(m.id);
 
 /** What was saved, kept only where it has the right shape. Anything else is the empty state. */
 export function readReleases(raw: unknown): ReleaseState {
@@ -69,7 +74,7 @@ export function noticeReleases(state: ReleaseState, all: Model[], now: number): 
   const edit = () => (next ??= { newest: { ...state.newest }, known: [...state.known], notes: state.notes.map((n) => ({ ...n })), arrived: { ...state.arrived } });
 
   for (const maker of MAKERS) {
-    const mine = (Array.isArray(all) ? all : []).filter((m) => m?.maker === maker && m.id !== '' && isVersion(m.version));
+    const mine = (Array.isArray(all) ? all : []).filter((m) => m?.maker === maker && m.id !== '' && isVersion(m.version) && own(m));
     if (!mine.length) continue;
     // The newest of each family, in the maker's own order.
     const newestOf = new Map<string, Model>();
@@ -151,6 +156,8 @@ export type ReleaseCard = { id: string; maker: Maker; title: string; body: strin
 const list = (names: string[]) => (names.length <= 1 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`);
 // The version an OpenAI label carries and the name after it: GPT-6.2-Sol → 6.2, Sol. GPT-5.5 → 5.5, ''.
 const OPENAI_LABEL = /^GPT-(\d+(?:\.\d+)*)(?:[- ](.+))?$/i;
+// What a maker's models are called, where it is not the maker's own name: Antigravity's cards are about Gemini.
+const MODELS_NAME: Partial<Record<Maker, string>> = { google: 'Gemini' };
 // A label without the maker's prefix where the prefix says nothing the card hasn't: GPT-6.1-Sol → 6.1-Sol.
 const short = (label: string) => label.replace(/^GPT-/i, '');
 
@@ -163,14 +170,14 @@ export function releaseCards(state: ReleaseState, all: Model[], inMenu: Readonly
   const byKey = new Map((Array.isArray(all) ? all : []).map((m) => [m.key, m]));
   const cards: ReleaseCard[] = [];
   for (const note of state.notes) {
-    const models = note.keys.map((k) => byKey.get(k)).filter((m): m is Model => !!m && current(state, m));
+    const models = note.keys.map((k) => byKey.get(k)).filter((m): m is Model => !!m && own(m) && current(state, m));
     if (!models.length) continue;
     const labels = models.map((m) => m.label);
     const parts = note.maker === 'openai' ? labels.map((l) => OPENAI_LABEL.exec(l)) : [];
     const oneVersion = parts.length > 1 && parts.every((p) => p && p[2] && p[1] === parts[0]![1]);
     const title = models.length === 1 ? `${labels[0]} is out`
       : oneVersion ? `GPT-${parts[0]![1]} is out`
-      : `New ${MAKER_NAME[note.maker]} models`;
+      : `New ${MODELS_NAME[note.maker] ?? MAKER_NAME[note.maker]} models`;
     const who = models.length === 1 ? 'It' : oneVersion ? list(parts.map((p) => p![2])) : list(labels);
     const verb = models.length === 1 ? 'is' : 'are';
     const allInMenu = models.every((m) => inMenu.has(m.key));

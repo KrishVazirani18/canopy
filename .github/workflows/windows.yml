@@ -1,0 +1,240 @@
+name: Windows app
+
+# The Windows app as people get it, on every push to main. The typecheck, tests and interface build run on Windows
+# in ci.yml, beside the Mac's; this builds, installs, opens and updates the app itself.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    # The Windows app as people get it: built, checked by itself, made into Canopy-Setup.exe, installed the way a
+    # person's PC would install it (silently here), opened, photographed, and uninstalled again. The screenshot,
+    # the installer and the reports are kept as the run's artifacts.
+    #
+    # Once for x64 PCs and once for Arm PCs, each on a PC of its own kind: an Arm app can only check itself (the
+    # self-test, node-pty's native terminal among it) on an Arm PC, and the release builds it on x64 where it cannot.
+    # The Arm leg runs on GitHub's Windows Arm runner and must pass like the x64 one; the update rehearsal stays with
+    # x64, where the updater was proved.
+    name: Build, install and open Canopy on Windows (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+            setup: Canopy-Setup.exe
+            artifact: windows-app
+          - arch: arm64
+            runner: windows-11-arm
+            setup: Canopy-Setup-arm64.exe
+            artifact: windows-app-arm64
+    steps:
+      - uses: actions/checkout@v4
+
+      # The Node of this PC's own kind: npm ci then fetches node-pty and Electron for it, and the build checks the app
+      # itself only when the app is for the PC it is built on (process.arch).
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          architecture: ${{ matrix.arch }}
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Inno Setup
+        run: choco upgrade innosetup -y --no-progress
+
+      - name: Build the app, have it check itself, make the installer
+        run: node scripts/release-windows.mjs --arch ${{ matrix.arch }} --out dist/release-win
+
+      # The app's checks of itself ask Windows PowerShell, whose first start on a PC can be slow (on the Arm PCs it took
+      # more than 20 seconds; the check above had it first, cold). How long it takes after that is printed for the record.
+      - name: How long Windows PowerShell takes to start
+        if: always()
+        shell: pwsh
+        run: |
+          for ($i = 1; $i -le 3; $i++) { "start $i`: $([int](Measure-Command { & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command 1 | Out-Null }).TotalSeconds) s" }
+
+      # The self-test's terminal check spawns a command through node-pty inside the app, which only works when its
+      # native files load into this Electron; here the files themselves are read too, to say what they were built for.
+      - name: What the app and its terminal are built for
+        shell: pwsh
+        run: |
+          node -e "const r = JSON.parse(require('fs').readFileSync(process.argv[1], 'utf8')); console.log('self-test on', r.arch, 'Electron', r.electron); for (const c of r.checks) console.log(c.ok ? 'ok  ' : 'FAIL', c.name, '-', c.detail ?? '')" "dist/release-win/selftest-${{ matrix.arch }}.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $files = @(Get-ChildItem dist\win-${{ matrix.arch }} -Recurse -Include Canopy.exe, *.node | ForEach-Object FullName)
+          node --input-type=module -e "import { peMachine } from './scripts/release-windows.mjs'; import fs from 'node:fs'; let bad = 0; for (const f of process.argv.slice(1)) { const m = peMachine(fs.readFileSync(f).subarray(0, 4096)); console.log(m, f); if (m !== '${{ matrix.arch }}') bad++; } process.exit(bad ? 1 : 0)" @files
+          if ($LASTEXITCODE -ne 0) { throw 'a native file is not built for ${{ matrix.arch }}' }
+
+      - name: Install it as a person would (for this user, no administrator)
+        id: install
+        shell: pwsh
+        run: |
+          $setup = Resolve-Path dist\release-win\${{ matrix.setup }}
+          $p = Start-Process -FilePath $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', "/LOG=$PWD\install.log" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Canopy-Setup.exe exited with $($p.ExitCode)" }
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs\Canopy\Canopy.exe'
+          if (-not (Test-Path $exe)) { throw "Canopy.exe is not at $exe" }
+          $entry = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\io.github.krishvazirani18.canopy_is1'
+          $entry | Format-List DisplayName, DisplayVersion, Publisher, InstallLocation, UninstallString
+          if ($entry.DisplayName -ne 'Canopy') { throw 'Canopy is not listed under Installed apps' }
+          $link = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Canopy.lnk'
+          if (-not (Test-Path $link)) { throw "no Start menu entry at $link" }
+          (Get-Item $exe).VersionInfo | Format-List ProductName, ProductVersion, FileDescription, OriginalFilename, CompanyName
+
+      - name: Open Canopy and take a screenshot
+        shell: pwsh
+        run: |
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs\Canopy\Canopy.exe'
+          $data = Join-Path $env:RUNNER_TEMP 'canopy-data'
+          $env:CANOPY_USER_DATA = $data
+          # A new Windows Arm runner opens Windows' own first-run privacy questions (CloudExperienceHost, in WWAHost)
+          # on top of everything, so the photo showed them and not Canopy. They are closed first; what had a window
+          # before and after is printed, so another such screen can be named.
+          'windows open before Canopy:'
+          Get-Process | Where-Object { $_.MainWindowHandle -ne 0 } | Format-Table Id, ProcessName, MainWindowTitle -AutoSize
+          Get-Process -Name WWAHost, UserOOBEBroker -ErrorAction SilentlyContinue | Stop-Process -Force
+          $p = Start-Process -FilePath $exe -PassThru
+          $shown = $false
+          for ($i = 0; $i -lt 90; $i++) {
+            $w = Get-Process -Name Canopy -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+            if ($w) { "window: '$($w.MainWindowTitle)' after $i s"; $shown = $true; break }
+            Start-Sleep -Seconds 1
+          }
+          Start-Sleep -Seconds 10
+          Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+          # On the Arm runner the Start menu opened over Canopy's window. When it (or anything but Canopy) is in front,
+          # Escape closes it, as a person would, and Canopy is brought to the front as a click on it would.
+          Add-Type -Namespace Win -Name User32 -MemberDefinition '[DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr h, out uint pid);'
+          $front = { $id = [uint32]0; [void][Win.User32]::GetWindowThreadProcessId([Win.User32]::GetForegroundWindow(), [ref]$id); (Get-Process -Id $id -ErrorAction SilentlyContinue).ProcessName }
+          "in front: $(& $front)"
+          if ($w -and (& $front) -ne 'Canopy') {
+            [System.Windows.Forms.SendKeys]::SendWait('{ESC}'); Start-Sleep -Seconds 1
+            [void](New-Object -ComObject WScript.Shell).AppActivate($w.Id); Start-Sleep -Seconds 2
+            "in front now: $(& $front)"
+          }
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          $g = [System.Drawing.Graphics]::FromImage($bmp)
+          $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+          $bmp.Save("$PWD\screenshot.png", [System.Drawing.Imaging.ImageFormat]::Png)
+          Get-Process -Name Canopy -ErrorAction SilentlyContinue | Format-Table Id, MainWindowTitle, Path -AutoSize
+          'windows open in the photo:'
+          Get-Process | Where-Object { $_.MainWindowHandle -ne 0 } | Format-Table Id, ProcessName, MainWindowTitle -AutoSize
+          Copy-Item (Join-Path $data 'canopy.log') canopy.log -ErrorAction SilentlyContinue
+          Get-Process -Name Canopy -ErrorAction SilentlyContinue | Stop-Process -Force
+          if (-not $shown) { throw 'Canopy did not show a window within 90 seconds' }
+
+      - name: Build the next version, for x64 and Arm, as the release does
+        if: matrix.arch == 'x64'
+        id: next
+        shell: pwsh
+        run: |
+          # The next version (package.json's, one patch up), with a feed as the Mac release publishes it; release-windows
+          # adds the Windows entry to it. The step after this one reads it from NEXT.
+          $next = node -p "const [a, b, c] = require('./package.json').version.split('.').map(Number); [a, b, c + 1].join('.')"
+          "NEXT=$next" >> $env:GITHUB_ENV
+          "next version: $next"
+          node -e "import('./scripts/release.mjs').then((m) => require('fs').writeFileSync('feed-next.json', JSON.stringify(m.makeFeed({ version: process.argv[1], notes: 'Rehearsal', zip: { sha256: '0'.repeat(64), size: 1 }, previous: null }))))" $next
+          node scripts/release-windows.mjs --version $next --arch x64,arm64 --out dist/update --skip-ui --feed feed-next.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Content dist/update/latest.json
+
+      - name: Update the installed Canopy to it, as a person's would
+        if: matrix.arch == 'x64'
+        shell: pwsh
+        run: |
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs\Canopy\Canopy.exe'
+          # On the drive Canopy is installed on (C:): the helper's swap renames folders, which Windows does only within
+          # a drive, and RUNNER_TEMP is on D:. (A data folder on another drive makes Canopy keep downloads beside the app.)
+          $data = Join-Path $env:LOCALAPPDATA 'canopy-update-data'
+          $updates = Join-Path $data 'updates'
+          $server = Start-Process python -ArgumentList '-m', 'http.server', '18765', '--bind', '127.0.0.1', '-d', (Resolve-Path dist/update) -PassThru -WindowStyle Hidden
+          $env:CANOPY_USER_DATA = $data
+          $env:CANOPY_UPDATE_FEED = 'http://127.0.0.1:18765/latest.json'
+          try {
+            Start-Process -FilePath $exe | Out-Null
+            $ready = Join-Path $updates "$env:NEXT\ready.json"
+            for ($i = 0; $i -lt 180 -and -not (Test-Path $ready); $i++) { Start-Sleep -Seconds 1 }
+            if (-not (Test-Path $ready)) { Get-Content (Join-Path $data 'canopy.log') -Tail 40; throw "Canopy did not download and check $env:NEXT" }
+            "$env:NEXT downloaded and checked after $i s"
+            # Quit as a person would, by closing the window: an update that is ready installs when Canopy quits.
+            Get-Process -Name Canopy | Where-Object { $_.MainWindowHandle -ne 0 } | ForEach-Object { [void]$_.CloseMainWindow() }
+            $result = Join-Path $updates 'result.json'
+            for ($i = 0; $i -lt 240 -and -not (Test-Path $result); $i++) {
+              if ($i % 30 -eq 0) { "after $i s:"; Get-CimInstance Win32_Process | Where-Object { $_.Name -in 'Canopy.exe', 'powershell.exe' } | ForEach-Object { "  $($_.ProcessId) $($_.Name) $($_.CommandLine)".Substring(0, [Math]::Min(200, "  $($_.ProcessId) $($_.Name) $($_.CommandLine)".Length)) } }
+              Start-Sleep -Seconds 1
+            }
+            Get-Content (Join-Path $updates 'swap.log') -ErrorAction SilentlyContinue
+            if (-not (Test-Path $result)) { Get-Content (Join-Path $data 'canopy.log') -Tail 30; throw "the helper did not install $env:NEXT" }
+            $r = Get-Content $result -Raw | ConvertFrom-Json
+            if (-not $r.ok) { throw "$env:NEXT was not installed: $($r.reason)" }
+            $v = (Get-Item $exe).VersionInfo.ProductVersion
+            if ($v -ne $env:NEXT) { throw "the installed Canopy.exe is $v" }
+            $listed = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\io.github.krishvazirani18.canopy_is1').DisplayVersion
+            if ($listed -ne $env:NEXT) { throw "Installed apps lists $listed" }
+            "installed: Canopy.exe and Installed apps say $env:NEXT"
+            # The new one opens, says it started, and the old folder goes.
+            Start-Process -FilePath $exe | Out-Null
+            $started = Join-Path $updates 'started.json'
+            for ($i = 0; $i -lt 90 -and -not ((Test-Path $started) -and (Get-Content $started -Raw) -like "*`"version`":`"$env:NEXT`"*"); $i++) { Start-Sleep -Seconds 1 }
+            Start-Sleep -Seconds 8
+            Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+            $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+            [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+            $bmp.Save("$PWD\screenshot-updated.png", [System.Drawing.Imaging.ImageFormat]::Png)
+            $log = Get-Content (Join-Path $data 'canopy.log') -Raw
+            if ($log -notmatch "update: updated to $([regex]::Escape($env:NEXT))") { throw 'the new Canopy did not report the update' }
+            if (Test-Path (Join-Path $updates 'previous')) { throw 'the old version was not let go' }
+            'the new Canopy started, reported the update, and let the old one go'
+          } finally {
+            Copy-Item (Join-Path $data 'canopy.log') canopy-update.log -ErrorAction SilentlyContinue
+            Copy-Item (Join-Path $updates 'swap.log') swap.log -ErrorAction SilentlyContinue
+            Get-Process -Name Canopy -ErrorAction SilentlyContinue | Stop-Process -Force
+            Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: Uninstall it again
+        if: always() && steps.install.outcome == 'success'
+        shell: pwsh
+        run: |
+          $un = Join-Path $env:LOCALAPPDATA 'Canopy\Uninstall\unins000.exe'
+          if (-not (Test-Path $un)) { throw "no uninstaller at $un" }
+          Start-Sleep -Seconds 2
+          $p = Start-Process -FilePath $un -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
+          Start-Sleep -Seconds 3 # the uninstaller finishes in a copy of itself
+          if (Test-Path (Join-Path $env:LOCALAPPDATA 'Programs\Canopy')) { throw 'the app folder is still there' }
+          if (Test-Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\io.github.krishvazirani18.canopy_is1') { throw 'still listed under Installed apps' }
+          'uninstalled'
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            screenshot.png
+            screenshot-updated.png
+            install.log
+            canopy.log
+            canopy-update.log
+            swap.log
+            dist/update/latest.json
+            dist/update/selftest-*
+            dist/release-win/${{ matrix.setup }}
+            dist/release-win/selftest-*.json
+            dist/release-win/selftest-*.log
+            dist/release-win/windows.json

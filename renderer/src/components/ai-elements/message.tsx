@@ -29,7 +29,8 @@ import {
   useState,
 } from "react";
 import { Streamdown, defaultComponents, defaultRehypePlugins, defaultRemarkPlugins, type Components, type LinkSafetyModalProps } from "streamdown";
-import { RunnableCode, RunnableReplies, SHELL_LANGS } from "@/components/canopy/run-block";
+import { RunnableCode, RunnableReplies } from "@/components/canopy/run-block";
+import { runsLanguage } from "@/lib/run-langs";
 import { plainCommand } from "@/lib/run-report";
 import { LinkConfirm, opensTrusted } from "@/components/canopy/link-confirm";
 import { ReplySources, splitSources } from "@/components/canopy/reply-sources";
@@ -38,6 +39,7 @@ import { ChatFolderContext } from "@/lib/pane";
 import { openReplyPath } from "@/lib/rich-reply";
 import { localReplyPath, rehypeLocalFileLinks } from "@/lib/reply-file-links";
 import { remarkVisualizeReferences } from "@/lib/visualize-reference";
+import { systemWords } from "@/lib/platform";
 
 export type MessageProps = HTMLAttributes<HTMLDivElement> & {
   from: UIMessage["role"];
@@ -337,12 +339,13 @@ const mermaid = createMermaidPlugin({
   config: { fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif', htmlLabels: false, flowchart: { htmlLabels: false } },
 });
 const streamdownPlugins = { cjk, code, math, mermaid };
-// A shell block in a chat's reply gets a Run button (run-block.tsx); every other code block is Streamdown's own.
+// A shell block in a chat's reply gets a Run button (run-block.tsx), and on Windows a PowerShell or Command Prompt
+// block too (lib/run-langs.ts); every other code block is Streamdown's own.
 const DefaultCode = defaultComponents.code as React.ComponentType<Record<string, unknown>>;
 function Code(props: Record<string, unknown> & { className?: string; children?: React.ReactNode; node?: { properties?: { metastring?: string } } }) {
   const runnable = useContext(RunnableReplies);
   const language = /language-([^\s]+)/.exec(props.className ?? "")?.[1] ?? "";
-  if (!runnable || !("data-block" in props) || (language && !SHELL_LANGS.has(language))) return <DefaultCode {...props} />;
+  if (!runnable || !("data-block" in props) || !runsLanguage(language)) return <DefaultCode {...props} />;
   const kid = props.children;
   const code = typeof kid === "string" ? kid
     : isValidElement<{ children?: unknown }>(kid) && typeof kid.props.children === "string" ? kid.props.children : "";
@@ -358,7 +361,7 @@ function ReplyLink(props: ComponentProps<typeof DefaultLink>) {
   const { children, href } = props;
   const path = href && localReplyPath(href);
   if (path) {
-    return <a href={href} title="⌥-click to show in Finder" onClick={(e) => {
+    return <a href={href} title={`${systemWords().altClick} to show in ${systemWords().files}`} onClick={(e) => {
       e.preventDefault();
       void openReplyPath(path, e.altKey, e.currentTarget);
     }} onAuxClick={(e) => e.preventDefault()}>{children}</a>;

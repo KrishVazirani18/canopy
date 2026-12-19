@@ -6,6 +6,7 @@ import { useState } from 'react';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { Spinner } from '@/components/ui/spinner';
 import { accountBridge, useCanopyAccount } from '@/lib/canopy-account';
+import { systemWords } from '@/lib/platform';
 import { cn } from '@/lib/utils';
 import { Button, Identity, Page, Row, Section } from './kit';
 
@@ -59,7 +60,7 @@ export function CanopyAccountPage() {
         actions={<Button busy={busy === 'out'} onClick={signOut}>Sign Out</Button>} />
       <Section title="Your account">
         <Row label="Signed in with Google" detail="Your Canopy account. Claude Code and Codex keep their own sign-ins." />
-        <Row label="Delete Account" detail="Removes your name, email and photo from Canopy. Your chats stay on this Mac." onClick={() => setAsking(true)} />
+        <Row label="Delete Account" detail={`Removes your name, email and photo from Canopy. Your chats stay on this ${systemWords().computer}.`} onClick={() => setAsking(true)} />
       </Section>
       <DeleteDialog open={asking} onOpenChange={setAsking} />
     </Page>

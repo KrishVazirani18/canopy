@@ -23,7 +23,8 @@ const text = (result) => result.content[0].text;
 
 // ---- transcripts on disk ----
 
-const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'canopy-unit-readchat-')));
+// .native: the real path as Claude Code finds it, which on Windows also spells out a short name like RUNNER~1.
+const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'canopy-unit-readchat-')));
 const config = path.join(root, 'config');
 // The SDK's listing and transcript.mjs both look here: nothing in this file reads the real ~/.claude.
 process.env.CLAUDE_CONFIG_DIR = config;
@@ -281,6 +282,19 @@ test('an older Claude Code kept agents\' rows among the chat\'s own: their chang
   assert.deepEqual(d.msgs.map((m) => m.text), ['go', 'Edit own.js', 'done']);
   // The same rows handed over as the agents' own files.
   assert.deepEqual(R.digestRows(rows, { cwd, agents: side }).files, ['by-agent.js', 'own.js']);
+});
+
+test('on Windows files are named from the folder and from ~ whatever their slashes and case, with forward slashes', { skip: missing }, () => {
+  const W = 'win32';
+  assert.equal(R.rel('C:\\Users\\Sam\\app\\src\\import\\bank.js', 'C:\\Users\\Sam\\app', W), 'src/import/bank.js');
+  assert.equal(R.rel('c:/users/sam/APP/src/a.js', 'C:\\Users\\Sam\\app', W), 'src/a.js', 'Windows ignores case, and either slash is a slash');
+  assert.equal(R.rel('C:\\Users\\Sam\\app2\\a.js', 'C:\\Users\\Sam\\app', W), 'C:\\Users\\Sam\\app2\\a.js', 'a folder that only starts the same is another folder');
+  const home = 'C:\\Users\\Sam';
+  assert.deepEqual(R.inOrder(['C:\\Users\\Sam\\.claude\\projects\\p\\memory\\n.md', 'D:\\scratch.txt', 'src/a.js', 'c:\\users\\sam\\other\\b.js'], home, W),
+    ['src/a.js', 'D:\\scratch.txt', '~/other/b.js', '~/.claude/projects/p/memory/n.md'], 'the project first, Claude\'s own notes last, the home folder as ~');
+  // The Mac keeps comparing as written.
+  assert.equal(R.rel('/Users/sam/App/a.js', '/Users/sam/app', 'darwin'), '/Users/sam/App/a.js');
+  assert.deepEqual(R.inOrder(['/Users/sam/.claude/n.md', '/Users/sam/b.js', 'a.js'], '/Users/sam', 'darwin'), ['a.js', '~/b.js', '~/.claude/n.md']);
 });
 
 test('in a list of files the project\'s come first, Claude\'s own notes last, and the home folder is ~', { skip: missing }, async () => {

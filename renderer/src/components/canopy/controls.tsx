@@ -34,7 +34,7 @@ import { ui } from '@/lib/ui';
 import { cn } from '@/lib/utils';
 
 // Colours never tween (design spec §1.4): no transition, and focus comes from the global :focus-visible rule.
-const chip = 'chip flex h-8 select-none items-center gap-1.5 rounded-full text-ui text-muted-foreground hover:bg-accent hover:text-foreground data-[state=open]:bg-accent data-[state=open]:text-foreground';
+const chip = 'chip flex h-8 select-none items-center gap-1.5 rounded-full text-ui whitespace-nowrap text-muted-foreground hover:bg-accent hover:text-foreground data-[state=open]:bg-accent data-[state=open]:text-foreground';
 
 // Vocabulary follows Claude Code. Menu label, chip label and a one-line hint per mode.
 export const MODES = [
@@ -266,16 +266,15 @@ export function Controls({ part }: { part: 'model' | 'mode' }) {
   const runs = chatRuns(meta);
   const modelChip = (
     <Popover.Root open={open} onOpenChange={setOpen}>
-      <Popover.Trigger data-tour="model" aria-label={`Choose model, ${runs.model}`} className={cn(chip, 'pr-2 pl-2.5')}>
-        <span className="text-foreground">{runs.model}</span>
-        {/* A pane's one-line box (composer.tsx) is narrow: the effort word goes first, so the words have room. */}
-        {runs.effort && <span key={runs.effort} className={cn('roll-in @max-[640px]/box:hidden', runs.accent ? 'ultra-text font-medium' : 'text-muted-foreground')}>{runs.effort}</span>}
+      <Popover.Trigger data-tour="model" aria-label={`Choose model, ${runs.model}`} className={cn(chip, 'min-w-0 pr-2 pl-2.5 @max-[260px]/toolbar:px-1')}>
+        <span className="min-w-0 truncate text-foreground">{runs.model}</span>
+        {runs.effort && <span key={runs.effort} className={cn('roll-in shrink-0 @max-[640px]/box:hidden @max-[460px]/toolbar:hidden', runs.accent ? 'ultra-text font-medium' : 'text-muted-foreground')}>{runs.effort}</span>}
         {fastShown && (
-          <span title={fastPaused ? (meta.fastState === 'cooldown' ? 'Fast is paused after a rate limit and resumes on its own' : `Fast isn't serving: ${fastBlocked ?? 'unavailable'}`) : 'Fast is on'}>
+          <span className="shrink-0" title={fastPaused ? (meta.fastState === 'cooldown' ? 'Fast is paused after a rate limit and resumes on its own' : `Fast isn't serving: ${fastBlocked ?? 'unavailable'}`) : 'Fast is on'}>
             <Bolt className={cn('h-3.5 w-auto text-foreground transition-opacity', fastPaused && 'opacity-35')} />
           </span>
         )}
-        <ChevronDownIcon className="size-3 text-faint" />
+        <ChevronDownIcon className="size-3 shrink-0 text-faint" />
       </Popover.Trigger>
       {/* The other maker's rows say what picking them does, once there is a conversation to carry: the chat moves
           there, or cannot until its turn is over (`move`). The tick is on the model the chat runs (`active`), and
@@ -296,12 +295,11 @@ export function Controls({ part }: { part: 'model' | 'mode' }) {
   // No tooltip on the mode chip (user preference): the menu itself explains each mode.
   const modeChip = (
     <DropdownMenu open={open} onOpenChange={setOpen}>
-      <DropdownMenuTrigger title={mode.label} className={cn(chip, 'px-2')}>
+      <DropdownMenuTrigger aria-label={mode.label} title={mode.label} className={cn(chip, 'shrink-0 px-2 @max-[260px]/toolbar:px-1')}>
         {/* A mode that edits without asking is marked on its icon alone; the name stays as quiet as its neighbours. */}
         <mode.icon className={cn('size-3.5', risky && 'text-warn')} />
-        {/* In a narrow pane only the mode's icon shows; its name is in the menu and the tooltip. */}
-        <span key={mode.value} className="roll-in @max-[640px]/box:hidden">{shortMode[mode.value]}</span>
-        <ChevronDownIcon className="size-3 text-faint" />
+        <span key={mode.value} className="roll-in @max-[640px]/box:hidden @max-[460px]/toolbar:hidden">{shortMode[mode.value]}</span>
+        <ChevronDownIcon className="size-3 text-faint @max-[260px]/toolbar:hidden" />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" sideOffset={8} className="w-64" onCloseAutoFocus={(e) => e.preventDefault()}>
         <DropdownMenuLabel className="flex items-center">
@@ -345,13 +343,13 @@ export function ContextRing({ pct, used, max }: { pct: number | null; used?: num
     <Tooltip>
       <TooltipTrigger asChild>
         <button type="button" aria-label={`Context: ${Math.round(v)}% used`} onClick={() => ui.openTab('stats')}
-          className="chip flex h-8 shrink-0 items-center gap-1.5 rounded-full px-2 text-ui text-muted-foreground tabular-nums hover:bg-accent hover:text-foreground">
+          className="chip flex h-8 shrink-0 items-center gap-1.5 rounded-full px-2 text-ui text-muted-foreground tabular-nums hover:bg-accent hover:text-foreground @max-[260px]/toolbar:px-1">
           <svg viewBox="0 0 16 16" aria-hidden className="size-3.5 shrink-0 -rotate-90">
             <circle cx="8" cy="8" r={r} className="fill-none stroke-foreground/15 stroke-2" />
             {v > 0 && <circle cx="8" cy="8" r={r} className={cn('fill-none stroke-2', v > 80 ? 'stroke-warn' : 'stroke-muted-foreground')} strokeLinecap="round" strokeDasharray={`${(v / 100) * c} ${c}`} />}
           </svg>
           {/* In a narrow pane only the ring shows, like the chips beside it. */}
-          <span className="@max-[640px]/box:hidden">{Math.round(v)}%</span>
+          <span className="@max-[640px]/box:hidden @max-[360px]/toolbar:hidden">{Math.round(v)}%</span>
         </button>
       </TooltipTrigger>
       <TooltipContent className="flex-col items-center gap-0 text-center">

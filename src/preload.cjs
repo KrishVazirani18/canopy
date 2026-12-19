@@ -34,7 +34,8 @@ contextBridge.exposeInMainWorld('canopy', {
   gitInfo: (cwd) => ipcRenderer.invoke('git:info', cwd),
   reveal: (p) => ipcRenderer.invoke('shell:reveal', p),
   openPath: (p, cwd, reveal) => ipcRenderer.invoke('path:open', p, cwd, reveal),
-  fileApps: process.platform === 'darwin' ? {
+  // Settings → Chats → Open files with (src/file-apps.mjs): .app bundles on a Mac, programs on Windows.
+  fileApps: process.platform === 'darwin' || process.platform === 'win32' ? {
     list: () => ipcRenderer.invoke('file-apps:list'),
     set: (ext, action) => ipcRenderer.invoke('file-apps:set', ext, action),
   } : undefined,
@@ -73,25 +74,25 @@ contextBridge.exposeInMainWorld('canopy', {
   // toModel }, back?: { from, fromModel, toModel } }. `move`: the new chat carries on from the chat `from`. The reply
   // says which engine the chat runs on: Claude when the engine asked for is missing or known to be signed out.
   open: (cwd, resume, opts) => ipcRenderer.invoke('session:open', cwd, resume, opts),
-  send: (text, images, id) => ipcRenderer.invoke('session:send', text, images, id),
+  send: (text, images, id, sid) => ipcRenderer.invoke('session:send', text, images, id, sid),
   sideQuestion: (input) => ipcRenderer.invoke('side-question', input),
   onSideQuestion: on('side-question:changed'),
   // Edit and resend: the message and everything after it go, the model answers the new text. (An Antigravity chat
   // carries on in a new agy session each time; the window sees the usual `edit` and `meta { supersedes }` events.)
-  edit: (opts) => ipcRenderer.invoke('session:edit', opts),
-  editPreview: (messageId) => ipcRenderer.invoke('session:edit-preview', messageId),
-  queue: (text, images) => ipcRenderer.invoke('session:queue', text, images),
-  unqueue: (id) => ipcRenderer.invoke('session:unqueue', id),
-  requeue: (id, to) => ipcRenderer.invoke('session:requeue', id, to),
-  interrupt: () => ipcRenderer.invoke('session:interrupt'),
-  set: (key, value) => ipcRenderer.invoke('session:set', key, value),
-  respond: (id, answer) => ipcRenderer.invoke('session:respond', id, answer),
-  context: () => ipcRenderer.invoke('session:context'),
+  edit: (opts, sid) => ipcRenderer.invoke('session:edit', opts, sid),
+  editPreview: (messageId, sid) => ipcRenderer.invoke('session:edit-preview', messageId, sid),
+  queue: (text, images, sid) => ipcRenderer.invoke('session:queue', text, images, sid),
+  unqueue: (id, sid) => ipcRenderer.invoke('session:unqueue', id, sid),
+  requeue: (id, to, sid) => ipcRenderer.invoke('session:requeue', id, to, sid),
+  interrupt: (sid) => ipcRenderer.invoke('session:interrupt', sid),
+  set: (key, value, sid) => ipcRenderer.invoke('session:set', key, value, sid),
+  respond: (id, answer, sid) => ipcRenderer.invoke('session:respond', id, answer, sid),
+  context: (sid) => ipcRenderer.invoke('session:context', sid),
   widgetReport: (toolUseId, report) => ipcRenderer.invoke('widget:report', toolUseId, report),
   widgetShot: (sessionId, ref) => ipcRenderer.invoke('widget:shot', sessionId, ref),
   onEvent: on('session:event'),
-  stopTask: (taskId) => ipcRenderer.invoke('session:task-stop', taskId),
-  remoteControl: (on, name) => ipcRenderer.invoke('session:remote-control', on, name),
+  stopTask: (taskId, sid) => ipcRenderer.invoke('session:task-stop', taskId, sid),
+  remoteControl: (on, name, sid) => ipcRenderer.invoke('session:remote-control', on, name, sid),
   workflowAgents: (cwd, sessionId, taskId) => ipcRenderer.invoke('workflow:agents', cwd, sessionId, taskId),
   agentSteps: (cwd, sessionId, agentId, detailId) => ipcRenderer.invoke('agent:steps', cwd, sessionId, agentId, detailId),
   chatTotals: (cwd, sessionId) => ipcRenderer.invoke('session:totals', cwd, sessionId),
@@ -147,16 +148,28 @@ contextBridge.exposeInMainWorld('canopy', {
   heldChats: () => ipcRenderer.invoke('codex:held'),
   onHeldChats: on('codex:held'),
   chatsList: () => ipcRenderer.invoke('chats:list'),
+  moveTarget: (from, engine) => ipcRenderer.invoke('chats:move-target', from, engine), // a move goes back to this session (null: a new one)
   searchChats: (query) => ipcRenderer.invoke('chats:search', query),   // parallel chats: every open chat's state (src/chats.mjs)
   onChatsFocus: on('chats:focus'),     // a notification or the menu bar icon picked a chat: open it
   onChatDone: on('chats:done'),        // a chat finished a turn normally: play the completion sound
   onNewChat: on('app:new-chat'),       // "New Chat" in the menu bar icon's menu
   onAppError: on('app:error'),
+  // The window shows a usable screen (the app, a setup screen or the first run): this Canopy started (main.mjs).
+  appMounted: () => ipcRenderer.send('app:mounted'),
+  // Saved settings that could not be read, or a save that has not landed yet (main.mjs, src/state-file.mjs).
+  storage: {
+    get: () => ipcRenderer.invoke('storage:get'),
+    retry: () => ipcRenderer.invoke('storage:retry'),
+    startFresh: () => ipcRenderer.invoke('storage:fresh'),
+    onProblem: on('storage:problem'),
+  },
   onDevToggleSidebar: on('dev:toggle-sidebar'),
   onEngineUpdated: on('dev:engine-updated'),
   restartApp: () => ipcRenderer.send('dev:restart'),
   restartState: () => ipcRenderer.invoke('dev:restart-state'),
   restartCancel: () => ipcRenderer.send('dev:restart-cancel'),
+  pendingWork: () => ipcRenderer.invoke('app:pending-work'), // what a restart would cut off, as main counts it
+  onPendingWork: on('app:pending-work'),
   // Quit or Restart with chats working: the window asks in its own dialog and answers 'wait' | 'now' | 'cancel'.
   onRestartAsk: on('app:restart-ask'),
   onQuitPending: on('app:quit-pending'),               // "Quit when done" was picked
@@ -172,6 +185,8 @@ contextBridge.exposeInMainWorld('canopy', {
   restartChoice: (choice) => ipcRenderer.send('app:restart-choice', choice),
   setBadge: (n) => ipcRenderer.send('app:badge', n),
   setTheme: (p) => ipcRenderer.invoke('app:theme', p),
+  // Windows: the window's own buttons take the title bar's colours (renderer/src/lib/window-controls.ts).
+  setWindowControls: (colors) => ipcRenderer.send('app:window-controls', colors),
   // A Claude sign-in kept in a folder of its own (src/account-folders.mjs): add one (main shows Claude Code's own
   // sign-in and answers when it ends), or remove one that was added here.
   accountFolders: {
@@ -201,7 +216,7 @@ contextBridge.exposeInMainWorld('canopy', {
     check: () => ipcRenderer.invoke('app-update:check'),           // Check for Updates
     download: () => ipcRenderer.invoke('app-update:download'),     // with automatic updates off: download the one on offer
     setAuto: (on) => ipcRenderer.invoke('app-update:auto', on),
-    installRequired: () => ipcRenderer.invoke('app-update:required'),      // "Update required": download, install, restart
+    installRequired: (opts) => ipcRenderer.invoke('app-update:required', opts), // "Update required": download, install, restart ({ retry }: the button)
     cancelRequired: () => ipcRenderer.invoke('app-update:required-cancel'),
     onStatus: on('app-update:status'),
   },
@@ -216,7 +231,8 @@ contextBridge.exposeInMainWorld('canopy', {
     noticeUp: () => ipcRenderer.invoke('telemetry:notice-up'),     // the first-launch notice is on screen now
     onStatus: on('telemetry:status'),
   },
-  backgroundChrome: process.platform === 'darwin' ? {
+  // The Chrome connector runs on a Mac and on Windows (src/core/background-chrome.mjs CHROME_PLATFORMS).
+  backgroundChrome: process.platform === 'darwin' || process.platform === 'win32' ? {
     openSettings: () => ipcRenderer.invoke('background-chrome:settings'),
   } : undefined,
   // What Codex needs before it can use the Mac (src/computer-use.mjs): Settings → Codex, and a failed step's fix.

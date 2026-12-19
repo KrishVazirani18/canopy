@@ -3,6 +3,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import { api, type HomeDay } from './api';
 import { feature } from './telemetry';
 import { reportStop } from './stop-feedback';
+import { joinReturned, returnDraft } from './composer-drafts';
 
 export type HomeAsk = { id: number; title: string | null; toolName: string | null; kind: 'tool' | 'question' | 'plan' | 'elicitation' | null; detail: string; message: string | null; since: number };
 export type HomeChat = {
@@ -35,7 +36,15 @@ export function useHome(): HomeChat[] | null {
 }
 export const homeAvailable = () => !!api.homeList;
 export const homeRespond = (sid: string, id: number, answer: { action: string }) => api.homeRespond?.(sid, id, answer);
-export const homeStop = (sid: string) => { feature('stop_clicked'); return reportStop(api.homeStop?.(sid), 'Couldn’t stop the reply'); };
+// Stop from Home: what was queued behind the reply goes back to that chat's message box, as a stop in the chat does.
+export const homeStop = (chat: { sid: string; sessionId: string }) => {
+  feature('stop_clicked');
+  const request = api.homeStop?.(chat.sid).then((r) => {
+    if (r?.returned?.length) returnDraft(`s:${chat.sessionId}`, joinReturned(r.returned));
+    return { ok: r?.ok !== false, message: r?.message };
+  });
+  return reportStop(request, 'Couldn’t stop the reply');
+};
 export const homeStopTasks = (sid: string, ids: string[]) => reportStop(api.homeStopTasks?.(sid, ids), ids.length === 1 ? 'Couldn’t stop the task' : 'Couldn’t stop all tasks');
 
 /** Today in quarter hours for Home's strip: fetched on open, then every half minute while Home is on screen.

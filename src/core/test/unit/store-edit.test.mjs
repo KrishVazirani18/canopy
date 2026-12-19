@@ -82,11 +82,13 @@ test('messages carry their saved id: from history, from a send, and from a queue
   assert.match(sent.uuid, UUID);
   assert.deepEqual(bridge.calls.at(-1), ['send', 'fourth', [], sent.uuid], 'the same id goes to the engine with the message');
   assert.equal(E.editBlocked(sent), null);
-  // A send that never reached Claude Code leaves a bubble that can't be edited.
+  // A send that never reached Claude Code leaves no bubble to edit (its words go back to the message box), and the
+  // message object it had is marked as never sent.
   bridge.sendReply = { error: 'No session open.' };
   s.dispatch('fifth', []);
   const lost = s.items.at(-1);
   await tick();
+  assert.equal(s.items.includes(lost), false);
   assert.equal(lost.unsent, true);
   assert.equal(E.editBlocked(lost), 'unsent');
 });

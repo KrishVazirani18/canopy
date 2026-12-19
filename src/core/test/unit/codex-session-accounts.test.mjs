@@ -283,7 +283,7 @@ test('a chat whose account cannot be launched does not start: it says why, hands
   const W = await world();
   W.reg.setActive('codex', 'codex-key-1');
   const cases = [
-    ['account-locked', /could not be read from the Keychain/, () => W.held.delete('codex-key-1'), () => W.held.set('codex-key-1', KEY)],
+    ['account-locked', /could not be (read from the Keychain|unlocked on this computer)/, () => W.held.delete('codex-key-1'), () => W.held.set('codex-key-1', KEY)],
     ['account-invalid-key', /no longer works/, () => W.reg.note('codex-key-1', { state: 'invalid-key' }), () => W.reg.note('codex-key-1', { state: 'ok' })],
   ];
   for (const [code, words, breakIt, mendIt] of cases) {

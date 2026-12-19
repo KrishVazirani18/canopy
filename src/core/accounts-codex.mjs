@@ -42,7 +42,7 @@
 //   chatAccount(...)          the account a chat opens on: a new one by what is in use, a saved one by how it began
 //   codexAccounts(...)        the engine object the registry works with (see accounts.mjs)
 import path from 'node:path';
-import { refuse } from './accounts.mjs';
+import { keyLockedText, refuse } from './accounts.mjs';
 import { folderEnv } from './accounts-codex-home.mjs';
 
 /** The login Codex itself holds. */
@@ -139,7 +139,7 @@ export function launchEnv(account, base, { key, name = 'This account', codexHome
   // Whatever else this is, it is not something Canopy can launch Codex on, and it is never launched on the login
   // Codex holds instead.
   if (!isPastedKey(account)) throw refuse('account-unsupported', `${name} is not an account Codex can be started on.`);
-  if (typeof key !== 'string' || !key) throw refuse('account-locked', `The key for ${name} could not be read from the Keychain.`);
+  if (typeof key !== 'string' || !key) throw refuse('account-locked', keyLockedText(name));
   // Like a key exported in a terminal, the commands Codex runs in that chat can read it.
   return { ...base, [KEY_VAR]: key };
 }
@@ -172,23 +172,29 @@ export function launchConfig(account) {
  * A chat begun on a login kept in a folder of its own opens on that login and no other, for as long as it is in
  * Canopy, and says its account is gone after that. Codex itself would open it on any login. Canopy does not: a
  * chat is never moved from one plan's login to another's.
+ *
+ * `login` is what the chat recorded of its login when it began (codex-chats.mjs): when it is there it alone decides,
+ * whatever is in use now and whatever happened to the account since. Without it (a chat recorded before it was
+ * kept) the kind is told from `beganOn`, as before.
  * @param {{
  *   saved?: boolean,              the chat has a conversation on disk
  *   began?: string | null,        the account it began on, as Canopy recorded it (null: Codex's own login)
  *   beganOn?: 'login' | null,     what kind that was: 'login' for one kept in a folder of its own, else a pasted key
+ *   login?: 'own' | 'key' | 'folder' | null,   the kind the chat recorded when it began (null: not recorded)
  *   inUse?: string | null,        the account new chats use (the registry's `pin`)
  *   isKey?: (id: string) => boolean,   is this id a pasted key that is in Canopy now?
  * }} o
  * @returns {string | null}
  */
-export function chatAccount({ saved = false, began = null, beganOn = null, inUse = null, isKey } = {}) {
+export function chatAccount({ saved = false, began = null, beganOn = null, login = null, inUse = null, isKey } = {}) {
   const key = (id) => { try { return typeof id === 'string' && !!id && isKey?.(id) === true; } catch { return false; } };
   // The login Codex holds is never named: it is "as Codex finds itself". So a chat's account, when it has one, is
   // an account added in Canopy: a pasted key, or a login in a folder of its own.
   const pin = typeof inUse === 'string' && inUse && inUse !== DEFAULT_ID ? inUse : null;
   if (!saved) return pin;
+  if (login === 'own') return null;
   if (typeof began !== 'string' || !began || began === DEFAULT_ID) return null;
-  if (beganOn === 'login') return began;
+  if (login === 'folder' || beganOn === 'login') return began;
   if (key(began)) return began;
   return key(pin) ? pin : began;
 }

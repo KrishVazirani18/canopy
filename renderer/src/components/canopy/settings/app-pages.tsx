@@ -4,6 +4,7 @@
 import { useEffect, useState } from 'react';
 import { PlayIcon } from 'lucide-react';
 import { Kbd } from '@/components/ui/kbd';
+import { shortcutKeys } from '@/lib/platform';
 import { MODES, setMode } from '../controls';
 import { choices } from '@/lib/choices';
 import { SOUNDS, getSound, setSound, testSound, type SoundId } from '@/lib/sound';
@@ -91,7 +92,6 @@ const SHORTCUTS: { group: string; keys: [string, string][] }[] = [
   { group: 'Message box', keys: [['Send', '↵'], ['New line', '⇧↵'], ['Commands and skills', '/'], ['Mention a file', '@'], ['Switch permissions', '⇧⇥']] },
   { group: 'While Claude works', keys: [['Stop', 'Esc'], ['Send now, steering the reply', '⌘↵'], ['Steer with what’s typed or queued', 'Esc Esc']] },
 ];
-const keyParts = (k: string) => k.split(' ').flatMap((chord, i) => [...(i ? [' '] : []), ...chord.split(/(?=[⌘⇧⌥⌃])|(?<=[⌘⇧⌥⌃])/).filter(Boolean)]);
 
 export function Shortcuts() {
   return (
@@ -100,7 +100,7 @@ export function Shortcuts() {
         <Section key={g.group} title={g.group}>
           {g.keys.map(([label, keys]) => (
             <Row key={label} label={label}>
-              <span className="flex items-center gap-1">{keyParts(keys).map((p, i) => p === ' ' ? <span key={i} className="w-1" /> : <Kbd key={i}>{p}</Kbd>)}</span>
+              <span className="flex items-center gap-1">{shortcutKeys(keys).map((p, i) => p === ' ' ? <span key={i} className="w-1" /> : <Kbd key={i}>{p}</Kbd>)}</span>
             </Row>
           ))}
         </Section>

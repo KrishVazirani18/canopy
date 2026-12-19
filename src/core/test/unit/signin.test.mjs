@@ -7,7 +7,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
-import { core } from '../helpers.mjs';
+import { core, onlyOn } from '../helpers.mjs';
+import { fakeBin } from '../fake-bin.mjs';
 
 const S = await core('signin.mjs');
 const C = await core('accounts-claude.mjs');
@@ -17,12 +18,8 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), 'canopy-unit-signin-'));
 after(() => fs.rmSync(root, { recursive: true, force: true }));
 let seq = 0;
 const dir = (name = `d${++seq}`) => { const d = path.join(root, name); fs.mkdirSync(d, { recursive: true }); return d; };
-function script(file, body, mode = 0o755) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, `#!/bin/sh\n${body}\n`);
-  fs.chmodSync(file, mode);
-  return file;
-}
+// A stand-in for `claude`: a shell script, and on Windows an .exe that runs it (../fake-bin.mjs).
+const script = (file, body) => fakeBin(file, body);
 
 // What the login shell might hand the app: every token variable, a proxy, a cloud switch, and what an agent
 // session or the app's own runtime leaves behind.
@@ -54,11 +51,19 @@ test('a sign-in never starts with a token variable, a proxy, a cloud switch or a
   assert.equal(S.signInEnv({ ...SHELL, CLAUDE_CONFIG_DIR: '/Users/someone/.claude-work' }).CLAUDE_CONFIG_DIR, '/Users/someone/.claude-work');
 });
 
+test('on Windows a token variable in any case never reaches the sign-in; a Mac goes by exact names, as before', { skip: missing }, () => {
+  const odd = { ...CLEAN, Anthropic_Api_Key: 'sk-odd', claude_code_oauth_token: 'tok', Anthropic_Auth_Token: 'auth' };
+  const env = S.signInEnv(odd, null, 'win32');
+  for (const k of Object.keys(env)) assert.ok(!S.TOKEN_VARS.includes(k.toUpperCase()), `${k} reached the sign-in`);
+  assert.equal(env.MY_VAR, 'kept');
+  assert.equal(S.signInEnv(odd, null, 'darwin').Anthropic_Api_Key, 'sk-odd', 'a Mac: another name is another variable');
+});
+
 test('an account in a folder of its own signs in to that folder; a missing folder or no environment starts nothing', { skip: missing }, () => {
   const folder = dir();
   const env = S.signInEnv({ ...SHELL, CLAUDE_CONFIG_DIR: '/Users/someone/.claude-work' }, folder);
   assert.equal(env.CLAUDE_CONFIG_DIR, folder);
-  assert.equal(env.CLAUDE_CODE_PLUGIN_CACHE_DIR, '/Users/someone/.claude-work/plugins');
+  assert.equal(env.CLAUDE_CODE_PLUGIN_CACHE_DIR, path.join('/Users/someone/.claude-work', 'plugins'));
   for (const k of S.TOKEN_VARS) assert.ok(!(k in env));
   assert.throws(() => S.signInEnv(SHELL, path.join(root, 'not-there')), (err) => err.code === 'account-missing' && /this account/.test(err.message));
   for (const junk of [null, undefined, 'x', []]) assert.throws(() => S.signInEnv(junk), (err) => err.code === 'no-env');
@@ -89,11 +94,11 @@ function fakeClaude() {
     `echo "$*" >> '${calls}'`,
     'if [ "$1 $2 $3" != "auth status --json" ]; then echo "only auth status is ever asked" >&2; exit 64; fi',
     'case "$CLAUDE_CONFIG_DIR" in',
-    `  *good) ${answer({ loggedIn: true, authMethod: 'claude.ai', apiProvider: 'firstParty', subscriptionType: 'max', email: 'me@example.com', orgId: 'o1', orgName: 'Acme', configDirectory: '__DIR__' }).replace('__DIR__', "'\"$CLAUDE_CONFIG_DIR\"'")} ;;`,
-    `  *console) ${answer({ loggedIn: true, authMethod: 'api_key', apiProvider: 'firstParty', apiKeySource: '/login managed key', email: 'me@example.com', orgId: 'o2', configDirectory: '__DIR__' }).replace('__DIR__', "'\"$CLAUDE_CONFIG_DIR\"'")} ;;`,
+    `  *good) ${answer({ loggedIn: true, authMethod: 'claude.ai', apiProvider: 'firstParty', subscriptionType: 'max', email: 'me@example.com', orgId: 'o1', orgName: 'Acme', configDirectory: '__DIR__' }).replace('__DIR__', "'\"${CLAUDE_CONFIG_DIR//\\\\/\\\\\\\\}\"'")} ;;`,
+    `  *console) ${answer({ loggedIn: true, authMethod: 'api_key', apiProvider: 'firstParty', apiKeySource: '/login managed key', email: 'me@example.com', orgId: 'o2', configDirectory: '__DIR__' }).replace('__DIR__', "'\"${CLAUDE_CONFIG_DIR//\\\\/\\\\\\\\}\"'")} ;;`,
     `  *elsewhere) ${answer({ loggedIn: true, authMethod: 'claude.ai', apiProvider: 'firstParty', email: 'me@example.com', configDirectory: '/Users/someone/.claude' })} ;;`,
     `  *nofolder) ${answer({ loggedIn: true, authMethod: 'claude.ai', apiProvider: 'firstParty', email: 'me@example.com' })} ;;`,
-    `  *helper) ${answer({ loggedIn: true, authMethod: 'api_key_helper', apiProvider: 'firstParty', configDirectory: '__DIR__' }).replace('__DIR__', "'\"$CLAUDE_CONFIG_DIR\"'")} ;;`,
+    `  *helper) ${answer({ loggedIn: true, authMethod: 'api_key_helper', apiProvider: 'firstParty', configDirectory: '__DIR__' }).replace('__DIR__', "'\"${CLAUDE_CONFIG_DIR//\\\\/\\\\\\\\}\"'")} ;;`,
     `  *out) ${answer({ loggedIn: false })} ;;`,
     '  *silent) exit 3 ;;',
     `  *) ${answer({ loggedIn: true, authMethod: 'claude.ai', apiProvider: 'firstParty', subscriptionType: 'pro', email: 'own@example.com', configDirectory: path.join(os.homedir(), '.claude') })} ;;`,
@@ -131,9 +136,26 @@ test('after exit 0 Claude Code is asked who signed in, and the answer must be a 
 
 // ---- the script for Terminal ----
 
+test('on Windows cmd.exe runs the batch file: a non-ASCII folder arrives as written, and the file deletes itself', { skip: missing || onlyOn('win32'), timeout: 30_000 }, async () => {
+  const { spawnSync } = await import('node:child_process');
+  const bin = dir('José bin');
+  fs.writeFileSync(path.join(bin, 'probe.js'), "require('fs').writeFileSync(require('path').join(__dirname, 'out.json'), JSON.stringify({ dir: process.env.CLAUDE_CONFIG_DIR, args: process.argv.slice(2) }))");
+  fs.writeFileSync(path.join(bin, 'claude.cmd'), `@echo off\r\n"${process.execPath}" "%~dp0probe.js" %*\r\n`);
+  const folder = path.join(root, 'José', 'büro');
+  const text = S.terminalScript({ claudePath: path.join(bin, 'claude.cmd'), base: { ...process.env }, env: { ...S.signInEnv({ ...process.env }), CLAUDE_CONFIG_DIR: folder }, args: S.signInArgs({ email: 'me@example.com' }), platform: 'win32' });
+  const scriptDir = dir('script');
+  const file = path.join(scriptDir, 'Sign in to Claude Code.cmd');
+  fs.writeFileSync(file, text);
+  const r = spawnSync('cmd.exe', ['/d', '/c', file], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, timeout: 20_000 });
+  assert.equal(r.status, 0, String(r.stdout) + String(r.stderr));
+  assert.doesNotMatch(String(r.stdout) + String(r.stderr), /cannot be found|cannot find the path/i);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(bin, 'out.json'), 'utf8')), { dir: folder, args: ['auth', 'login', '--email', 'me@example.com'] });
+  assert.ok(!fs.existsSync(file), 'the batch file deleted itself');
+});
+
 test('the Terminal script clears the login variables, names only the account’s folder, and holds no secret', { skip: missing }, () => {
   const folder = dir("it's here");
-  const own = S.terminalScript({ claudePath: '/Users/some one/.local/bin/claude', base: SHELL, env: S.signInEnv(SHELL), args: S.signInArgs({ console: true, email: 'me@example.com' }) });
+  const own = S.terminalScript({ claudePath: '/Users/some one/.local/bin/claude', base: SHELL, env: S.signInEnv(SHELL), args: S.signInArgs({ console: true, email: 'me@example.com' }), platform: 'darwin' });
   const lines = own.split('\n');
   assert.equal(lines[0], '#!/bin/sh');
   assert.ok(lines.includes(`unset ${C.LOGIN_VARS.join(' ')}`));
@@ -142,10 +164,44 @@ test('the Terminal script clears the login variables, names only the account’s
   for (const v of Object.values(TOKENS)) assert.ok(!own.includes(v), 'a token value was written into the script');
   assert.ok(!own.includes('proxy.example'));
 
-  const extra = S.terminalScript({ claudePath: '/usr/local/bin/claude', base: SHELL, env: S.signInEnv(SHELL, folder), args: S.signInArgs() });
+  const extra = S.terminalScript({ claudePath: '/usr/local/bin/claude', base: SHELL, env: S.signInEnv(SHELL, folder), args: S.signInArgs(), platform: 'darwin' });
   assert.ok(extra.includes(`export CLAUDE_CONFIG_DIR='${folder.replace("'", "'\\''")}'`), 'a quote in a path cannot end the string');
   assert.ok(extra.includes(`export CLAUDE_CODE_PLUGIN_CACHE_DIR='${path.join(os.homedir(), '.claude', 'plugins')}'`));
   assert.equal(extra.split('\n').at(-2), "exec '/usr/local/bin/claude' 'auth' 'login'");
+});
+
+test('on Windows the same sign-in is a batch file: the login variables cleared, only the account’s folder named, no secret', { skip: missing }, () => {
+  const own = S.terminalScript({ claudePath: 'C:\\Users\\some one\\.local\\bin\\claude.exe', base: SHELL, env: S.signInEnv(SHELL), args: S.signInArgs({ console: true, email: 'me@example.com' }), platform: 'win32' });
+  assert.ok(own.endsWith('\r\n') && !own.replaceAll('\r\n', '').includes('\n'), 'CRLF line endings, as cmd reads them');
+  const lines = own.split('\r\n');
+  assert.equal(lines[0], '@echo off');
+  assert.equal(lines[1], 'chcp 65001 >nul', 'cmd reads the rest as UTF-8, not the console\'s code page');
+  for (const k of C.LOGIN_VARS) assert.ok(lines.includes(`set "${k}="`), `${k} is cleared`);
+  assert.equal(lines.at(-4), '"C:\\Users\\some one\\.local\\bin\\claude.exe" "auth" "login" "--console" "--email" "me@example.com"');
+  assert.equal(lines.at(-3), 'if errorlevel 1 pause', 'a console that failed stays open to be read');
+  assert.equal(lines.at(-2), S.BATCH_SELF_DELETE, 'and only then it deletes itself, as cmd reads it line by line');
+  assert.ok(!/CLAUDE_CONFIG_DIR|CLAUDE_CODE_PLUGIN_CACHE_DIR/.test(own), 'Claude Code’s own folder: nothing to point it at');
+  for (const v of Object.values(TOKENS)) assert.ok(!own.includes(v), 'a token value was written into the script');
+  assert.ok(!own.includes('proxy.example'));
+
+  const env = { ...S.signInEnv(SHELL), CLAUDE_CONFIG_DIR: 'C:\\Users\\me\\.canopy\\accounts\\100% "work"', CLAUDE_CODE_PLUGIN_CACHE_DIR: 'C:\\Users\\me\\.claude\\plugins' };
+  const extra = S.terminalScript({ claudePath: 'C:\\claude.exe', base: SHELL, env, args: S.signInArgs(), platform: 'win32' }).split('\r\n');
+  assert.ok(extra.includes('set "CLAUDE_CONFIG_DIR=C:\\Users\\me\\.canopy\\accounts\\100%% work"'), 'a % is doubled and a double quote cannot end the value');
+  assert.ok(extra.includes('set "CLAUDE_CODE_PLUGIN_CACHE_DIR=C:\\Users\\me\\.claude\\plugins"'));
+  assert.equal(extra.at(-4), '"C:\\claude.exe" "auth" "login"');
+
+  // A .cmd launcher Canopy could not read (directPath finds nothing behind it) is run with `call`: a batch file that
+  // names another one without it would end there and never reach its own last lines.
+  const npm = S.terminalScript({ claudePath: 'C:\\nowhere\\npm\\claude.cmd', base: SHELL, env: S.signInEnv(SHELL), args: S.signInArgs(), platform: 'win32' }).split('\r\n');
+  assert.equal(npm.at(-4), 'call "C:\\nowhere\\npm\\claude.cmd" "auth" "login"');
+  assert.equal(npm.at(-2), S.BATCH_SELF_DELETE);
+
+  // A user name outside ASCII: written as UTF-8 and read as UTF-8 after chcp 65001, not in the console's code page.
+  const zoe = S.terminalScript({ claudePath: 'C:\\Users\\Zoë\\.local\\bin\\claude.exe', base: SHELL, env: { ...S.signInEnv(SHELL), CLAUDE_CONFIG_DIR: 'C:\\Users\\Zoë\\.canopy\\accounts\\çà' }, args: S.signInArgs(), platform: 'win32' });
+  const zl = zoe.split('\r\n');
+  assert.ok(zl.indexOf('chcp 65001 >nul') > 0 && zl.indexOf('chcp 65001 >nul') < zl.findIndex((l) => l.includes('Zoë')), 'the code page is set before any path');
+  assert.ok(zl.includes('set "CLAUDE_CONFIG_DIR=C:\\Users\\Zoë\\.canopy\\accounts\\çà"'));
+  assert.equal(zl.at(-4), '"C:\\Users\\Zoë\\.local\\bin\\claude.exe" "auth" "login"');
 });
 
 // ---- the runner, with a terminal that records ----
@@ -179,6 +235,7 @@ function make({ env = SHELL, accounts = [DEFAULT], auth = PLAN, term = fakeTermi
     onSignedIn: (r) => { confirmed.push(r); return over.named; },
     openTerminal: async (text) => { scripts.push(text); return over.terminal ?? { ok: true }; },
     log: (m) => logs.push(m), attachMs: over.attachMs ?? 20_000, killMs: over.killMs ?? 20,
+    platform: over.platform ?? 'darwin', // the Mac's terminal and kills on any computer; Windows' are tested on their own
   });
   const phases = () => states.map((s) => s.phase);
   return { signIn, term, states, phases, out, logs, confirmed, asked, scripts };
@@ -415,7 +472,8 @@ test('Open in Terminal instead: the sign-in here stops, and Claude Code is asked
   assert.deepEqual(await signIn.toTerminal(r.id), { ok: true });
   assert.deepEqual(term.last.kills, ['SIGHUP'], 'two sign-ins never run side by side');
   assert.equal(scripts.length, 1);
-  assert.ok(scripts[0].includes(`export CLAUDE_CONFIG_DIR='${folder}'`) && scripts[0].includes("exec '/opt/fake/claude' 'auth' 'login'"));
+  // make() pins the Mac's terminal on every computer (the batch file Windows gets has tests of its own).
+  assert.ok(scripts[0].includes(`export CLAUDE_CONFIG_DIR='${folder}'`) && scripts[0].includes("exec '/opt/fake/claude' 'auth' 'login'"), scripts[0]);
   for (const v of Object.values(TOKENS)) assert.ok(!scripts[0].includes(v));
   assert.equal(signIn.state.phase, 'terminal');
   term.last.ends(0); // the one that was stopped here: not this sign-in's any more
@@ -437,5 +495,6 @@ test('Open in Terminal instead: the sign-in here stops, and Claude Code is asked
   assert.deepEqual(await b.signIn.toTerminal(r2.id), { ok: false, message: 'No app opens .command files.' });
   assert.deepEqual([b.signIn.state.phase, b.term.last.kills.length], ['running', 0]);
   assert.deepEqual(await b.signIn.check(r2.id), { ok: false }, 'nothing to check while it runs here');
-  assert.deepEqual(await b.signIn.toTerminal('another-id'), { ok: false, message: 'Terminal couldn’t be opened.' });
+  // make() pins the Mac's terminal, so its words are the Mac's on any computer.
+  assert.deepEqual(await b.signIn.toTerminal('another-id'), { ok: false, message: S.terminalFailed('darwin') });
 });

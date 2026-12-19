@@ -32,12 +32,13 @@
 //  - A second Codex login lives in a folder of its own, and a helper started for it (`home`) is asked nothing until
 //    its process has said that this folder is the one it keeps its login in. So a sign-in, a sign-out or a question
 //    meant for that login can never land on the login Codex holds itself.
-import { execFile, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { constants as FS } from 'node:fs';
 import { access, realpath, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { RpcPeer, rpcError } from './codex-rpc.mjs';
+import { envDelete, findTool, killTree, launchOptions, runTool, toolLaunch, windowsInstallPlaces } from './processes.mjs';
 import { sleep } from './supervisor.mjs';
 
 const soft = async (f) => { try { return await import(f); } catch (err) { return { __missing: String(err?.message ?? err) }; } };
@@ -122,7 +123,7 @@ export function accountCallRefusal(method, params) {
 
 // Variables that describe a Codex session Canopy itself was launched from (a terminal inside Codex). A child that
 // inherits them believes it is nested or sandboxed. The user's login (CODEX_HOME, OPENAI_API_KEY, CODEX_API_KEY)
-// is theirs and is never touched.
+// is theirs and is never touched. On Windows a variable's name has no case, so every spelling of these goes.
 const CODEX_SESSION_VARS = new Set([
   'CODEX_THREAD_ID', 'CODEX_SESSION_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'CODEX_PERMISSION_PROFILE',
   'CODEX_INTERNAL_ORIGINATOR_OVERRIDE', 'CODEX_NON_INTERACTIVE', 'CODEX_MANAGED_PACKAGE_ROOT',
@@ -130,8 +131,11 @@ const CODEX_SESSION_VARS = new Set([
 // The same host variables the Claude path drops, for when env.mjs did not load.
 const HOST_VARS = /^(CLAUDECODE|CLAUDE_PID|CLAUDE_EFFORT|CLAUDE_AGENT_SDK_VERSION|CLAUDE_CODE_(ENTRYPOINT|SESSION_ID|CHILD_SESSION|SESSION_ATTENDED|EXECPATH|SSE_PORT|MESSAGING_.*)|NODE_OPTIONS|ELECTRON_.*|npm_.*)$/;
 
-/** The environment for a Codex child: the user's, without what the host app or a parent agent session put there. */
-export function codexEnv(base) {
+/**
+ * The environment for a Codex child: the user's, without what the host app or a parent agent session put there.
+ * `platform` is for the tests.
+ */
+export function codexEnv(base, platform = process.platform) {
   const src = isPlain(base) ? base : process.env;
   let env = null;
   try { env = envMod.scrubEnv?.(src) ?? null; } catch { env = null; }
@@ -139,7 +143,7 @@ export function codexEnv(base) {
     env = {};
     for (const [k, v] of Object.entries(src)) if (typeof v === 'string' && k && !HOST_VARS.test(k)) env[k] = v;
   }
-  for (const k of Object.keys(env)) if (CODEX_SESSION_VARS.has(k)) delete env[k];
+  for (const name of CODEX_SESSION_VARS) envDelete(env, name, platform);
   if (!env.HOME) env.HOME = os.homedir();
   return env;
 }
@@ -294,11 +298,19 @@ async function worldWritable(p) { try { return ((await stat(p)).mode & 0o002) !=
 
 /**
  * Path of the user's `codex`, or null when Codex is not installed: an explicit override (CANOPY_CODEX_PATH), then
- * PATH (absolute entries only, as the terminal would resolve it), then the usual install locations.
+ * PATH (absolute entries only, as the terminal would resolve it), then the usual install locations. On Windows that
+ * is codex.exe from OpenAI's installer or npm's codex.cmd, found by PATH (however Path is spelled) and PATHEXT, then
+ * where those installers put it (processes.mjs findTool, windowsInstallPlaces), and never in a Mac install place.
+ * @param {object} [env]
+ * @param {string} [platform]
  */
-export async function findCodex(env) {
+export async function findCodex(env, platform = process.platform) {
   try {
     const e = isPlain(env) ? env : process.env;
+    if (platform === 'win32') {
+      // codex.exe from OpenAI's installer, or npm's codex.cmd (started as node.exe with its script: see processes.mjs).
+      return (await findTool('codex', { env: e, override: e.CANOPY_CODEX_PATH, extra: windowsInstallPlaces('codex', e), platform }))?.path ?? null;
+    }
     const tried = new Set();
     const attempt = async (p) => { if (tried.has(p)) return null; tried.add(p); return (await vetExecutable(p)) ? p : null; };
     if (isAbs(e.CANOPY_CODEX_PATH)) { const hit = await attempt(e.CANOPY_CODEX_PATH); if (hit) return hit; }
@@ -321,7 +333,7 @@ export function codexVersion(codexPath, env, { timeoutMs = 5000 } = {}) {
   return new Promise((resolve) => {
     if (!isAbs(codexPath)) return resolve(null);
     try {
-      const child = execFile(codexPath, ['--version'], { env: codexEnv(env), cwd: os.homedir(), timeout: timeoutMs, killSignal: 'SIGKILL', windowsHide: true }, (err, stdout) => {
+      const child = runTool(codexPath, ['--version'], { env: codexEnv(env), cwd: os.homedir(), timeout: timeoutMs, killSignal: 'SIGKILL', windowsHide: true }, (err, stdout) => {
         const line = err ? '' : String(stdout ?? '').trim().split('\n')[0];
         resolve(line.match(/\d+\.\d+\.\d+\S*/)?.[0] ?? (line.slice(0, 120) || null));
       });
@@ -378,7 +390,9 @@ export class CodexProcess {
     this.startedAt = Date.now();
     let child;
     try {
-      child = this.spawnFn(this.codexPath, this.args, { cwd: this.cwd, env: this.env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+      // On a Mac this is codexPath itself; on Windows npm's codex.cmd is started as what it names (processes.mjs).
+      const launch = toolLaunch(this.codexPath, this.args, { env: this.env });
+      child = this.spawnFn(launch.command, launch.args, launchOptions(launch, { cwd: this.cwd, env: this.env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }));
     } catch (error) {
       this.finish({ code: null, signal: null, failed: true, error });
       this.ready = Promise.reject(rpcError('spawn', `Codex could not be launched: ${errText(error)}`, { cause: error }));
@@ -446,9 +460,10 @@ export class CodexProcess {
   respond(id, result) { return this.rpc.respond(id, result); }
   respondError(id, code, message) { return this.rpc.respondError(id, code, message); }
 
+  // On Windows any kill ends the whole tree (taskkill /T /F): Codex's own children, and node.exe's when npm's launcher was read.
   kill(signal = 'SIGKILL') {
     if (!this.child || this.exit) return;
-    try { this.child.kill(signal); } catch { /* already gone */ }
+    killTree(this.child, { signal });
   }
 
   /**

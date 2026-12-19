@@ -1,7 +1,7 @@
 // Signing in to Antigravity from Canopy, and out again when the user asks.
 //
 // The sign-in is agy's own: Canopy runs `agy login` and waits. agy opens Google's page in the browser itself, takes
-// the answer on a local port, and keeps the login where it always does (the Mac's Keychain). Canopy never sees the
+// the answer on a local port, and keeps the login where it always does (the Mac's Keychain; on Windows, Windows Credential Manager). Canopy never sees the
 // login, never reads where agy keeps it, and never changes where it is kept. When the browser cannot hand the answer
 // back (another device, a blocked page), "Use a Code Instead" runs `agy login --no-browser`: agy prints Google's page,
 // Canopy opens it in the browser, and the code Google shows is typed into agy, through the window, as the user pastes
@@ -24,6 +24,7 @@
 import { spawn } from 'node:child_process';
 import { agyEnv, scratchDir } from './core/agy-host.mjs';
 import { DEFAULT_ID, agyStatus, readStatus } from './core/accounts-agy.mjs';
+import { machineWord } from './core/machine.mjs';
 
 /** idle: no sheet. starting, waiting, checking: a sign-in is under way. done, failed: it ended, and the sheet says how. */
 export const PHASES = Object.freeze(['idle', 'starting', 'waiting', 'checking', 'done', 'failed']);
@@ -263,7 +264,7 @@ export class AgySignIn {
    */
   async signOut() {
     if (UNDER_WAY.has(this.phase) || this.leaving) return { ok: false, code: 'busy', message: 'Finish or cancel the sign-in first.' };
-    if (!this.#path()) return { ok: false, code: 'not-installed', message: 'Antigravity is not on this Mac.' };
+    if (!this.#path()) return { ok: false, code: 'not-installed', message: `Antigravity is not on this ${machineWord()}.` };
     this.leaving = true;
     this.#emit();
     try {
@@ -298,7 +299,7 @@ export class AgySignIn {
     this.opened = false;
     this.message = null;
     this.detail = null;
-    if (!agyPath) { this.#fail('not-installed', 'Antigravity is not on this Mac.'); return false; }
+    if (!agyPath) { this.#fail('not-installed', `Antigravity is not on this ${machineWord()}.`); return false; }
     let child;
     try {
       child = this.spawnFn(agyPath, [...LOGIN_ARGS[mode]], { cwd: scratchDir(), env: agyEnv(this.envFn() ?? undefined), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });

@@ -1,9 +1,11 @@
 // Pick one immutable cutoff before creating a child. The source session is never resumed, stopped or rewound.
+import os from 'node:os';
 import { getSessionMessages } from '@anthropic-ai/claude-agent-sdk';
 import { adaptHistory } from './core/adapter.mjs';
 import { fork } from './core/sessions.mjs';
 import { stripLeads } from './core/notes.mjs';
 import { buildDigest } from './core/handoff.mjs';
+import { mayTouch } from './core/remote-path.mjs';
 
 const noReply = 'There isn’t a finished reply to fork yet.';
 const missing = 'That message could not be found in the saved chat.';
@@ -52,7 +54,10 @@ export async function forkClaudeChat({ id, cwd, before, session, title }, { read
   return { id: result.sessionId, draft, model: prior.findLast(row => row.type === 'assistant')?.message?.model };
 }
 
-export async function forkCodexChat({ id, before, session, cwd, title, loadImage }, ask) {
+// A picture of the message is read back from the file Codex recorded (localImage). Codex's saved history names it, and
+// a chat from Codex's own apps can name any path: one on another computer is not read (remote-path.mjs), unless it is
+// in the chat's folder or the home folder on a server, and the fork says the attachment is unavailable.
+export async function forkCodexChat({ id, before, session, cwd, title, loadImage, home = os.homedir(), platform = process.platform }, ask) {
   // Canopy's live bubble id and Codex's persisted item id can differ. Both name the same opening prompt.
   const sent = before && session?.sendTurns?.get(before);
   if (sent && !sent.first) throw new Error('Fork from the message that started this reply.');
@@ -75,6 +80,7 @@ export async function forkCodexChat({ id, before, session, cwd, title, loadImage
         const restored = [];
         for (const image of images) {
           if (image.type === 'localImage' && loadImage) {
+            if (typeof image.path !== 'string' || !mayTouch(image.path, [cwd, home], platform)) break;
             const attachment = await loadImage(image.path);
             if (!attachment) break;
             restored.push(attachment);

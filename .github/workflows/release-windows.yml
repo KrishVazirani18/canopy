@@ -1,0 +1,302 @@
+name: Release for Windows
+
+# The Windows half of a release (docs/RELEASING.md, "Windows"). The Mac release is made first, on a Mac, with
+# `npm run release`; then this builds the Windows app for x64 and Arm PCs on a Windows machine, has it check itself,
+# makes the installers and update zips, and adds them to that same release, with their entry in its latest.json.
+#
+# Run it from the Actions tab (Run workflow, with the version). It is never started by a tag: `npm run release` on the
+# Mac pushes one with every release, and Windows releases are only made by asking for one. With "dry run" (the
+# default) it only builds, and keeps the files as the run's artifacts. Asked to publish, it first makes sure of two
+# things and stops before building if either is missing: the CANOPY_RELEASE_TOKEN secret, and that what it builds is
+# the release's own commit (the tag v<version> in this repository, or the commit named, with package.json at that
+# version). A dry run builds whatever it is given, and says so loudly when that is not the release's commit.
+#
+# Three jobs, so the release token never shares a machine with other people's code:
+#   release  checks the inputs and that this is the release's own commit, and (to publish) downloads the release's
+#            latest.json and checks it can take this Windows version. No package is installed: it runs git, gh and
+#            this repository's own scripts, which import only Node.
+#   build    once per kind of PC, each on a PC of that kind (windows-latest for x64, windows-11-arm for Arm), so each
+#            app checks itself (src/selftest.mjs) before anything is kept. Installs the packages (npm ci, Chocolatey),
+#            builds, signs, makes the installer and update zip. Never sees the release token.
+#   publish  (only when publishing) checks each zip against what its build said, puts the feed together, and uploads.
+#            Like `release`, it installs nothing.
+# Files go from job to job as the run's artifacts.
+#
+# What the signing secrets are exposed to, plainly: they are in the environment of the build step, and that step
+# runs the packages npm ci installed (Electron's packager, its downloads, node-pty's files) and the scripts they
+# ran at install time could have left behind (a step can write GITHUB_ENV and GITHUB_PATH for the steps after it).
+# A malicious package in the lockfile could read them, or sign something of its own. The lockfile is what guards
+# them; nothing in this workflow does. The release token is out of that reach.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "The release to add Windows to, like 0.1.6"
+        required: true
+      commit:
+        description: "Its commit (the full SHA of release: v0.1.6), when the tag v0.1.6 is not in this repository"
+        required: false
+        default: ""
+      dry_run:
+        description: "Only build: upload nothing to the release"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-windows-${{ inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Which release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      VERSION: ${{ inputs.version }}
+      COMMIT: ${{ inputs.commit }}
+      # The public repository releases live in (src/app-info.mjs). The token that may upload to it (a fine-grained
+      # token with Contents read and write on that repository only) is given to the steps that need it, below.
+      RELEASE_REPO: KrishVazirani18/canopy
+      PUBLISH: ${{ inputs.dry_run == false }}
+    outputs:
+      version: ${{ steps.which.outputs.version }}
+      sha: ${{ steps.code.outputs.sha }}
+    steps:
+      - name: Which release
+        id: which
+        shell: pwsh
+        env:
+          HAS_TOKEN: ${{ secrets.CANOPY_RELEASE_TOKEN != '' }}
+        run: |
+          $v = $env:VERSION -replace '^v', ''
+          if ($v -notmatch '^\d+\.\d+\.\d+$') { throw "'$env:VERSION' is not a version like 0.1.6" }
+          "VERSION=$v" >> $env:GITHUB_ENV
+          "version=$v" >> $env:GITHUB_OUTPUT
+          if ($env:COMMIT -and $env:COMMIT -notmatch '^[0-9a-f]{40}$') { throw "'$env:COMMIT' is not a full commit SHA" }
+          if ($env:PUBLISH -eq 'true' -and $env:HAS_TOKEN -ne 'true') { throw 'Publishing needs the CANOPY_RELEASE_TOKEN secret (docs/RELEASING.md, "Windows"). Run it as a dry run to only build.' }
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # A release is only ever made from the release's own commit: the tag, or the commit named, whose package.json
+      # says the version. Anything else is built only in a dry run, with a warning on the run.
+      - name: The release's own code
+        id: code
+        shell: pwsh
+        run: |
+          $release = $null
+          git rev-parse -q --verify "refs/tags/v$env:VERSION^{commit}" | Out-Null
+          if ($LASTEXITCODE -eq 0) {
+            $release = (git rev-parse "refs/tags/v$env:VERSION^{commit}").Trim()
+            if ($env:COMMIT -and $env:COMMIT -ne $release) { throw "The tag v$env:VERSION is $release, not the commit named ($env:COMMIT)." }
+            "building the tag v$env:VERSION ($release)"
+          } elseif ($env:COMMIT) {
+            git cat-file -e "$env:COMMIT^{commit}" 2>$null
+            if ($LASTEXITCODE -ne 0) { throw "There is no commit $env:COMMIT in this repository." }
+            $release = $env:COMMIT
+            "building the commit named, $release"
+          }
+          if ($release) {
+            git checkout --detach $release
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $pkg = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $problem = $null
+          if (-not $release) { $problem = "there is no tag v$env:VERSION here and no commit was named: this is $env:GITHUB_REF_NAME at $(git rev-parse HEAD)" }
+          elseif ($pkg -ne $env:VERSION) { $problem = "package.json there says $pkg, not $env:VERSION" }
+          if ($problem) {
+            if ($env:PUBLISH -eq 'true') { throw "Not the release's own code: $problem. Push the tag (git push origin v$env:VERSION) or name the release commit (docs/RELEASING.md, ""Windows"")." }
+            "::warning title=Not the release's code::$problem. A dry run builds it all the same; it could not be published."
+          }
+          # What the builds check out: the release's commit, else (a dry run) what this run was given.
+          "sha=$(git rev-parse HEAD)" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/setup-node@v4
+        if: env.PUBLISH == 'true'
+        with:
+          node-version: 26
+
+      # Read first: a feed this cannot add to stops the release before anything is built.
+      - name: The release's feed
+        if: env.PUBLISH == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.CANOPY_RELEASE_TOKEN }}
+        run: |
+          gh release download "v$env:VERSION" --repo $env:RELEASE_REPO --pattern latest.json --dir "$env:RUNNER_TEMP/feed"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/release-windows.mjs --check-feed "$env:RUNNER_TEMP/feed/latest.json" --version $env:VERSION
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - uses: actions/upload-artifact@v4
+        if: env.PUBLISH == 'true'
+        with:
+          name: feed
+          path: ${{ runner.temp }}/feed/latest.json
+          if-no-files-found: error
+
+  build:
+    name: Build, sign and check (${{ matrix.arch }})
+    needs: release
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+          - arch: arm64
+            runner: windows-11-arm
+    env:
+      VERSION: ${{ needs.release.outputs.version }}
+      PUBLISH: ${{ inputs.dry_run == false }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release.outputs.sha }}
+
+      # The Node of this PC's own kind: npm ci then fetches node-pty and Electron for it, and the app checks itself
+      # only when it is for the PC it is built on (process.arch).
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          architecture: ${{ matrix.arch }}
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Inno Setup
+        run: choco upgrade innosetup -y --no-progress
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      # Azure Trusted Signing's dlib for signtool, and the account it signs with: neither is a secret. The dlib is
+      # loaded by signtool, so the two must be for the same kind of PC: an Arm PC uses the Arm pair when the package
+      # has an Arm dlib, else the x64 pair (which Windows on Arm runs under emulation).
+      - name: Signing tools
+        shell: pwsh
+        env:
+          TRUSTED_SIGNING_ENDPOINT: ${{ vars.TRUSTED_SIGNING_ENDPOINT }}
+          TRUSTED_SIGNING_ACCOUNT: ${{ vars.TRUSTED_SIGNING_ACCOUNT }}
+          TRUSTED_SIGNING_PROFILE: ${{ vars.TRUSTED_SIGNING_PROFILE }}
+        run: |
+          if (-not $env:TRUSTED_SIGNING_ACCOUNT) { 'no Azure Trusted Signing account set'; exit 0 }
+          nuget install Microsoft.Trusted.Signing.Client -OutputDirectory "$env:RUNNER_TEMP\ts" -NonInteractive | Out-Null
+          $dlibs = Get-ChildItem "$env:RUNNER_TEMP\ts" -Recurse -Filter Azure.CodeSigning.Dlib.dll
+          $kind = if ('${{ matrix.arch }}' -eq 'arm64' -and ($dlibs | Where-Object { $_.FullName -match '\\arm64\\' })) { 'arm64' } else { 'x64' }
+          $dlib = $dlibs | Where-Object { $_.FullName -match "\\$kind\\" } | Select-Object -First 1
+          if ($kind -ne '${{ matrix.arch }}') {
+            $kits = "${env:ProgramFiles(x86)}\Windows Kits\10\bin"
+            $signtool = Get-ChildItem $kits -Directory | Where-Object { $_.Name -match '^\d+(\.\d+)+$' } | Sort-Object { [version]$_.Name } -Descending | ForEach-Object { Join-Path $_.FullName 'x64\signtool.exe' } | Where-Object { Test-Path $_ } | Select-Object -First 1
+            if (-not $signtool) { throw 'There is no x64 signtool.exe to load the x64 dlib on this Arm PC.' }
+            "CANOPY_SIGNTOOL=$signtool" >> $env:GITHUB_ENV
+          }
+          $meta = "$env:RUNNER_TEMP\ts\metadata.json"
+          @{ Endpoint = $env:TRUSTED_SIGNING_ENDPOINT; CodeSigningAccountName = $env:TRUSTED_SIGNING_ACCOUNT; CertificateProfileName = $env:TRUSTED_SIGNING_PROFILE } | ConvertTo-Json | Set-Content -Encoding ascii $meta
+          "signing with the $kind dlib: $($dlib.FullName)"
+          "TS_DLIB=$($dlib.FullName)" >> $env:GITHUB_ENV
+          "TS_METADATA=$meta" >> $env:GITHUB_ENV
+
+      # The only step with the signing secrets (scripts/lib/win-sign.mjs reads them; unset, the app and installer are
+      # unsigned). They stay in this step's environment: nothing is written to GITHUB_ENV, and the .pfx is deleted at
+      # the end of it. The app checking itself is started without them (release-windows.mjs, withoutSecrets). This
+      # step runs the installed packages' code, so it is as safe as the lockfile (see the top of this file).
+      - name: Build, sign, check, make the installer and zip
+        shell: pwsh
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: |
+          $pfx = "$env:RUNNER_TEMP\canopy.pfx"
+          try {
+            if ($env:TS_DLIB -and $env:AZURE_CLIENT_ID) {
+              $env:CANOPY_WIN_SIGN_DLIB = $env:TS_DLIB; $env:CANOPY_WIN_SIGN_METADATA = $env:TS_METADATA
+              'signing with Azure Trusted Signing'
+            } elseif ($env:WINDOWS_CERT_PFX_BASE64) {
+              [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX_BASE64))
+              $env:CANOPY_WIN_CERT_FILE = $pfx; $env:CANOPY_WIN_CERT_PASSWORD = $env:WINDOWS_CERT_PASSWORD
+              'signing with the .pfx certificate'
+            } else { 'not signed: no signing secrets (docs/RELEASING.md, "Signing on Windows")' }
+            node scripts/release-windows.mjs --version $env:VERSION --arch ${{ matrix.arch }} --out dist/release-win
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally { Remove-Item -LiteralPath $pfx -Force -ErrorAction SilentlyContinue }
+
+      # Nothing is kept for a kind of PC whose app did not check itself on a PC of that kind.
+      - name: The app checked itself on this kind of PC
+        shell: pwsh
+        run: |
+          $report = "dist/release-win/selftest-${{ matrix.arch }}.json"
+          if (-not (Test-Path $report)) { throw "The ${{ matrix.arch }} app did not check itself (node is $(node -p process.arch) here)." }
+          $r = Get-Content $report -Raw | ConvertFrom-Json
+          if ($r.arch -ne '${{ matrix.arch }}') { throw "The self-test ran on $($r.arch), not ${{ matrix.arch }}." }
+          "$(@($r.checks).Count) checks passed on $($r.arch) (Electron $($r.electron))"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: canopy-windows-${{ needs.release.outputs.version }}-${{ matrix.arch }}
+          path: dist/release-win/
+          if-no-files-found: error
+
+  publish:
+    name: Add them to the release
+    needs: [release, build]
+    if: inputs.dry_run == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      VERSION: ${{ needs.release.outputs.version }}
+      RELEASE_REPO: KrishVazirani18/canopy
+    steps:
+      # This repository's own scripts at the release's commit, to check and merge; no package is installed.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release.outputs.sha }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/in
+
+      # Each zip is checked against the size and SHA-256 its build wrote, every kind of PC must be there, and the
+      # merged feed must read back as this version on each.
+      - name: The feed with the Windows app in it
+        shell: pwsh
+        run: |
+          $in = "$env:RUNNER_TEMP/in"
+          node scripts/release-windows.mjs --merge --version $env:VERSION --feed "$in/feed/latest.json" --builds "$in/canopy-windows-$env:VERSION-x64,$in/canopy-windows-$env:VERSION-arm64" --out "$env:RUNNER_TEMP/out"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.CANOPY_RELEASE_TOKEN }}
+        run: |
+          $in = "$env:RUNNER_TEMP/in"
+          $files = @("$in/canopy-windows-$env:VERSION-x64/Canopy-Setup.exe", "$in/canopy-windows-$env:VERSION-arm64/Canopy-Setup-arm64.exe", "$in/canopy-windows-$env:VERSION-x64/Canopy-$env:VERSION-win-x64.zip", "$in/canopy-windows-$env:VERSION-arm64/Canopy-$env:VERSION-win-arm64.zip")
+          # The installers and zips first: the feed only names them once they are there to download.
+          gh release upload "v$env:VERSION" @files --repo $env:RELEASE_REPO --clobber
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          gh release upload "v$env:VERSION" "$env:RUNNER_TEMP/out/latest.json" --repo $env:RELEASE_REPO --clobber
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "added to https://github.com/$env:RELEASE_REPO/releases/tag/v$env:VERSION"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: canopy-windows-${{ needs.release.outputs.version }}-feed
+          path: ${{ runner.temp }}/out/

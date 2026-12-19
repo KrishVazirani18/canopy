@@ -15,6 +15,7 @@ import { after, test } from 'node:test';
 import * as F from '../../../account-folders.mjs';
 import { registerSignIn } from '../../../signin-ipc.mjs';
 import { ACCOUNT_CONFIG, fakeMac, json, names, put, script } from '../account-world.mjs';
+import { fromShPath, shPath } from '../fake-bin.mjs';
 import { core } from '../helpers.mjs';
 
 const A = await core('accounts.mjs');
@@ -60,15 +61,15 @@ function world() {
   const bin = script(path.join(W.w, 'bin', 'claude'), [
     `echo "$1 $2 | \${CLAUDE_CONFIG_DIR:-none}" >> '${calls}'`,
     `if [ "$1 $2" = "auth logout" ]; then`,
-    `  if [ -z "$CLAUDE_CONFIG_DIR" ] || [ "$CLAUDE_CONFIG_DIR" = '${W.base}' ]; then echo 'THE DEFAULT LOGIN WAS SIGNED OUT' >> '${calls}'; exit 0; fi`,
+    `  if [ -z "$CLAUDE_CONFIG_DIR" ] || [ "$CLAUDE_CONFIG_DIR" = '${shPath(W.base)}' ]; then echo 'THE DEFAULT LOGIN WAS SIGNED OUT' >> '${calls}'; exit 0; fi`,
     `  rm -f "$CLAUDE_CONFIG_DIR/.who"; exit 0`,
     `fi`,
     `if [ "$1 $2" = "auth login" ]; then echo 'A REAL SIGN-IN WAS RUN' >> '${calls}'; exit 1; fi`,
-    `if [ -n "$CLAUDE_CONFIG_DIR" ] && [ "$CLAUDE_CONFIG_DIR" != '${W.base}' ]; then`,
+    `if [ -n "$CLAUDE_CONFIG_DIR" ] && [ "$CLAUDE_CONFIG_DIR" != '${shPath(W.base)}' ]; then`,
     `  if [ -f "$CLAUDE_CONFIG_DIR/.who" ]; then echo '{"loggedIn":true,"apiProvider":"firstParty",'"$(cat "$CLAUDE_CONFIG_DIR/.who")"',"configDirectory":"'"$CLAUDE_CONFIG_DIR"'"}'; exit 0; fi`,
     `  echo '{"loggedIn":false,"authMethod":"none","apiProvider":"firstParty"}'; exit 1`,
     `fi`,
-    `echo '{"loggedIn":true,"apiProvider":"firstParty",${DEFAULT},"configDirectory":"${W.base}"}'`,
+    `echo '{"loggedIn":true,"apiProvider":"firstParty",${DEFAULT},"configDirectory":"${shPath(W.base)}"}'`,
   ].join('\n'));
   const env = Object.freeze({ PATH: '/usr/bin:/bin', HOME: W.home, CLAUDE_CONFIG_DIR: W.base, ANTHROPIC_API_KEY: 'sk-shell-key-0001', CLAUDE_CODE_OAUTH_TOKEN: 'shell-oauth-token-0003' });
   const tool = { path: bin, env };
@@ -112,7 +113,8 @@ function world() {
     json(path.join(dir, '.claude.json'), ACCOUNT_CONFIG());
     term.last.ends(0);
   };
-  const ran = () => { try { return fs.readFileSync(calls, 'utf8').split('\n').filter(Boolean); } catch { return []; } };
+  // Each line says which folder the stand-in was pointed at, written back as Windows writes it (../fake-bin.mjs).
+  const ran = () => { try { return fs.readFileSync(calls, 'utf8').split('\n').filter(Boolean).map((l) => l.replace(/ \| (.+)$/, (_, dir) => ` | ${dir === 'none' ? dir : fromShPath(dir)}`)); } catch { return []; } };
   const row = (id) => reg.view().list.find((a) => a.id === id) ?? null;
   const added = () => reg.entries('claude').filter((a) => a.dir);
   // Canopy runs Claude Code's sign-in only in the window's terminal (the fake one here), and never signs the user's own login out.

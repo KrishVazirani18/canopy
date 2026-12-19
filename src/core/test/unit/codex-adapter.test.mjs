@@ -722,11 +722,12 @@ test('initEvent: a thread/start or thread/resume result becomes an init event in
 // ---- by hand: commands ----
 
 test('a command row shows what the model typed, however Codex wrapped it', { skip: missing }, () => {
-  const shown = (item) => {
-    const [ev] = chat().feed(started(item));
+  const shown = (item, platform) => {
+    const [ev] = chat({ platform }).feed(started(item));
     return [ev.name, ev.input.command];
   };
-  const bare = (cmd, actions = []) => shown({ ...command('c', 'x'), command: cmd, commandActions: actions });
+  const bare = (cmd, actions = [], platform = 'darwin') => shown({ ...command('c', 'x'), command: cmd, commandActions: actions }, platform);
+  const win = (cmd) => bare(cmd, [], 'win32');
   assert.deepEqual(bare(`/bin/zsh -lc 'echo '\\''hi'\\'''`), ['Bash', "echo 'hi'"]);
   assert.deepEqual(bare('bash -c "echo \\"a b\\" $HOME"'), ['Bash', 'echo "a b" $HOME']);
   assert.deepEqual(bare('/usr/bin/env FOO=1 make'), ['Bash', '/usr/bin/env FOO=1 make']);
@@ -740,6 +741,22 @@ test('a command row shows what the model typed, however Codex wrapped it', { ski
   // A read with no path cannot be a Read row.
   assert.deepEqual(bare("/bin/zsh -lc 'cat'", [{ type: 'read', command: 'cat', name: '', path: '' }]), ['Bash', 'cat']);
   assert.deepEqual(bare(undefined, undefined), ['Bash', '']);
+  // On Windows Codex wraps commands in PowerShell (or Git Bash, or cmd.exe), named by a full Windows path.
+  assert.deepEqual(win(`C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -NoProfile -Command 'Get-ChildItem -Force'`), ['Bash', 'Get-ChildItem -Force']);
+  assert.deepEqual(win(`'C:\\Program Files\\PowerShell\\7\\pwsh.exe' -NoProfile -Command 'Write-Host "a b"; npm test'`), ['Bash', 'Write-Host "a b"; npm test']);
+  assert.deepEqual(win(`"C:\\Program Files\\PowerShell\\7\\pwsh.exe" -Command 'git status'`), ['Bash', 'git status']);
+  assert.deepEqual(win(`pwsh.exe -NoLogo -NonInteractive -ExecutionPolicy Bypass -Command 'npm run build'`), ['Bash', 'npm run build']);
+  assert.deepEqual(win(`powershell -c 'dir'`), ['Bash', 'dir']);
+  assert.deepEqual(win(`'C:\\Program Files\\Git\\bin\\bash.exe' -lc 'ls -la'`), ['Bash', 'ls -la']);
+  assert.deepEqual(win(`C:\\WINDOWS\\system32\\cmd.exe /c dir /b`), ['Bash', 'dir /b']);
+  assert.deepEqual(win(`cmd /C "echo hi"`), ['Bash', 'echo hi']);
+  assert.deepEqual(win(`C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -Command Get-ChildItem -Force`), ['Bash', 'C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -Command Get-ChildItem -Force'], 'not one word after it: shown as it is');
+  assert.deepEqual(win('C:\\tools\\mytool.exe --run'), ['Bash', 'C:\\tools\\mytool.exe --run']);
+  // On a Mac the same words are what the model ran: shown exactly as before, never unwrapped.
+  assert.deepEqual(bare(`pwsh -c 'dir'`), ['Bash', `pwsh -c 'dir'`]);
+  assert.deepEqual(bare(`cmd /c dir /b`), ['Bash', 'cmd /c dir /b']);
+  assert.deepEqual(bare(`powershell -Command 'Get-Date'`), ['Bash', `powershell -Command 'Get-Date'`]);
+  assert.deepEqual(bare(`/bin/zsh -lc 'ls'`, [], 'win32'), ['Bash', 'ls'], 'a POSIX login shell is unwrapped everywhere, as before');
 
   const [grep] = chat().feed(started({ ...command('c', 'rg TODO'), commandActions: [{ type: 'search', command: 'rg TODO', query: null, path: null }] }));
   assert.deepEqual([grep.name, grep.input], ['Grep', { pattern: 'rg TODO', command: 'rg TODO' }]);

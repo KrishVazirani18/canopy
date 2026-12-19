@@ -9,6 +9,7 @@
 // The sign-in is Codex's own, in the browser. Nothing here asks for a name, a password or a key, and the page's
 // address never reaches the window.
 import type { Account, CodexLogin } from './api';
+import { systemWords } from './platform.ts'; // with its extension: node runs this file as it is, in the tests
 
 /** The label everywhere a sign-in is offered: the tool being signed in to, not OpenAI's programme for other apps. */
 export const SIGN_IN = 'Sign in to Codex';
@@ -40,7 +41,7 @@ export function signInSheet(login: CodexLogin | null | undefined, account?: Pick
     case 'done': {
       // Who it is, as the list of accounts names them. Until the list has caught up, only that it worked.
       const who = account ? [account.label, account.email].filter(Boolean).join(' · ') : '';
-      return { ...base, title: 'Signed in to Codex', line: who || 'Codex is signed in on this Mac.', signedIn: true, close: 'Done' };
+      return { ...base, title: 'Signed in to Codex', line: who || `Codex is signed in on this ${systemWords().computer}.`, signedIn: true, close: 'Done' };
     }
     case 'failed':
       return { ...base, line: login.message || 'The sign-in was not finished.', detail: login.detail || null, close: 'Close', retry: login.canSignIn === true };

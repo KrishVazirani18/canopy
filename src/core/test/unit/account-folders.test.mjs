@@ -12,6 +12,7 @@ import path from 'node:path';
 import { after, test } from 'node:test';
 import * as F from '../../../account-folders.mjs';
 import { ACCOUNT_CONFIG, SHARED, fakeMac, isLinkTo, json, names, put, read, script, snapshot, stamp } from '../account-world.mjs';
+import { fromShPath, shPath } from '../fake-bin.mjs';
 import { CORE, core } from '../helpers.mjs';
 
 const A = await core('accounts.mjs');
@@ -39,15 +40,15 @@ function world({ fill, signIn = 'given', ...over } = {}) {
   const bin = script(path.join(W.w, 'bin', 'claude'), [
     `echo "$1 $2 | \${CLAUDE_CONFIG_DIR:-none}" >> '${calls}'`,
     `if [ "$1 $2" = "auth logout" ]; then`,
-    `  if [ -z "$CLAUDE_CONFIG_DIR" ] || [ "$CLAUDE_CONFIG_DIR" = '${W.base}' ]; then echo 'THE DEFAULT LOGIN WAS SIGNED OUT' >> '${calls}'; exit 0; fi`,
+    `  if [ -z "$CLAUDE_CONFIG_DIR" ] || [ "$CLAUDE_CONFIG_DIR" = '${shPath(W.base)}' ]; then echo 'THE DEFAULT LOGIN WAS SIGNED OUT' >> '${calls}'; exit 0; fi`,
     `  if [ -f "$CLAUDE_CONFIG_DIR/.stuck" ]; then exit 1; fi`,
     `  rm -f "$CLAUDE_CONFIG_DIR/.who"; exit 0`,
     `fi`,
-    `if [ -n "$CLAUDE_CONFIG_DIR" ] && [ "$CLAUDE_CONFIG_DIR" != '${W.base}' ]; then`,
+    `if [ -n "$CLAUDE_CONFIG_DIR" ] && [ "$CLAUDE_CONFIG_DIR" != '${shPath(W.base)}' ]; then`,
     `  if [ -f "$CLAUDE_CONFIG_DIR/.who" ]; then echo '{"loggedIn":true,"apiProvider":"firstParty",'"$(cat "$CLAUDE_CONFIG_DIR/.who")"',"configDirectory":"'"$CLAUDE_CONFIG_DIR"'"}'; exit 0; fi`,
     `  echo '{"loggedIn":false,"authMethod":"none","apiProvider":"firstParty"}'; exit 1`,
     `fi`,
-    `echo '{"loggedIn":true,"apiProvider":"firstParty",${DEFAULT},"configDirectory":"${W.base}"}'`,
+    `echo '{"loggedIn":true,"apiProvider":"firstParty",${DEFAULT},"configDirectory":"${shPath(W.base)}"}'`,
   ].join('\n'));
   const env = Object.freeze({ PATH: '/usr/bin:/bin', HOME: W.home, CLAUDE_CONFIG_DIR: W.base, MY_TOOL_TOKEN: 'shell-secret-value' });
   const tool = { path: bin, env };
@@ -76,7 +77,8 @@ function world({ fill, signIn = 'given', ...over } = {}) {
     load: () => state.accounts ?? null, save: (s) => { state.accounts = JSON.parse(JSON.stringify(s)); },
     onChange: (v) => views.push(v), log: (m) => logs.push(m),
   });
-  const ran = () => { try { return fs.readFileSync(calls, 'utf8').split('\n').filter(Boolean); } catch { return []; } };
+  // Each line says which folder the stand-in was pointed at, written back as Windows writes it (../fake-bin.mjs).
+  const ran = () => { try { return fs.readFileSync(calls, 'utf8').split('\n').filter(Boolean).map((l) => l.replace(/ \| (.+)$/, (_, dir) => ` | ${dir === 'none' ? dir : fromShPath(dir)}`)); } catch { return []; } };
   const row = (id) => reg.view().list.find((a) => a.id === id) ?? null;
   const entry = (id) => reg.entries('claude').find((a) => a.id === id) ?? null;
   return { ...W, env, tool, folders, reg, state, logs, drifts, timers, stopped, views, signIns, uses, login, ran, row, entry };
@@ -776,6 +778,7 @@ test('the account-folder files hold no login and say nothing about what client t
   const home = fs.readFileSync(path.join(src, 'account-home.mjs'), 'utf8');
   assert.ok(!/child_process|execFile|spawn/.test(home), 'the folder file runs nothing');
   const folders = fs.readFileSync(path.join(src, 'account-folders.mjs'), 'utf8');
-  assert.deepEqual(folders.match(/execFile\([^)]*\)/g)?.length, 1);
-  assert.match(folders, /execFile\(claudePath, \['auth', 'logout'\]/);
+  // runTool is execFile on a Mac, and on Windows starts npm's claude.cmd as the claude.exe it names (processes.mjs).
+  assert.deepEqual(folders.match(/(?:execFile|runTool)\([^)]*\)/g)?.length, 1);
+  assert.match(folders, /runTool\(claudePath, \['auth', 'logout'\]/);
 });

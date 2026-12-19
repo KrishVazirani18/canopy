@@ -1,13 +1,23 @@
-// Renders assets/icon.svg to a transparent PNG (the .icns is built from it), and the menu bar icons
-// from the mark in assets/logo.svg into assets/tray/.
+// Renders assets/icon.svg to a transparent PNG (the .icns is built from it) and to the Windows icon (Canopy.ico), and
+// the menu bar icons from the mark in assets/logo.svg into assets/tray/.
 import { Resvg } from '@resvg/resvg-js';
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { ANIMATION } from '../src/tray.mjs';
+import { ICO_SIZES, encodeIco } from './lib/ico.mjs';
 
 const svg = readFileSync('assets/icon.svg', 'utf8');
 const png = new Resvg(svg, { fitTo: { mode: 'width', value: 1024 }, background: 'rgba(0,0,0,0)' }).render().asPng();
 writeFileSync('assets/icon.png', png);
 console.log('icon.png', png.length, 'bytes');
+
+// Windows: the same tile, without most of the room macOS keeps around every app icon (the tile is 824 of 1024 there;
+// Windows draws app icons nearly edge to edge), at each size Windows asks for. Small sizes are rendered on their own,
+// not scaled down from a large one, so they stay sharp.
+if (!svg.includes('viewBox="0 0 1024 1024"')) throw new Error('assets/icon.svg is no longer 1024 square: update the Windows crop');
+const tile = svg.replace('viewBox="0 0 1024 1024"', 'viewBox="92 92 840 840"');
+const ico = encodeIco(ICO_SIZES.map((size) => ({ size, png: new Resvg(tile, { fitTo: { mode: 'width', value: size }, background: 'rgba(0,0,0,0)' }).render().asPng() })));
+writeFileSync('assets/Canopy.ico', ico);
+console.log('Canopy.ico', ico.length, 'bytes,', ICO_SIZES.join(', '), 'px');
 
 // Menu bar: macOS template images (black plus alpha; the system tints them for a light or dark bar),
 // 18 pt, with an @2x for Retina. Names end in "Template" so Electron marks them as templates.

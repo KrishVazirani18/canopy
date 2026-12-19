@@ -142,7 +142,7 @@ test('a chat agy no longer has leaves the rows (notice, or a history read that s
   await chats.refresh();
   assert.equal(chats.rows().length, 2, 'not listed is not gone');
   const read = await chats.history(ID);
-  assert.deepEqual(read, [{ kind: 'notice', level: 'warn', text: 'That chat is no longer saved in Antigravity.' }]);
+  assert.deepEqual(read, [{ kind: 'notice', level: 'warn', text: 'That chat is no longer saved in Antigravity.', code: 'history-gone' }]);
   chats.onEvent({ kind: 'notice', code: 'resume-missing' }, { sessionId: ID2 }, {});
   assert.deepEqual(chats.rows(), []);
 });

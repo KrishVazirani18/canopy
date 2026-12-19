@@ -13,7 +13,7 @@
 // The same class keeps Codex current too: a second instance, given `name: 'Codex'`, Codex's own update command
 // and Codex's own "do not update me" (src/core/codex-upkeep.mjs). It has no models to probe. Left unnamed, an
 // instance is Claude Code's.
-import { execFile } from 'node:child_process';
+import { directPath, runTool } from './processes.mjs';
 import os from 'node:os';
 import { withTimeout } from './supervisor.mjs';
 
@@ -116,7 +116,7 @@ export async function probeModels({ query, claudePath, env, cwd = os.homedir(), 
   const stop = new AbortController();
   let q = null;
   try {
-    q = query({ prompt: silent(stop.signal), options: { pathToClaudeCodeExecutable: claudePath, cwd, env, settingSources: [] } });
+    q = query({ prompt: silent(stop.signal), options: { pathToClaudeCodeExecutable: directPath(claudePath, env), cwd, env, settingSources: [] } });
     const work = (async () => {
       const init = await q.initializationResult();
       const models = Array.isArray(init?.models) ? init.models : await q.supportedModels();
@@ -147,7 +147,7 @@ export async function probeUsage({ query, claudePath, env, appVersion, cwd = os.
   let q = null;
   try {
     const launch = { ...env, ...(appVersion && { CLAUDE_AGENT_SDK_CLIENT_APP: `canopy/${appVersion}` }) };
-    q = query({ prompt: silent(stop.signal), options: { pathToClaudeCodeExecutable: claudePath, cwd, env: launch, settingSources: [] } });
+    q = query({ prompt: silent(stop.signal), options: { pathToClaudeCodeExecutable: directPath(claudePath, env), cwd, env: launch, settingSources: [] } });
     const work = (async () => {
       await q.initializationResult();
       const ask = q.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET;
@@ -169,7 +169,8 @@ export async function probeUsage({ query, claudePath, env, appVersion, cwd = os.
 export function runCommand(cmd, args, { env, cwd = os.homedir(), timeoutMs = 10 * MINUTE } = {}) {
   return new Promise((resolve) => {
     try {
-      const child = execFile(cmd, args, { env, cwd, timeout: timeoutMs, killSignal: 'SIGKILL', maxBuffer: 4 * 1024 * 1024, windowsHide: true }, (err, stdout, stderr) => {
+      // execFile on a Mac; on Windows a `.cmd` launcher is started as what it names, and a timeout ends the whole tree.
+      const child = runTool(cmd, args, { env, cwd, timeout: timeoutMs, killSignal: 'SIGKILL', maxBuffer: 4 * 1024 * 1024, windowsHide: true }, (err, stdout, stderr) => {
         resolve({ ok: !err, stdout: String(stdout ?? ''), stderr: String(stderr ?? ''), timedOut: !!err && (err.killed === true || err.code === 'ETIMEDOUT') });
       });
       child.stdin?.on('error', () => {});
@@ -180,6 +181,29 @@ export function runCommand(cmd, args, { env, cwd = os.homedir(), timeoutMs = 10 
 
 /** The last line a command printed that says anything, cut to 300 characters. */
 export const lastLine = (s) => String(s ?? '').trim().split('\n').map((l) => l.trim()).filter(Boolean).pop()?.slice(0, 300) ?? '';
+
+// Lines an update command prints that never say why it failed: its progress, and the generic "go run a doctor" hint
+// it ends on (Claude Code's last line on every failure is `Try running "claude doctor" for diagnostics`).
+const NOT_A_REASON = /^(current version|checking for updates|try running ".*doctor"|try again in a moment|run `?\w+ doctor`?)/i;
+// A failure to reach the update server at all: no network, a name that does not resolve, a connection cut off.
+const UNREACHABLE = /no such host|ENOTFOUND|EAI_AGAIN|getaddrinfo|ENETUNREACH|EHOSTUNREACH|ECONNREFUSED|ECONNRESET|ETIMEDOUT|network is unreachable|internet connection|couldn.t check for updates|failed to fetch|could not resolve|could(n.t| not) reach|dial tcp|connection (refused|reset|timed out)/i;
+
+/** The words shown for a server that could not be reached. */
+export const UNREACHABLE_WORDS = 'Couldn’t reach the update server.';
+
+/**
+ * Why an update command failed, in one line: the last line it printed that says something, skipping its progress and
+ * generic hints. A server out of reach says so in plain words. Null when it printed nothing useful.
+ */
+export function failureReason(stdout, stderr) {
+  const all = `${String(stderr ?? '')}\n${String(stdout ?? '')}`;
+  if (UNREACHABLE.test(all)) return UNREACHABLE_WORDS;
+  const lines = (t) => String(t ?? '').split('\n').map((l) => l.trim()).filter((l) => l && !NOT_A_REASON.test(l));
+  return (lines(stderr).pop() ?? lines(stdout).pop())?.slice(0, 300) ?? null;
+}
+
+/** What a command printed, both streams, on one line for the log: its last 1,500 characters. */
+export const outputForLog = (stdout, stderr) => `${String(stdout ?? '').trim()}\n${String(stderr ?? '').trim()}`.trim().split('\n').map((l) => l.trim()).filter(Boolean).join(' ⏎ ').slice(-1500);
 
 /**
  * Run `claude update` and say what happened, judged by the version before and after rather than by
@@ -193,8 +217,8 @@ export async function updateClaude({ claudePath, env, runFn = runCommand }) {
   const after = await version();
   if (before && after && compareVersions(after, before) === 1) return { result: 'updated', from: before, to: after };
   if (r.ok && /up to date/i.test(r.stdout + r.stderr)) return { result: 'current', version: after ?? before };
-  const detail = r.timedOut ? 'The update took too long and was stopped.' : lastLine(r.stderr) || lastLine(r.stdout) || 'Claude Code did not say why.';
-  return { result: 'failed', version: after ?? before, detail };
+  const detail = r.timedOut ? 'The update took too long and was stopped.' : failureReason(r.stdout, r.stderr) ?? 'Claude Code did not say why.';
+  return { result: 'failed', version: after ?? before, detail, output: outputForLog(r.stdout, r.stderr) };
 }
 
 // ---------- the upkeep loop ----------
@@ -211,7 +235,7 @@ export class Upkeep {
    *   refreshVersion: () => Promise<string|null>,
    *   isBusy: () => boolean,
    *   load?: () => object|null, save?: (state: object) => void,
-   *   update?: (c: {path: string, env: object}) => Promise<object>,
+   *   update?: (c: {path: string, env: object}) => Promise<object>,   may add `fixed`: parts of the install it put back
    *   probe?: (c: {path: string, env: object}) => Promise<{cliVersion: string|null, models: object[], resolved: object}>,
    *   engineVersion?: string|null,
    *   name?: string,                       the tool this instance looks after, as people call it (default 'Claude Code')
@@ -220,7 +244,10 @@ export class Upkeep {
    *   onChange?: (status: object, note: object|null) => void,
    *   log?: (msg: string) => void,
    *   now?: () => number, timers?: {set: Function, clear: Function},
-   *   firstCheckMs?: number, everyMs?: number, retryMs?: number,
+   *   online?: () => boolean,               is the Mac online now (Electron's net.isOnline). Left out: always
+   *   sleeps?: () => number,                how many times the Mac has gone to sleep so far: a run it slept through
+   *                                        is not a failure. Left out: never
+   *   firstCheckMs?: number, everyMs?: number, retryMs?: number, failedRetryMs?: number, wakeMs?: number,
    * }} deps
    */
   constructor(deps) {
@@ -241,6 +268,11 @@ export class Upkeep {
     this.firstCheckMs = deps.firstCheckMs ?? 30_000;
     this.everyMs = deps.everyMs ?? 6 * HOUR;
     this.retryMs = deps.retryMs ?? 10 * MINUTE;
+    this.failedRetryMs = deps.failedRetryMs ?? HOUR; // after a real failure: sooner than the usual six hours
+    this.wakeMs = deps.wakeMs ?? MINUTE;              // after waking: long enough for Wi-Fi to join and DNS to answer
+    this.onlineFn = typeof deps.online === 'function' ? deps.online : () => true;
+    this.sleepsFn = typeof deps.sleeps === 'function' ? deps.sleeps : () => 0;
+    this.waiting = false; // a scheduled run was put off (or cut short) for want of a network: wake() runs it
     this.scheduled = deps.schedule !== false; // false: never update on a timer (a throwaway test copy), only on Check now
 
     let saved = null;
@@ -293,6 +325,15 @@ export class Upkeep {
     this.#schedule(this.status().behind ? 0 : this.firstCheckMs);
   }
 
+  /**
+   * The Mac woke up, or the network came back: a check that was waiting for it runs a minute from now (long enough for
+   * Wi-Fi to join). Nothing happens when no check was waiting.
+   */
+  wake() {
+    if (!this.waiting || this.stopped || !this.scheduled || this.updating) return;
+    this.#schedule(this.wakeMs);
+  }
+
   stop() {
     this.stopped = true;
     if (this.timer) this.timers.clear(this.timer);
@@ -322,13 +363,28 @@ export class Upkeep {
       this.#schedule(this.retryMs);
       return Promise.resolve({ result: 'deferred' });
     }
+    // Offline (asleep with the lid shut, Wi-Fi not joined yet): a check now can only fail. Wait for the network.
+    if (!force && !this.#online()) {
+      this.#waitForNetwork(`${this.command} update (${reason}): offline, waiting for the network`);
+      return Promise.resolve({ result: 'deferred', detail: 'offline' });
+    }
     if (!c.path) return Promise.resolve({ result: 'failed', detail: `${this.name} is not installed.` });
     this.updating = (async () => {
       this.doing = 'updating';
+      this.waiting = false;
       this.#emit();
+      const sleptBefore = this.#sleeps();
       let r;
       try { r = await this.updateFn({ path: c.path, env: c.env }); }
       catch (err) { r = { result: 'failed', detail: String(err?.message ?? err).slice(0, 300) }; }
+      // A scheduled run the Mac slept through (it woke for a moment, started, and went back to sleep), or one that lost
+      // the network: nothing is wrong with the tool. Not shown as a failure; tried again once the Mac is back.
+      if (!force && r.result === 'failed' && (this.#sleeps() !== sleptBefore || !this.#online())) {
+        this.doing = null;
+        this.#emit();
+        this.#waitForNetwork(`${this.command} update (${reason}): cut short by sleep or a lost network, trying again once back${r.detail ? ` · ${r.detail}` : ''}`);
+        return { result: 'deferred', detail: r.detail };
+      }
       const at = this.now();
       // The installed version moved: by this run, or by Claude Code's own updater since we last looked.
       const seen = r.to ?? r.version ?? null;
@@ -336,10 +392,13 @@ export class Upkeep {
       if (moved) { try { await this.refreshVersion?.(); } catch { /* the next check reads it again */ } }
       if (r.result === 'updated') this.state.lastUpdate = { at, from: r.from, to: r.to };
       this.state.lastCheck = { at, result: r.result, version: r.to ?? r.version ?? versionText(c.version), detail: r.detail ?? null, reason };
-      this.logFn(`${this.command} update (${reason}): ${r.result}${r.from ? ` ${r.from} -> ${r.to}` : ''}${r.detail ? ` · ${r.detail}` : ''}`);
+      const fixed = Array.isArray(r.fixed) && r.fixed.length ? r.fixed.filter((x) => typeof x === 'string') : null; // parts of the install put back
+      this.logFn(`${this.command} update (${reason}): ${r.result}${r.from ? ` ${r.from} -> ${r.to}` : ''}${fixed ? ` · put back ${fixed.join(', ')}` : ''}${r.detail ? ` · ${r.detail}` : ''}`);
+      // Everything it printed, so a failure can be understood from the log alone.
+      if (r.result === 'failed' && typeof r.output === 'string' && r.output) this.logFn(`${this.command} update output: ${r.output}`);
       this.doing = null;
       this.#save();
-      this.#emit(r.result === 'updated' ? { kind: reason === 'repair' ? 'repaired' : 'updated', from: r.from, to: r.to } : null);
+      this.#emit(fixed ? { kind: 'fixed', parts: fixed } : r.result === 'updated' ? { kind: reason === 'repair' ? 'repaired' : 'updated', from: r.from, to: r.to } : null);
       if (moved) await this.ensureModels({ force: r.result === 'updated' }).catch(() => {});
       return r;
     })().finally(() => { this.updating = null; });
@@ -434,8 +493,20 @@ export class Upkeep {
     this.timer = this.timers.set(async () => {
       this.timer = null;
       const r = await this.update({ reason: 'scheduled' }).catch(() => null);
-      if (r?.result !== 'deferred') this.#schedule(this.everyMs); // a deferred run already set its own retry
+      // A deferred run already set its own retry. A failed one is tried again sooner than the usual wait.
+      if (r?.result !== 'deferred') this.#schedule(r?.result === 'failed' ? this.failedRetryMs : this.everyMs);
     }, Math.max(0, ms));
+  }
+
+  #online() { try { return this.onlineFn() !== false; } catch { return true; } }
+  #sleeps() { try { const n = this.sleepsFn(); return Number.isFinite(n) ? n : 0; } catch { return 0; } }
+
+  // Put a scheduled check off until the network is back: wake() runs it a minute after the Mac wakes, and a retry
+  // timer stands in for a wake that never comes (the Wi-Fi rejoined while the Mac stayed awake). Logged once per wait.
+  #waitForNetwork(line) {
+    if (!this.waiting) this.logFn(line);
+    this.waiting = true;
+    this.#schedule(this.retryMs);
   }
 
   #save() {

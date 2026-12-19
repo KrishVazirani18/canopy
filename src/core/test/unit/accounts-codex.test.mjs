@@ -164,6 +164,21 @@ test('the account a chat opens on: a new one by what is in use, a saved one by h
   assert.deepEqual([on({ inUse: 'codex-default' }), on({ saved: true, began: 'codex-default', inUse: 'codex-key-1' }), on({ saved: true, began: 'codex-key-gone', inUse: 'codex-default' })], [null, null, 'codex-key-gone']);
 });
 
+test('a chat that recorded the login it began on opens on that login alone, whatever is in use or gone', { skip: missing }, () => {
+  const isKey = (id) => ['codex-key-1'].includes(id);
+  const on = (o) => X.chatAccount({ isKey, saved: true, ...o });
+  // Begun on a second login: that login, even when another is in use and the registry no longer has it (the chat
+  // then says its account is gone, rather than carrying on on Codex's own).
+  for (const inUse of [null, 'codex-key-1', 'codex-other']) assert.equal(on({ login: 'folder', began: 'codex-0123ab', inUse }), 'codex-0123ab', String(inUse));
+  // Begun on Codex's own login: that one, whatever is in use, and whatever account an older record named.
+  for (const inUse of [null, 'codex-key-1', 'codex-0123ab']) assert.equal(on({ login: 'own', began: null, inUse }), null, String(inUse));
+  assert.equal(on({ login: 'own', began: 'codex-0123ab', inUse: 'codex-0123ab' }), null);
+  // A key: as before.
+  assert.equal(on({ login: 'key', began: 'codex-key-gone', inUse: 'codex-key-1' }), 'codex-key-1');
+  // A new chat still takes the one in use.
+  assert.equal(X.chatAccount({ saved: false, login: 'own', inUse: 'codex-0123ab' }), 'codex-0123ab');
+});
+
 // ---- what Codex's answer cannot say: a login OpenAI refused, and a sign-out on purpose ----
 
 const OUT = { ok: true, signedIn: false, requiresAuth: true, account: null };

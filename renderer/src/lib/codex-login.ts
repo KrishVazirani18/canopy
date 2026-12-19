@@ -7,6 +7,7 @@
 import { useSyncExternalStore } from 'react';
 import { toast } from 'sonner';
 import { api, type CodexLogin, type CodexLoginReply } from './api';
+import { systemWords } from './platform';
 
 let state: CodexLogin | null = null;
 let seen = -1; // main's count for the state on screen (see `rev` in src/accounts-codex-ipc.mjs)
@@ -48,7 +49,7 @@ export async function signInToCodex(): Promise<void> {
   try {
     const r = await api.codexLogin?.start();
     set(r);
-    if (r?.code === 'not-installed') toast('Codex isn’t installed on this Mac.');
+    if (r?.code === 'not-installed') toast(`Codex isn’t installed on this ${systemWords().computer}.`);
     else said(r, 'The sign-in could not be started.');
   } catch { toast('The sign-in could not be started.'); }
 }

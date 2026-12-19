@@ -2,6 +2,7 @@
 // The window's files are .tsx and cannot be run here, so they are read (as settings-pages.test.mjs reads them).
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -32,7 +33,7 @@ test('the Saved to memory row reads the note\'s id out of exactly what remember 
   const row = read('renderer/src/components/canopy/memory-row.tsx');
   const theirs = /const SAVED = (\/.*\/);/.exec(row)?.[1];
   assert.equal(theirs, String(M.SAVED_RE), 'memory-row.tsx and memory-tools.mjs match one pattern');
-  const dir = fs.mkdtempSync(path.join(fs.realpathSync('/tmp'), 'canopy-memory-ui-'));
+  const dir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'canopy-memory-ui-'));
   try {
     const ctx = { memory: new S.MemoryStore({ dir }), cwd: dir, sessionId: 'c', engine: 'claude' };
     const first = requested({ note: 'Uses pnpm, not npm.', title: 'Package manager', scope: 'me' }, ctx).content[0].text;
@@ -54,7 +55,7 @@ test('the row reads a removal, what a save replaced and what a removed note said
   const row = read('renderer/src/components/canopy/memory-row.tsx');
   const pattern = (name) => new RegExp(new RegExp(`const ${name} = (\\/.*\\/);`).exec(row)[1].slice(1, -1));
   assert.equal(String(pattern('FORGOT')), String(M.FORGOT_RE), 'memory-row.tsx and memory-tools.mjs match one pattern');
-  const dir = fs.mkdtempSync(path.join(fs.realpathSync('/tmp'), 'canopy-memory-ui-'));
+  const dir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'canopy-memory-ui-'));
   try {
     const ctx = { memory: new S.MemoryStore({ dir }), cwd: dir, sessionId: 'c', engine: 'claude' };
     const text = (r) => r.content[0].text;
@@ -101,7 +102,8 @@ test('sharing Claude Code\'s and Codex\'s own memory requires an explicit opt-in
   const main = read('src/main.mjs');
   assert.ok(main.includes('function bridgeOn() { return loadState().memoryBridge === true; }'), 'only a saved yes enables the provider bridge');
   assert.ok(main.includes('function memoryOn() { return loadState().memory !== false; }'), 'Canopy Memory itself is on unless turned off');
-  assert.ok(main.includes("handle('memory:bridge', (on) => { saveState({ memoryBridge: on === true });"), 'what the user chose is kept as they chose it');
+  assert.ok(main.includes("const error = await savePrivacy('memoryBridge', on === true, false);"), 'what the user chose is kept as they chose it, and answered once it is on disk');
+  assert.ok(main.includes("const error = await savePrivacy('memory', on === true, false);"));
   const page = read('renderer/src/components/canopy/settings/memory-page.tsx');
   assert.ok(page.includes('const [bridge, setBridge] = useState(false);'), 'the switch is drawn off until main says otherwise');
   // The explanation is on the page whether the switch is on or off, and names both makers.

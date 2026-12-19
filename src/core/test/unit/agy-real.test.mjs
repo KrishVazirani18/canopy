@@ -440,7 +440,8 @@ test('agy lists every saved chat whatever folder it is asked about; asked about 
     assert.equal(every.sessions.length, 18);
     const one = await svc.listSessions({ cwd: '/tmp/agy-rec-text' });
     assert.deepEqual(one.sessions.map((x) => [x.cwd, x.title]), [['/tmp/agy-rec-text', 'Acknowledge Test Instruction']]);
-    assert.equal((await svc.listSessions({ cwd: '/private/tmp/agy-rec-text' })).sessions.length, 1, 'agy\'s /private spelling is the same folder');
+    // /tmp is /private/tmp on a Mac, and agy may spell it either way. Windows has no such folder to spell twice.
+    if (process.platform !== 'win32') assert.equal((await svc.listSessions({ cwd: '/private/tmp/agy-rec-text' })).sessions.length, 1, 'agy\'s /private spelling is the same folder');
     assert.equal((await svc.listSessions({ cwd: '/tmp/nowhere' })).sessions.length, 0);
   } finally { await svc.dispose?.(); await sleep(40); }
 });

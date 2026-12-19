@@ -149,12 +149,16 @@ test('a new chat opens on the maker picked last only while the picker still offe
   assert.equal(R.newChatEngine('codex', true, NaN), 'claude');
 });
 
-test('Claude Code stops the launch only when it is missing or was never signed in, and a working Codex lets you in', () => {
-  assert.equal(R.claudeBlock({ claudePath: null }), 'missing');
-  assert.equal(R.claudeBlock({ claudePath: '/bin/claude', auth: { loggedIn: false }, everSignedIn: false }), 'login');
-  assert.equal(R.claudeBlock({ claudePath: '/bin/claude', auth: { loggedIn: false }, everSignedIn: true }), null, 'a login that once worked: the app opens and asks in a dialog');
-  assert.equal(R.claudeBlock({ claudePath: '/bin/claude', auth: { loggedIn: null } }), null, 'a slow check never locks anyone out');
-  assert.equal(R.claudeBlock(null), null);
+test('setup is asked for only when nothing can answer, and a working Codex or a slow check never asks', () => {
+  const none = { list: [] };
+  assert.equal(R.needsSetup({ claudePath: null }, none), true, 'nothing installed');
+  assert.equal(R.needsSetup({ claudePath: '/bin/claude', auth: { loggedIn: false } }, none), true, 'Claude Code signed out, nothing else');
+  assert.equal(R.needsSetup({ claudePath: '/bin/claude', auth: { loggedIn: null } }, none), false, 'a slow check never asks');
+  assert.equal(R.needsSetup({ claudePath: '/bin/claude', auth: { loggedIn: true } }, none), false);
+  assert.equal(R.needsSetup({ claudePath: null }, { list: [{ engine: 'codex', state: 'ok' }] }), false, 'a ChatGPT user is ready');
+  assert.equal(R.needsSetup({ claudePath: '/bin/claude', auth: { loggedIn: false } }, { list: [{ engine: 'claude', state: 'ok' }] }), false, 'signed in since launch');
+  assert.equal(R.needsSetup({ claudePath: null, error: 'boom' }, none), false, 'a start-up error is its own screen');
+  assert.equal(R.needsSetup(null, none), false);
   assert.equal(R.codexReady({ list: [{ engine: 'codex', state: 'ok' }] }), true, 'signed in to Codex only: a ChatGPT user gets in');
   assert.equal(R.codexReady({ list: [{ engine: 'codex', state: 'checking' }, { engine: 'claude', state: 'ok' }] }), false);
   assert.equal(R.codexReady({ list: [{ engine: 'codex', state: 'signed-out' }] }), false);

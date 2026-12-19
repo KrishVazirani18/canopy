@@ -15,6 +15,17 @@ export const POSTHOG_HOST = BUILT_IN.posthogHost || DEFAULT_HOST;
  */
 export const POSTHOG_KEY = BUILT_IN.posthogKey;
 
+/**
+ * The system's version as telemetry keeps it. A Mac's is sent as it always was ("15.3.1"); anywhere else the system's
+ * name goes in front ("win-10.0.26100"), because Windows 10 and 11 both say 10.0.x and nothing else in an event says
+ * which system it came from. It still fits the schema's version shape (letters, digits, dots and dashes).
+ */
+export function osVersionOf(version, platform = process.platform) {
+  const v = typeof version === 'string' && version ? version : 'unknown';
+  if (platform === 'darwin') return v;
+  return `${platform === 'win32' ? 'win' : String(platform).replace(/[^A-Za-z0-9]/g, '').slice(0, 10) || 'other'}-${v}`;
+}
+
 const OFF_WORDS = new Set(['0', 'false', 'off', 'no']);
 // A key is one short word. Anything else (a line break, a space, a whole sentence pasted by mistake) is not one.
 const KEY = /^[\w-]{1,200}$/;

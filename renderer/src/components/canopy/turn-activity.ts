@@ -1,6 +1,6 @@
 import { COMPACTING_STATUS, type Item } from '@/lib/store';
 import { isComputerUse } from '@/lib/computer-use';
-import { SEND_TOOL } from './chat-text';
+import { MESSAGE_CHAT_TOOL, SEND_TOOL } from './chat-text';
 import {
   CODE_TOOL, FORGET_TOOL, LOOK_TOOL, READ_CHAT_TOOL, RECALL_TOOL, REMEMBER_TOOL, SHOW_FILE_TOOL, SHOW_TOOL, TASK_TOOL,
   isImageView, mcpInfo,
@@ -49,6 +49,7 @@ function toolScene(name: string, input: Record<string, unknown>): TurnActivity |
   if (name === 'Bash') return { scene: commandScene(input) };
   if (name === LOOK_TOOL) return { scene: input.window ? 'monitor' : 'camera' };
   if (name === READ_CHAT_TOOL) return { scene: typeof input.chat === 'string' && input.chat.trim() ? 'envelope' : 'album' };
+  if (name === MESSAGE_CHAT_TOOL) return { scene: 'phone' };
   if (name === SEND_TOOL) return { scene: typeof input.message === 'string' && input.message.trim() ? 'phone' : 'pager' };
   const scene = toolScenes.get(name);
   if (scene) return { scene };

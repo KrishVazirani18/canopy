@@ -23,6 +23,7 @@ import {
   Button, Empty, Field, Identity, Loading, Mark, Page, Pair, Problem, Refresh, Row, SearchField, Section, Segmented, Select,
   ShowAll, Status, Switch, Value, input, plural, useDrill, type Tone,
 } from './settings/kit';
+import { systemWords } from '@/lib/platform';
 
 const appliesHint = 'Changes apply to new chats.';
 const prefill = (text: string) => setTimeout(() => window.dispatchEvent(new CustomEvent('canopy:prefill', { detail: text })), 80);
@@ -43,7 +44,7 @@ const STATUS: Record<McpServer['status'], { label: string; tone: Tone }> = {
   disabled: { label: 'Off', tone: 'off' },
   pending: { label: 'Needs approval', tone: 'attention' },
 };
-const where = (s: McpServer) => (s.plugin ? `from the ${prettyName(s.plugin)} plugin` : s.transport === 'stdio' ? 'runs on this Mac' : 'online service');
+const where = (s: McpServer) => (s.plugin ? `from the ${prettyName(s.plugin)} plugin` : s.transport === 'stdio' ? `runs on this ${systemWords().computer}` : 'online service');
 const online = (s: McpServer) => s.transport !== 'stdio';
 
 /** After a sign-in starts: look again every few seconds (for up to five minutes) until the connector is connected. */
@@ -189,7 +190,7 @@ function AddConnector({ dir, back, onAdded }: { dir?: 'in' | 'back'; back: () =>
   };
   return (
     <Page title="Add Connector" dir={dir} back={{ label: 'Connectors', onClick: back }}>
-      <Section footer="Paste the address of an online MCP server, or the command that starts one on this Mac. The service’s docs usually list it.">
+      <Section footer={`Paste the address of an online MCP server, or the command that starts one on this ${systemWords().computer}. The service’s docs usually list it.`}>
         <Field label="Name"><input className={input} placeholder="sentry" value={name} onChange={(e) => setName(e.target.value)} autoFocus /></Field>
         <Field label="Address or command">
           <input className={cn(input, 'font-mono text-code')} placeholder="https://mcp.example.com/mcp" value={target} onChange={(e) => setTarget(e.target.value)} />
@@ -290,7 +291,7 @@ function SkillPage({ skill, dir, back, close }: { skill: Skill; dir?: 'in' | 'ba
       {skill.description && <p className="-mt-3 px-1 text-ui text-muted-foreground">{skill.description}</p>}
       <Section title="Instructions" aside={<>
         <button className={link} onClick={() => { feature('file_opened'); api.openPath(skill.path); }}><ArrowUpRightIcon className="size-3.5" />Open in Editor</button>
-        <button className={link} onClick={() => { feature('reveal_in_finder'); api.openPath(skill.path, null, true); }}><FolderOpenIcon className="size-3.5" />Show in Finder</button>
+        <button className={link} onClick={() => { feature('reveal_in_finder'); api.openPath(skill.path, null, true); }}><FolderOpenIcon className="size-3.5" />{systemWords().showInFiles}</button>
       </>}>
         <div className="px-5 py-4">
           {body == null

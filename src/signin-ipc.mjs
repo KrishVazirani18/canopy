@@ -14,10 +14,10 @@
 //
 // What the window may ask for: a sign-in for an account already in the registry, or for Claude Code's own login.
 // A sign-in into any other folder can only be started from here, in the main process (`signIn({ dir })`).
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { engineFrom } from './core/engines.mjs';
-import { SignIn } from './core/signin.mjs';
+import { SignIn, terminalFailed } from './core/signin.mjs';
 
 const FOCUS_OK_MS = 10 * 60_000;  // nothing is wrong: coming back to the window asks again only after this long
 const FOCUS_BROKEN_MS = 5_000;    // a login needs you: coming back is most likely "I fixed it"
@@ -25,6 +25,8 @@ const TURN_EVERY_MS = 10_000;     // one failed turn says so several times: ask 
 const START_FRESH_MS = 60_000;    // the check a launch starts with is not repeated for the window's first question
 const INIT_WAIT_MS = 3_000;       // the longest the first screen waits to learn whether any login ever worked
 const SCRIPT_KEPT_MS = 60_000;    // how long Terminal gets to read the sign-in script before it is deleted
+const SCRIPT_LEFT_MS = 24 * 3600_000; // Windows: a sign-in folder this old is one whose console was closed early
+const SCRIPT_PREFIX = 'canopy-signin-';
 
 // States in which an account cannot be launched until you do something about it (the registry's own list).
 const NEEDS_YOU = new Set(['signed-out', 'expired', 'mismatch', 'missing', 'locked', 'invalid-key', 'blocked']);
@@ -33,6 +35,26 @@ const authTrouble = (ev) => (ev?.kind === 'turn-end' && ev.errorCode === 'auth')
   || (ev?.kind === 'notice' && (ev.code === 'auth' || (ev.code === 'api-error' && ev.apiError === 'authentication_failed')));
 
 const sleep = (ms) => new Promise((r) => { const t = setTimeout(r, ms); t.unref?.(); });
+
+/**
+ * Windows: the sign-in folders in `dir` older than `maxAgeMs`, deleted. A sign-in's batch file deletes itself and its
+ * folder as its last line, so one is left behind only when its console window was closed before the sign-in ended.
+ * Nothing secret is in one (the script holds no token), but it is litter in the user's temporary folder. A day is far
+ * longer than any sign-in, so a console still running one is never pulled from under it. Resolves to the folders
+ * removed; never rejects.
+ */
+export async function sweepSignInScripts(dir, { now = Date.now(), maxAgeMs = SCRIPT_LEFT_MS } = {}) {
+  const gone = [];
+  if (typeof dir !== 'string' || !dir) return gone;
+  for (const name of await readdir(dir).catch(() => [])) {
+    if (!name.startsWith(SCRIPT_PREFIX)) continue;
+    const full = path.join(dir, name);
+    const st = await stat(full).catch(() => null);
+    if (!st?.isDirectory() || now - st.mtimeMs < maxAgeMs) continue;
+    try { await rm(full, { recursive: true, force: true }); gone.push(full); } catch { /* tried again next start */ }
+  }
+  return gone;
+}
 
 /**
  * Wire signing in and the checks around it.
@@ -48,13 +70,14 @@ const sleep = (ms) => new Promise((r) => { const t = setTimeout(r, ms); t.unref?
  *   auth?: () => ({ loggedIn: boolean | null } | null | undefined), what that check found for Claude Code
  *   recheck?: () => unknown,                                        run the environment check again
  *   openFile?: (file: string) => Promise<string>,                   open a file with its app ('' when it worked)
+ *   platform?: string,                                              process.platform: a .command for Terminal, or a .cmd on Windows
  *   tmp?: () => string,                                             where temporary files go
  *   onFocus?: (fn: () => void) => void, onPageGone?: (fn: () => void) => void,
  *   log?: (msg: string) => void, now?: () => number,
  *   ask?: Function, initWaitMs?: number,                            test seams: `claude auth status` after a sign-in, and the first screen's wait
  * }} host
  */
-export function registerSignIn(handle, { accounts, claude, spawn, on, send, sessions, ready, auth, recheck, openFile, tmp, onFocus, onPageGone, log, now = Date.now, ask, initWaitMs = INIT_WAIT_MS } = {}) {
+export function registerSignIn(handle, { accounts, claude, spawn, on, send, sessions, ready, auth, recheck, openFile, tmp, onFocus, onPageGone, log, now = Date.now, ask, initWaitMs = INIT_WAIT_MS, platform = process.platform } = {}) {
   const say = (msg) => { try { log?.(msg); } catch { /* logging never breaks a check */ } };
   const chats = () => { try { const c = sessions?.() ?? {}; return { all: c.all ?? [], shown: c.shown ?? [] }; } catch { return { all: [], shown: [] }; } };
   const claudeAccount = (id) => { try { return accounts.get('claude', id ?? null); } catch { return null; } };
@@ -163,24 +186,41 @@ export function registerSignIn(handle, { accounts, claude, spawn, on, send, sess
 
   const scripts = new Set(); // folders holding a sign-in script for Terminal, until they are deleted
   const forget = (dir) => { scripts.delete(dir); rm(dir, { recursive: true, force: true }).catch(() => {}); };
-  /** Run a script in Terminal: written to a folder only this user can read, opened, and deleted a minute later. */
+  const win = platform === 'win32';
+  // Each start: what sign-ins whose console was closed early left behind (sweepSignInScripts).
+  if (win && typeof tmp === 'function') {
+    try { void sweepSignInScripts(tmp(), { now: now() }).then((gone) => { if (gone.length) say(`removed ${gone.length} sign-in folder(s) left from earlier`); }); } catch { /* next start */ }
+  }
+  const failed = terminalFailed(platform);
+  const where = win ? 'A command window' : 'Terminal';
+  /**
+   * Run a script in Terminal: written to a folder only this user can read, opened, and deleted a minute later. On
+   * Windows cmd reads a batch file again for every line, for as long as the sign-in takes: it is never deleted from
+   * here once it opened, and deletes itself as its last line (core/signin.mjs).
+   */
   async function openTerminal(script) {
-    if (typeof openFile !== 'function' || typeof tmp !== 'function') return { ok: false, message: 'Terminal couldn’t be opened.' };
+    if (typeof openFile !== 'function' || typeof tmp !== 'function') return { ok: false, message: failed };
     let dir = null;
     try {
-      dir = await mkdtemp(path.join(tmp(), 'canopy-signin-'));
-      scripts.add(dir);
-      const file = path.join(dir, 'Sign in to Claude Code.command');
+      dir = await mkdtemp(path.join(tmp(), SCRIPT_PREFIX));
+      if (!win) scripts.add(dir);
+      // Terminal opens a .command file on the Mac; on Windows a .cmd file opens in a console window.
+      const file = path.join(dir, `Sign in to Claude Code.${win ? 'cmd' : 'command'}`);
       await writeFile(file, script, { mode: 0o700 });
-      const failed = await openFile(file);
+      if (win) {
+        const why = await openFile(file);
+        if (why) { forget(dir); say(`${where} did not open: ${String(why).slice(0, 200)}`); return { ok: false, message: failed }; }
+        return { ok: true };
+      }
+      const why = await openFile(file);
       const t = setTimeout(() => forget(dir), SCRIPT_KEPT_MS);
       t.unref?.();
-      if (failed) { say(`Terminal did not open: ${String(failed).slice(0, 200)}`); return { ok: false, message: 'Terminal couldn’t be opened.' }; }
+      if (why) { say(`${where} did not open: ${String(why).slice(0, 200)}`); return { ok: false, message: failed }; }
       return { ok: true };
     } catch (err) {
       if (dir) forget(dir);
-      say(`Terminal did not open: ${err?.code ?? err?.message ?? err}`);
-      return { ok: false, message: 'Terminal couldn’t be opened.' };
+      say(`${where} did not open: ${err?.code ?? err?.message ?? err}`);
+      return { ok: false, message: failed };
     }
   }
 
@@ -199,7 +239,7 @@ export function registerSignIn(handle, { accounts, claude, spawn, on, send, sess
     spawn, tool: claude, account: (id) => accounts.get('claude', id),
     onData: (id, data) => send?.('signin:data', id, data),
     onState: (state) => send?.('signin:state', state),
-    onSignedIn: signedIn, openTerminal,
+    onSignedIn: signedIn, openTerminal, platform,
     log: (m) => say(m), ...(typeof ask === 'function' && { ask }),
   });
 
@@ -229,7 +269,7 @@ export function registerSignIn(handle, { accounts, claude, spawn, on, send, sess
      */
     signIn(opts) { const r = runner.begin(opts); return r.ok ? r.done : Promise.resolve(r); },
     chatEvent, canWarm, focused, terminalOpened, terminalClosed, atInit,
-    /** Quitting: a sign-in still running is stopped, and a script left for Terminal is deleted. */
+    /** Quitting: a sign-in still running is stopped, and a script left for Terminal is deleted (on Windows the batch file deletes itself and its folder: it may still be running). */
     stop() { runner.stop(); for (const dir of [...scripts]) forget(dir); },
     runner,
   };

@@ -27,6 +27,7 @@
 //   otherWindows()  -> [{ app, title, capture() -> image | null }]       other apps' windows, front to back
 //   screenAccess()  -> 'granted' | 'denied' | 'not-determined' | …       macOS Screen Recording permission
 //   appName                                                            what the host is called in System Settings
+//   platform        (optional) the host's system; 'win32' has no permission to name when no window can be seen
 //
 // An image is Electron's NativeImage, or anything with its getSize(), isEmpty(), resize(), toPNG() and toJPEG().
 //
@@ -34,6 +35,7 @@
 // the result then ends with savedLine(ref). A host that keeps none gets the result without that line.
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { defineTool, sdkTool } from './tool-registry.mjs';
+import { machineWord } from './machine.mjs';
 
 const soft = async (f) => { try { return await import(f); } catch (err) { return { __missing: String(err?.message ?? err) }; } };
 const [sdk, zod] = await Promise.all([soft('@anthropic-ai/claude-agent-sdk'), soft('zod')]);
@@ -43,10 +45,14 @@ export const LOOK_MISSING = !sdk.createSdkMcpServer || !sdk.tool ? 'sdk' : !zod.
 export const LOOK_SERVER = 'canopy_look';
 export const LOOK_TOOL = `mcp__${LOOK_SERVER}__look`;
 
-// The wording that was benchmarked. Change it only with a new measurement.
-export const LOOK_DESCRIPTION = `See what a web page or a Mac app window looks like right now, as a screenshot.
+// The wording that was benchmarked (the Mac's). Change it only with a new measurement. On Windows the one word that
+// would be untrue there, "Mac", is left out, and nothing else differs.
+export function lookDescription(platform = process.platform) {
+  return `See what a web page or ${platform === 'darwin' ? 'a Mac app window' : 'an app window'} looks like right now, as a screenshot.
 Use it after you change anything visual (CSS, layout, a component, an app's UI), before you tell the user it is fixed, and to see a visual bug the user describes. Check the size the user mentioned (width 390 for a phone).
 Pass url for a page (localhost works) or window for an app window (app name or window title). Not for reading text, data or APIs: use files, curl or tests for those.`;
+}
+export const LOOK_DESCRIPTION = lookDescription();
 
 /** The longest side of a picture, in px. The model is shown nothing finer, so more would only cost more. */
 export const MAX_SIDE = 1600;
@@ -69,10 +75,13 @@ const fold = (s) => String(s ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
 // ---- the input ----
 
 // "localhost:3000" and "/Users/me/site/index.html" are what people type; both are made into a URL. Only pages are
-// looked at: http, https and files.
-function readUrl(raw) {
+// looked at: http, https and files. On Windows a file is written C:\Users\me\site\index.html (either slash), or
+// \\server\share\page.html on another computer; without this it would read as a web address on a host named "c".
+const WINDOWS_PATH = /^(?:[a-z]:[\\/]|\\\\[^\\/])/i;
+function readUrl(raw, platform = process.platform) {
   let s = raw.trim();
-  if (s.startsWith('/')) s = pathToFileURL(s).href;
+  if (platform === 'win32' && WINDOWS_PATH.test(s)) s = pathToFileURL(s, { windows: true }).href;
+  else if (s.startsWith('/')) s = pathToFileURL(s).href;
   else if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) s = `http://${s}`;
   let u = null;
   try { u = new URL(s); } catch { /* said below */ }
@@ -86,7 +95,7 @@ function readUrl(raw) {
  * What a call asks for, checked: { url, width, height, fullPage, scrollY } or { window }. Throws a LookError.
  * A size outside what a screen can be is brought inside it rather than refused; the caption says the size used.
  */
-export function readInput(args) {
+export function readInput(args, { platform = process.platform } = {}) {
   const a = args !== null && typeof args === 'object' ? args : {};
   const url = typeof a.url === 'string' && a.url.trim() ? a.url : null;
   const win = typeof a.window === 'string' && a.window.trim() ? a.window.trim() : null;
@@ -94,7 +103,7 @@ export function readInput(args) {
   if (win) return { window: win.slice(0, 200) };
   const size = (v, range, def) => (typeof v === 'number' && Number.isFinite(v) ? clamp(v, range) : def);
   return {
-    url: readUrl(url),
+    url: readUrl(url, platform),
     width: size(a.width, WIDTHS, VIEW.width),
     height: size(a.height, HEIGHTS, VIEW.height),
     fullPage: a.fullPage === true,
@@ -170,11 +179,11 @@ export function encode(image, { maxSide = MAX_SIDE, maxBytes = MAX_BYTES, within
 
 // ---- a page ----
 
+export const offlineReason = (platform = process.platform) => `this ${machineWord(platform)} is offline. A page on localhost still works.`;
 const LOAD_REASONS = {
   ERR_CONNECTION_REFUSED: 'nothing is listening at that address. Start the dev server (or check the port), then look again.',
   ERR_UNSAFE_PORT: 'the browser refuses to open that port. Serve the page on another port, then look again.',
   ERR_NAME_NOT_RESOLVED: 'that host name does not exist. Check the address, then look again.',
-  ERR_INTERNET_DISCONNECTED: 'this Mac is offline. A page on localhost still works.',
   ERR_FILE_NOT_FOUND: 'there is no file at that path. Check the path, then look again.',
   ERR_CERT_AUTHORITY_INVALID: 'its certificate is not trusted. Use the http address of the dev server, then look again.',
 };
@@ -191,7 +200,7 @@ function pageError(err, url) {
   }
   if (code === 'load') {
     const reason = String(err.reason ?? 'ERR_FAILED');
-    return new LookError(`Could not open ${url}: ${LOAD_REASONS[reason] ?? `the browser said ${reason}. Check the address and that the server is running, then look again.`}`);
+    return new LookError(`Could not open ${url}: ${(reason === 'ERR_INTERNET_DISCONNECTED' ? offlineReason() : LOAD_REASONS[reason]) ?? `the browser said ${reason}. Check the address and that the server is running, then look again.`}`);
   }
   return new LookError(`Could not take a screenshot of ${url}: ${String(err?.message ?? err).slice(0, 300)}. Try once more; if it fails again, check the page another way and tell the user you could not see it.`);
 }
@@ -322,7 +331,10 @@ async function lookWindow({ window: query }, backend, { unasked = false } = {}) 
     if (!granted && !unasked) fail(needsAccess(app, query));
     fail(windows.length
       ? `No open window matches "${query}". The open windows are: ${listed(windows)}. Pass one of these as window, or open the app first (a minimized or hidden window cannot be seen).`
-      : `No open window matches "${query}", and no windows could be seen at all. Open the app first; if it is open, ${app} may have lost its screen recording permission (${ACCESS_PANE}).`);
+      // Windows has no permission to lose: there, nothing seen means nothing is open (or all of it is minimized).
+      : backend.platform === 'win32'
+        ? `No open window matches "${query}", and no windows could be seen at all. Open the app first (a minimized window cannot be seen), then look again.`
+        : `No open window matches "${query}", and no windows could be seen at all. Open the app first; if it is open, ${app} may have lost its screen recording permission (${ACCESS_PANE}).`);
   }
   if (picked.ambiguous) fail(`"${query}" matches ${picked.ambiguous.length} windows: ${listed(picked.ambiguous)}. Pass one of these names, exactly as written, as window.`);
   const w = picked.hit;

@@ -30,6 +30,7 @@ import { toolIcons } from './tool-icons.mjs';
 import { LIMIT_NAMES, nearingText, reachedText } from './limits.mjs';
 import { stripNote } from './notes.mjs';
 import { ANSI, COMPACTED, HISTORY_PICTURES, HISTORY_PICTURE_CHARS, IMAGE_CHARS, IMAGE_MAX, IMAGE_TYPES, STRUCTURED_CAP, adapterError, brief, capText, exceeds, notice, rawEvent } from './adapter-shared.mjs';
+import { peerEvent, unwrapPeer } from './peer-text.mjs';
 
 const KB = 1024;
 const THROTTLE_MS = 100;
@@ -378,9 +379,11 @@ function historyUser(m, opts) {
     } else if (b.type === 'document') documents++;
   }
   if (!hidden && (prompt.length || (!results && (images || documents)))) {
-    const ev = { kind: 'user-text', text: prompt.join('\n') || attachmentLabel(images, documents), images, documents };
+    // Another chat's message, sent through Canopy (peer-text.mjs): a prompt only in form.
+    const peer = !images && !documents ? unwrapPeer(prompt.join('\n')) : null;
+    const ev = peer ? peerEvent(peer) : { kind: 'user-text', text: prompt.join('\n') || attachmentLabel(images, documents), images, documents };
     if (imageData.length) ev.imageData = imageData;
-    if (origin?.kind && origin.kind !== 'human') ev.origin = origin.kind;
+    if (!peer && origin?.kind && origin.kind !== 'human') ev.origin = origin.kind;
     // Sent while Claude was working and taken into that same turn (Claude Code saves it as a queued command). A
     // message that waited for the turn to end is saved as an ordinary prompt instead.
     if (m.isQueuedCommand === true) ev.steered = true;

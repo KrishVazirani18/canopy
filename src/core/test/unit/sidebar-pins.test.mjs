@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { includePinnedClaude } from '../../../sidebar-pins.mjs';
+import { includePinnedClaude, resolveSidebarPins } from '../../../sidebar-pins.mjs';
+import { Handoffs } from '../../../handoffs.mjs';
 import { CodexChats } from '../../../codex-chats.mjs';
 import { CodexListed } from '../../../codex-listed.mjs';
 import { AgyChats } from '../../../agy-chats.mjs';
@@ -8,6 +9,34 @@ import { AgyListed } from '../../../agy-listed.mjs';
 
 const cwd = '/tmp/removed-project';
 const id = n => `11111111-2222-4333-8444-${String(n).padStart(12, '0')}`;
+
+test('a pinned chat follows its latest provider session, including after switching back', async () => {
+  const [claude, codex, agy, neighbour] = [1, 2, 3, 4].map(id);
+  const record = (from, to, fromEngine, toEngine, at) => ({
+    from: { id: from, engine: fromEngine }, to: { id: to, engine: toEngine }, cwd, at,
+  });
+  let links = {
+    [codex]: record(claude, codex, 'claude', 'codex', 1),
+    [agy]: record(codex, agy, 'codex', 'antigravity', 2),
+  };
+  const handoffs = new Handoffs({
+    load: () => links, save: value => { links = value; }, now: () => 4,
+    historyOf: async key => key === agy ? [{ kind: 'user-text', text: 'Carry on', at: 3 }] : [],
+  });
+  const before = resolveSidebarPins([neighbour, claude, codex], handoffs.headsByPreviousId());
+  assert.deepEqual([...before.pinned], [neighbour, agy]);
+  assert.deepEqual(new Set(before.previousIds.get(agy)), new Set([claude, codex]));
+  assert.deepEqual(before.retained, new Set([neighbour, claude, codex, agy]));
+
+  assert.equal((await handoffs.back({ from: agy, to: claude }, { cwd })).ok, true);
+  const after = resolveSidebarPins([neighbour, agy], handoffs.headsByPreviousId());
+  assert.deepEqual([...after.pinned], [neighbour, claude]);
+  assert.deepEqual(handoffs.hidden(), new Set([codex, agy]));
+  const row = { sessionId: claude, cwd };
+  assert.deepEqual(await includePinnedClaude([], after.pinned, {
+    hidden: handoffs.hidden(), known: () => false, getSessionInfo: async key => key === claude ? row : null,
+  }), [row]);
+});
 
 test('Claude pins outside the visible folders resolve by ID without duplicates, hidden chats or other engines', async () => {
   const visible = { sessionId: id(1), cwd: '/tmp/visible' };

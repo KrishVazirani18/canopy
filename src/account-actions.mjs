@@ -21,16 +21,21 @@
 // written into Codex's or agy's folder. Nothing here signs anyone in or out of anything.
 import { randomUUID } from 'node:crypto';
 import { checkKey, keyShape } from './core/account-keys.mjs';
-import { ENGINES } from './core/accounts.mjs';
+import { ENGINES, noVaultText } from './core/accounts.mjs';
 import { engineFrom } from './core/engines.mjs';
 import { redact } from './core/redact.mjs';
+import { machineWord } from './core/machine.mjs';
 
 const fail = (code, message) => ({ ok: false, code, message });
 /** Which engine runs a chat: another engine's session says so, a Claude one says nothing (as src/chats.mjs reads it). */
 const engineOf = (session) => engineFrom(session?.engine);
 const NOT_HERE = () => fail('account-missing', 'That account is not in Canopy.');
-const NO_KEYCHAIN = () => fail('no-keychain', 'Canopy can’t keep a key safely right now: the Keychain isn’t available.');
-const NOT_KEPT = () => fail('not-kept', 'Canopy couldn’t save the key on this Mac. Nothing was changed.');
+const NO_KEYCHAIN = () => fail('no-keychain', noVaultText());
+export const notKeptText = (platform = process.platform) => `Canopy couldn’t save the key on this ${machineWord(platform)}. Nothing was changed.`;
+export const notReadText = (platform = process.platform) => `Canopy couldn’t read the keys already saved on this ${machineWord(platform)}, so it left them as they are. Try again in a moment.`;
+export const notRemovedText = (platform = process.platform) => `Canopy couldn’t take the key off this ${machineWord(platform)}. Nothing was changed.`;
+// `unreadable`: the keys already saved could not be read, and are left as they are rather than saved over.
+const NOT_KEPT = (r) => fail('not-kept', r?.code === 'unreadable' ? notReadText() : notKeptText());
 
 // A key that checked out is not sent to its maker again within this long, however often the accounts are re-read.
 const CHECKED_FOR_MS = 5 * 60_000;
@@ -136,7 +141,8 @@ export function accountActions({ accounts, secrets, fetch, outranked, onSwitch, 
       same = holderOf(engine, shape.key, null);   // pasted twice: the other paste was added while this one waited
       if (same) return ALREADY(same);
       const id = freshId(engine);
-      if (!id || !secrets.set(id, shape.key).ok) return NOT_KEPT();
+      const kept = id ? secrets.set(id, shape.key) : null;
+      if (!kept?.ok) return NOT_KEPT(kept);
       const added = accounts.add({ id, engine, kind: 'key', keyHint: shape.hint, state: 'ok' });
       if (!added.ok) { secrets.delete(id); return added; }
       checkedAt.set(id, now());
@@ -163,7 +169,8 @@ export function accountActions({ accounts, secrets, fetch, outranked, onSwitch, 
       if (!keyRow(engine, id)) return NOT_HERE();   // removed while its maker was being asked
       same = holderOf(engine, shape.key, id);
       if (same) return ALREADY(same);
-      if (!secrets.set(id, shape.key).ok) return NOT_KEPT();
+      const kept = secrets.set(id, shape.key);
+      if (!kept.ok) return NOT_KEPT(kept);
       const r = accounts.rekeyed(engine, id, shape.hint);
       if (!r.ok) return r;
       checkedAt.set(id, now());
@@ -190,7 +197,7 @@ export function accountActions({ accounts, secrets, fetch, outranked, onSwitch, 
       if (!row) return NOT_HERE();
       if (row.found) return fail('not-removable', 'Canopy didn’t add that login, so it can’t remove it.');
       if (row.kind !== 'key') return fail('not-removable', 'That account can’t be removed here yet.');
-      if (!secrets.delete(id)) return fail('not-removed', 'Canopy couldn’t take the key off this Mac. Nothing was changed.');
+      if (!secrets.delete(id)) return fail('not-removed', notRemovedText());
       checkedAt.delete(id);
       const r = accounts.remove(engine, id);
       if (!r.ok) return r;

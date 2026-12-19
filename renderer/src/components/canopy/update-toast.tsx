@@ -1,6 +1,7 @@
 // "Update ready": a card in the sidebar's deck above your name (sidebar-cards.tsx), and a small button in the collapsed rail.
-// With nothing running, Restart is instant. While any chat is working (on screen or not), restarting would cut it
-// off, so the button says it waits, and Canopy restarts by itself once every chat is done.
+// With nothing running, Restart is instant. While anything is going (a chat working or waiting on you, helpers, queued
+// follow-ups, on screen or not: main counts it, src/restart-gate.mjs), restarting would cut it off, so the button says
+// it waits, and main restarts by itself once all of it is done. The window never decides when.
 //
 // Two things make an update ready. In the released app: a new Canopy is downloaded (lib/app-update.ts), and the
 // restart installs it. From source: an engine file changed, and the restart loads it. The same card serves both; the
@@ -10,24 +11,25 @@ import { ArrowDownToLineIcon, RotateCwIcon } from 'lucide-react';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import type { SidebarCardSpec } from './sidebar-cards';
 import { api } from '@/lib/api';
-import { appUpdate, useAppUpdate } from '@/lib/app-update';
+import { appUpdate, useAppUpdate, usePendingWork } from '@/lib/app-update';
 import { updateCard } from '@/lib/app-update-words';
-import { useBusyChats } from '@/lib/chats';
-import { useStore } from '@/lib/store';
 import { feature } from '@/lib/telemetry';
 import { ui, useUi } from '@/lib/ui';
 import { cn } from '@/lib/utils';
 
 function useRestart() {
-  const { meta } = useStore();
   const { updateWaiting: waiting } = useUi();
-  // The chat on screen can be busy a moment before its status says so.
-  const busy = Math.max(useBusyChats(), meta.busy ? 1 : 0);
-  useEffect(() => { if (waiting && !busy) api.restartApp?.(); }, [waiting, busy]);
+  const busy = usePendingWork().count; // main's count, the same one its restart waits on
   return {
     waiting, busy,
-    // Main holds the wait (it restarts once the last chat's turn ends), so a window reload in between keeps it.
-    restart: () => { feature('update_toast_clicked'); if (busy) ui.set({ updateWaiting: true }); api.restartApp?.(); },
+    // Main holds the wait (it restarts once nothing is going), so a window reload in between keeps it.
+    restart: () => {
+      feature('update_toast_clicked');
+      if (busy) ui.set({ updateWaiting: true });
+      api.restartApp?.();
+      // Main may count something this window has not heard of yet: the card follows what main decided.
+      api.restartState?.().then((st) => { if (st) ui.set({ updateWaiting: st.waiting }); }).catch(() => {});
+    },
     cancel: () => { ui.set({ updateWaiting: false }); api.restartCancel?.(); },
   };
 }

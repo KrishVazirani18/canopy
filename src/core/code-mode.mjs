@@ -12,10 +12,27 @@
 //                          glob() / grep()  built in the sandbox from a folder listing and read()
 //                        and reports every call as a `code-call` event, so the UI can show them live.
 //  - shapeMcpResult() / formatOutcome()  what the script, and then the model, get back.
+//  - codeSandbox()       which walls a script runs inside on this computer, or null when there are not enough.
+//
+// The walls, and why Code Mode is off on Windows for now. The tool's description promises the model (and the user,
+// who allowed the calls, not the script) no files, no network, no processes. On a Mac two walls keep it: Node's
+// permission model (--permission: no files, no child processes, no workers, no addons) and the kernel's seatbelt
+// (sandbox-exec), which is what closes the network, because the Node inside Electron (24, as of Electron 45) has no
+// network rule in its permission model. Windows has no seatbelt: no tool a normal user can run that takes a process
+// off the network (Windows Firewall rules need an administrator, AppContainer needs a launcher Node does not have).
+// A script there would have open network access with only good manners (code-runner.mjs) in its way, which is not
+// what the description says. So off a Mac a script runs only where Node's own permission model also closes the
+// network: Node 25 and later, where --permission denies it unless --allow-net is given (and it never is here).
+// Electron's Node will get there; until then Code Mode says plainly that it is not available on Windows yet
+// (codeBlocked), and runScript refuses outright, so nothing can run a script with the network open by mistake.
+// What Windows also lacks then is ulimit's processor limit: a script that never yields outlives a Canopy that
+// crashed (the host's own timer stops it whenever Canopy is running).
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { isInside } from './path-keys.mjs';
+import { mayTouch } from './remote-path.mjs';
 
 const soft = async (f) => { try { return await import(f); } catch (err) { return { __missing: String(err?.message ?? err) }; } };
 const [sdk, zod] = await Promise.all([soft('@anthropic-ai/claude-agent-sdk'), soft('zod')]);
@@ -50,6 +67,8 @@ const REFUSED = 'The tool did not run: ';
 // a rule, a hook, the mode) is a denied call; one for a tool that is not there is a mistake in the script.
 const isDenial = (error) => error.startsWith(REFUSED) && /\b(den(y|ied)|permission|approval|not allowed|blocked|hook|plan mode)\b/i.test(error.slice(REFUSED.length));
 const SANDBOX_EXEC = '/usr/bin/sandbox-exec';
+// Node 25 put the network inside --permission (denied unless --allow-net). Older Nodes leave it open under it.
+const NET_IN_PERMISSION_MAJOR = 25;
 const SH = '/bin/sh';
 // The kernel's limit on the child, for what the host's timer cannot reach: a script in a tight loop never hears
 // that Canopy has gone (a crash, a force quit), and without this would spin for good.
@@ -79,6 +98,28 @@ export function sandboxProfile(execPath) {
 }
 
 const num = (n) => Number(n).toLocaleString('en-US');
+
+/** Does this Node's permission model keep a process off the network? (`node`: a version such as process.versions.node) */
+export const permissionCoversNet = (node = process.versions.node) => Number(String(node ?? '').split('.')[0]) >= NET_IN_PERMISSION_MAJOR;
+
+/**
+ * Which walls keep a script in on this computer: 'seatbelt' (a Mac: sandbox-exec around Node's permission model),
+ * 'node' (Node's permission model alone, where it closes the network too: see the top of this file), or null when
+ * a script cannot be kept off the network here, and must not run. A Mac keeps what it always had: without
+ * sandbox-exec, which every Mac has, it still runs under Node's model.
+ */
+export function codeSandbox({ platform = process.platform, sandboxExec = existsSync(SANDBOX_EXEC), node = process.versions.node } = {}) {
+  if (platform === 'darwin') return sandboxExec ? 'seatbelt' : 'node';
+  return permissionCoversNet(node) ? 'node' : null;
+}
+
+/** Why Code Mode cannot run on this computer at all, or null. */
+export function codeUnavailable({ platform = process.platform, sandbox = codeSandbox({ platform }) } = {}) {
+  if (sandbox) return null;
+  return platform === 'win32'
+    ? 'Code Mode isn’t available on Windows yet: Canopy can’t keep its scripts off the network there.'
+    : 'Code Mode isn’t available on this computer: Canopy can’t keep its scripts off the network here.';
+}
 
 export const CODE_NOTE = `Code Mode is on: the user wants multi-call MCP work done through scripts. Whenever a task needs three or more MCP tool calls, MCP calls where one's output feeds the next, or an MCP call whose output you only need part of, write one ${CODE_TOOL} script instead of calling the tools one at a time or in parallel: the intermediate results stay out of your context and the work finishes in one step. A single MCP call, and anything that needs the shell or file edits, still goes through your normal tools. So does a tool whose result is a picture (a screenshot), however many times you call it: a script can only bring back words. So does everything in Plan mode, where scripts do not run.`;
 
@@ -114,8 +155,9 @@ const toolResult = (text, isError = false) => ({ content: [{ type: 'text', text 
 const stable = (v) => { try { return JSON.stringify(v ?? {}); } catch { return ''; } };
 
 /** Why Code Mode cannot run on a Claude Code with these capabilities, or null. Pass null while they are not known yet. */
-export function codeBlocked(caps) {
+export function codeBlocked(caps, { unavailable = codeUnavailable() } = {}) {
   if (CODE_MISSING) return 'Code Mode is not part of this build of Canopy.';
+  if (unavailable) return unavailable;
   if (caps && !CODE_CAPS.every((c) => caps.has(c))) return 'This version of Claude Code is too old for Code Mode. Update Claude Code to use it.';
   return null;
 }
@@ -191,8 +233,14 @@ export function formatOutcome(o, { code = '', calls = 0, limit = OUTPUT_LIMIT } 
  * the run has spent waiting for a person so far: the time limit is on the script's own work. `cpuSeconds` is the
  * processor time the kernel allows the child, whatever becomes of this process.
  */
-export function runScript({ code, handle, step, signal, waited = () => 0, timeoutMs = RUN_TIMEOUT_MS, cpuSeconds = CPU_SECONDS, execPath = process.execPath, sandboxExec = existsSync(SANDBOX_EXEC) }) {
+export function runScript({ code, handle, step, signal, waited = () => 0, timeoutMs = RUN_TIMEOUT_MS, cpuSeconds = CPU_SECONDS, execPath = process.execPath, sandboxExec = existsSync(SANDBOX_EXEC), platform = process.platform, node = process.versions.node }) {
   return new Promise((resolve) => {
+    // No walls enough to keep the script off the network (Windows on an Electron whose Node is older than 25): it is
+    // not run at all. codeBlocked keeps the tool from being offered there; this is for anything that gets here anyway.
+    if (!codeSandbox({ platform, sandboxExec, node })) {
+      resolve({ ok: false, reason: 'crashed', error: codeUnavailable({ platform, sandbox: null }), line: null, logs: '', ms: 0 });
+      return;
+    }
     const started = Date.now();
     const over = new AbortController();
     let logs = '';
@@ -275,12 +323,13 @@ export class CodeRuns {
    * @param {{ channel: ReturnType<import('./control-channel.mjs').controlChannel>,
    *   readFile: (path: string, opts: object) => Promise<{contents: string, truncated?: boolean, lossy?: boolean} | null>,
    *   roots: () => string[], emit: (ev: object) => void, direct?: (tool: string) => string | null,
-   *   timeoutMs?: number, execPath?: string, sandboxExec?: boolean }} o
+   *   timeoutMs?: number, execPath?: string, sandboxExec?: boolean, platform?: string }} o
    *   roots: the folders a script may read, the project folder first.
    *   direct: for a tool a script must not call, what to tell the script instead (see mcp()); null for any other.
    */
-  constructor({ channel, readFile, roots, emit, direct, timeoutMs, execPath, sandboxExec }) {
+  constructor({ channel, readFile, roots, emit, direct, timeoutMs, execPath, sandboxExec, platform = process.platform }) {
     this.channel = channel;
+    this.platform = platform;
     this.readFile = readFile;
     this.roots = roots;
     this.emit = emit;
@@ -425,17 +474,24 @@ export class CodeRuns {
   }
 
   // A path the script named, as a real path inside one of the folders it may read. Symlinks are resolved first,
-  // so a link inside the project cannot point a script outside it.
+  // so a link inside the project cannot point a script outside it. Before that, the path is judged as written: one
+  // outside every folder, or on another computer (where on Windows realpath alone would connect to the server and
+  // offer it the user's sign-in: remote-path.mjs), is refused without asking the disk anything.
   async inside(p) {
     if (typeof p !== 'string' || !p) throw new Error('A path is required.');
     const roots = this.roots();
-    let real;
-    try { real = await fs.realpath(path.resolve(roots[0], p)); } catch { throw new Error(`No such file or folder: ${p}`); }
-    for (const root of roots) {
-      const r = await fs.realpath(root).catch(() => root);
-      if (real === r || real.startsWith(r + path.sep)) return { real, root: r, first: root === roots[0] };
+    const platform = this.platform;
+    const outside = () => new Error(`${p} is outside this project. A script can only read the project's folders.`);
+    const full = path.resolve(roots[0], p);
+    if (!mayTouch(full, roots, platform) || !mayTouch(p.trim(), roots, platform)) throw outside();
+    const real = await Promise.all(roots.map((root) => fs.realpath(root).catch(() => root)));
+    if (![...roots, ...real].some((r) => isInside(full, r, { platform }))) throw outside();
+    let found;
+    try { found = await fs.realpath(full); } catch { throw new Error(`No such file or folder: ${p}`); }
+    for (const [i, r] of real.entries()) {
+      if (found === r || found.startsWith(r + path.sep)) return { real: found, root: r, first: i === 0 };
     }
-    throw new Error(`${p} is outside this project. A script can only read the project's folders.`);
+    throw outside();
   }
 
   async read(args) {

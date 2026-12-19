@@ -17,6 +17,7 @@ import { ActivityLine } from './turn-activity-marks';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { closeWhatsNew, useWhatsNewOpen, WHATS_NEW_VERSION } from '@/lib/new-look';
 import { cn } from '@/lib/utils';
+import { shortcut } from '@/lib/platform';
 
 export const BOARD_W = 1280;
 export const BOARD_H = 720;
@@ -70,7 +71,7 @@ function Antigravity() {
         <div className="flex w-[34%] shrink-0 flex-col border-r border-hairline bg-sidebar px-2.5 pt-3.5">
           <Wordmark zoom={0.72} className="mb-3 ml-1.5" />
           {([[HouseIcon, 'Home', '⌘0'], [SquarePenIcon, 'New Chat', '⌘N'], [SearchIcon, 'Search', '⌘K']] as const).map(([I, label, key]) => (
-            <div key={label} className="flex h-7 items-center gap-2 px-1.5"><I className="size-3.5" />{label}<span className="ml-auto text-[10px] text-faint">{key}</span></div>
+            <div key={label} className="flex h-7 items-center gap-2 px-1.5"><I className="size-3.5" />{label}<span className="ml-auto text-[10px] text-faint">{shortcut(key)}</span></div>
           ))}
           <div className="mt-3 mb-1 px-1.5 text-[9.5px] tracking-[0.06em] text-faint">PROJECTS</div>
           <div className="mb-2 flex h-7 items-center gap-2 px-1.5"><FolderOpenIcon className="size-3.5" />storefront</div>

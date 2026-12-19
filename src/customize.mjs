@@ -1,7 +1,7 @@
 // Settings → Customize: Connectors (MCP servers), Skills and Plugins.
 // Everything goes through Claude Code's own CLI (or reads the folders it reads), so a change made here is the
 // same change the terminal sees. Canopy never writes Claude Code's config files itself.
-import { execFile } from 'node:child_process';
+import { runTool } from './core/processes.mjs';
 import { existsSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -12,7 +12,7 @@ function cli(ctx, args, { cwd, timeout = 120_000 } = {}) {
   return new Promise((resolve) => {
     if (!ctx.claudePath) return resolve({ ok: false, out: '', err: 'Claude Code is not installed.' });
     try {
-      execFile(ctx.claudePath, args, { cwd: cwd || ctx.cwd || os.homedir(), env: ctx.env, timeout, maxBuffer: 64 * 1024 * 1024 },
+      runTool(ctx.claudePath, args, { cwd: cwd || ctx.cwd || os.homedir(), env: ctx.env, timeout, maxBuffer: 64 * 1024 * 1024 },
         (error, stdout, stderr) => resolve({ ok: !error, out: String(stdout), err: String(stderr || error?.message || '').trim() }));
     } catch (err) { resolve({ ok: false, out: '', err: String(err?.message ?? err) }); } // an argument that is no string
   });

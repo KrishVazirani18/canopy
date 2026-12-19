@@ -2,9 +2,10 @@
 // finds the chat, and "Archived" at the bottom of Recents lists them to bring back. Kept in localStorage.
 import { useSyncExternalStore } from 'react';
 import { feature } from './telemetry';
+import { isStrings, readStored } from './stored.ts';
 
 const KEY = 'canopy.archived';
-let ids: Set<string> = (() => { try { return new Set(JSON.parse(localStorage.getItem(KEY) ?? '[]') as string[]); } catch { return new Set(); } })();
+let ids: Set<string> = readStored(KEY, (v) => (isStrings(v) ? new Set(v) : undefined), () => new Set());
 const subs = new Set<() => void>();
 const save = (next: Set<string>) => {
   ids = next;

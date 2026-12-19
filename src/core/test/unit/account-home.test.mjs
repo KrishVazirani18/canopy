@@ -10,6 +10,7 @@ import path from 'node:path';
 import { after, test } from 'node:test';
 import * as H from '../../../account-home.mjs';
 import { ACCOUNT_CONFIG as OWN, PRIVATE, SHARED, fakeMac, isLinkTo, json, names, put, read, snapshot, stamp } from '../account-world.mjs';
+import { assertMode } from '../modes.mjs';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'canopy-unit-account-home-'));
 after(() => fs.rmSync(tmp, { recursive: true, force: true }));
@@ -28,9 +29,9 @@ function world(opts) {
 // ---- where account folders are ----
 
 test('account folders are kept under ~/.canopy/accounts, and a throwaway copy keeps its own', () => {
-  assert.equal(H.accountsRoot({ home: '/Users/someone' }), '/Users/someone/.canopy/accounts');
-  assert.equal(H.accountsRoot({ home: '/Users/someone', userData: '/tmp/throwaway' }), '/tmp/throwaway/accounts', 'never the real ones');
-  assert.equal(H.accountsRoot({ home: '/Users/someone', userData: null }), '/Users/someone/.canopy/accounts');
+  assert.equal(H.accountsRoot({ home: '/Users/someone' }), path.join('/Users/someone', '.canopy', 'accounts'));
+  assert.equal(H.accountsRoot({ home: '/Users/someone', userData: '/tmp/throwaway' }), path.join('/tmp/throwaway', 'accounts'), 'never the real ones');
+  assert.equal(H.accountsRoot({ home: '/Users/someone', userData: null }), path.join('/Users/someone', '.canopy', 'accounts'));
   for (const junk of [undefined, {}, { home: 'relative' }, { home: 7 }]) assert.equal(H.accountsRoot(junk), null);
 });
 
@@ -51,8 +52,8 @@ test('a new account folder holds links to the user’s setup and data, and nothi
   assert.equal(r.ok, true);
   assert.equal(r.code, null);
   const dir = W.dir();
-  assert.equal(fs.lstatSync(dir).mode & 0o777, 0o700, 'the folder is the user’s alone');
-  assert.equal(fs.lstatSync(W.root).mode & 0o777, 0o700);
+  assertMode(dir, 0o700, 'the folder is the user’s alone', { lstat: true });
+  assertMode(W.root, 0o700, undefined, { lstat: true });
 
   // Every entry is one of the allowed names, is a link, and points at the same name in the user's folder.
   const made = names(dir);
@@ -370,9 +371,9 @@ test('syncConfig copies the user’s connectors and trusted folders, touches no 
   assert.deepEqual(snapshot(W.base), baseDir);
 
   // Whole file or nothing, private to the user, and no scraps left behind.
-  assert.equal(fs.lstatSync(file).mode & 0o777, 0o600);
+  assertMode(file, 0o600, undefined, { lstat: true });
   assert.deepEqual(names(W.dir()).filter((n) => n.startsWith('.')), ['.canopy-sync.json', '.claude.json']);
-  assert.equal(fs.lstatSync(path.join(W.dir(), '.canopy-sync.json')).mode & 0o777, 0o600);
+  assertMode(path.join(W.dir(), '.canopy-sync.json'), 0o600, undefined, { lstat: true });
 });
 
 test('syncConfig does nothing when nothing differs, however much else the user’s file changed', () => {
@@ -490,7 +491,7 @@ test('with no config in the account folder yet, syncConfig makes one that holds 
   assert.deepEqual(Object.keys(now).sort(), ['mcpServers', 'projects']);
   assert.deepEqual(Object.keys(now.projects).sort(), ['/Users/someone/app', '/Users/someone/plain']);
   for (const v of Object.values(now.projects)) assert.ok(Object.keys(v).every((k) => k === 'mcpServers' || k === 'hasTrustDialogAccepted'));
-  assert.equal(fs.lstatSync(file).mode & 0o777, 0o600);
+  assertMode(file, 0o600, undefined, { lstat: true });
 });
 
 test('the user’s config is found where Claude Code keeps it: the first place that has one', () => {

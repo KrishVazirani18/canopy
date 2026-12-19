@@ -37,6 +37,7 @@ import { ENGINES, ENGINE_IDS, makerOf, type Engine } from '@/lib/engine-registry
 import { ArrowRightIcon, CheckIcon } from 'lucide-react';
 import { BrandLogo } from '@/components/canopy/maker-logo';
 import { cn } from '@/lib/utils';
+import { systemWords } from '@/lib/platform';
 
 // Switches for looking at one screen in the UI harness: ?onb=setup|accounts opens a screen; ?onbt=<ms> freezes its
 // clock; ?fail=1, ?acc=none.
@@ -252,12 +253,12 @@ const STEPS: Step[] = [
 const FAIL = PARAMS.get('fail') === '1';
 
 function stepState(st: Step, t: number, retriedAt: number | null) {
-  if (t < st.findAt) return { kind: 'looking' as const, title: 'Looking…', line: 'Checking your Mac' };
-  if (!st.installAt) return { kind: 'done' as const, title: 'Ready', line: `Already on your Mac · ${st.version}` };
+  if (t < st.findAt) return { kind: 'looking' as const, title: 'Looking…', line: `Checking your ${systemWords().computer}` };
+  if (!st.installAt) return { kind: 'done' as const, title: 'Ready', line: `Already on your ${systemWords().computer} · ${st.version}` };
   const fails = FAIL && retriedAt == null;
   const from = retriedAt ?? st.installAt, end = from + (st.doneAt - st.installAt);
   if (fails && t >= st.installAt + 1800) return { kind: 'failed' as const, title: 'Couldn’t Install', line: 'Check your connection.' };
-  if (t < end) return { kind: 'installing' as const, title: 'Installing…', line: `Not on your Mac yet`, progress: easeInOut(span(t, from, fails ? from + 2600 : end)) };
+  if (t < end) return { kind: 'installing' as const, title: 'Installing…', line: `Not on your ${systemWords().computer} yet`, progress: easeInOut(span(t, from, fails ? from + 2600 : end)) };
   return { kind: 'done' as const, title: 'Ready', line: `Installed · ${st.version}` };
 }
 
@@ -267,11 +268,11 @@ type SetupRow = { kind: 'looking' | 'installing' | 'done' | 'failed'; title: str
 const versionOf = (v: string | null | undefined) => v?.match(/\d+\.\d+(\.\d+)?/)?.[0] ?? null;
 function useRealSetup(): { rows: Partial<Record<Engine, SetupRow>>; retry: (e: Engine) => void } | null {
   const real = typeof api?.recheck === 'function' && typeof api?.setup?.install === 'function';
-  const looking: SetupRow = { kind: 'looking', title: 'Looking…', line: 'Checking your Mac' };
+  const looking: SetupRow = { kind: 'looking', title: 'Looking…', line: `Checking your ${systemWords().computer}` };
   const [rows, setRows] = useState<Partial<Record<Engine, SetupRow>>>(() => Object.fromEntries(SETUP.map((e) => [e, looking])));
   const set = (e: Engine, r: SetupRow) => setRows((all) => ({ ...all, [e]: r }));
   const installOne = async (e: Engine) => {
-    set(e, { kind: 'installing', title: 'Installing…', line: 'Not on your Mac yet' });
+    set(e, { kind: 'installing', title: 'Installing…', line: `Not on your ${systemWords().computer} yet` });
     const r = await api.setup!.install(e).catch((err) => ({ error: String(err?.message ?? err) }));
     if ('error' in r) { set(e, { kind: 'failed', title: 'Couldn’t Install', line: r.error }); return; }
     noteEnv(r.env);
@@ -289,7 +290,7 @@ function useRealSetup(): { rows: Partial<Record<Engine, SetupRow>>; retry: (e: E
       for (const e of SETUP) {
         const found = env[ENGINES[e].pathKey];
         const v = versionOf(env[ENGINES[e].versionKey]);
-        if (found) set(e, { kind: 'done', title: 'Ready', line: v ? `Already on your Mac · ${v}` : 'Already on your Mac' });
+        if (found) set(e, { kind: 'done', title: 'Ready', line: v ? `Already on your ${systemWords().computer} · ${v}` : `Already on your ${systemWords().computer}` });
         else missing.push(e);
       }
       for (const e of missing) { if (here) await installOne(e); }
@@ -487,7 +488,7 @@ function Accounts({ onNext }: { onNext: () => void }) {
 
   let n = 0; // the order rows come in
   return (
-    <Page t={t} title="Your Accounts" line={live && !lists.some((l) => l.length) ? 'Sign in to Claude Code, Codex or both.' : 'Canopy found these on your Mac. Pick one for each.'}
+    <Page t={t} title="Your Accounts" line={live && !lists.some((l) => l.length) ? 'Sign in to Claude Code, Codex or both.' : `Canopy found these on your ${systemWords().computer}. Pick one for each.`}
       footerShow={easeOut(span(t, 450, 950))} footer={<>
         <PrimaryButton onClick={onNext}>Continue</PrimaryButton>
         <span className="text-[13px] text-foreground/40">You can change these any time in Settings.</span>

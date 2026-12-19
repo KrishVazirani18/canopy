@@ -10,6 +10,7 @@ import path from 'node:path';
 import { after, test } from 'node:test';
 import * as H from '../../../codex-account-home.mjs';
 import { CODEX_PRIVATE as PRIVATE, CODEX_SHARED as SHARED, fakeCodexMac, isLinkTo, names, put, snapshot } from '../account-world.mjs';
+import { assertMode } from '../modes.mjs';
 
 const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'canopy-unit-codex-account-home-')));
 after(() => fs.rmSync(tmp, { recursive: true, force: true }));
@@ -28,8 +29,8 @@ const ALL = ['AGENTS.md', 'archived_sessions', 'config.toml', 'mcp-oauth-locks',
 // ---- where account folders are ----
 
 test('Codex’s account folders are kept where Claude’s are, and a throwaway copy keeps its own', () => {
-  assert.equal(H.accountsRoot({ home: '/Users/someone' }), '/Users/someone/.canopy/accounts');
-  assert.equal(H.accountsRoot({ home: '/Users/someone', userData: '/tmp/throwaway' }), '/tmp/throwaway/accounts', 'never the real ones');
+  assert.equal(H.accountsRoot({ home: '/Users/someone' }), path.join('/Users/someone', '.canopy', 'accounts'));
+  assert.equal(H.accountsRoot({ home: '/Users/someone', userData: '/tmp/throwaway' }), path.join('/tmp/throwaway', 'accounts'), 'never the real ones');
 });
 
 // ---- links ----
@@ -58,8 +59,8 @@ test('a new account folder holds links to the user’s chats and setup, and noth
   const r = H.create(W.at());
   assert.deepEqual([r.ok, r.code], [true, null]);
   const dir = W.dir();
-  assert.equal(fs.lstatSync(dir).mode & 0o777, 0o700, 'the folder is the user’s alone');
-  assert.equal(fs.lstatSync(W.root).mode & 0o777, 0o700);
+  assertMode(dir, 0o700, 'the folder is the user’s alone', { lstat: true });
+  assertMode(W.root, 0o700, undefined, { lstat: true });
 
   const made = names(dir);
   for (const name of made) {

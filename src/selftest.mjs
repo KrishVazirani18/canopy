@@ -8,23 +8,29 @@
 //
 //   packaged       this is not a run from source: no dev log, telemetry says "prod", no Reload or developer tools in
 //                  the menus, the window cannot open developer tools, and the page's dev-only parts are off
-//   window         the built page loaded and drew something
+//   window         the built page loaded and showed a usable screen (said so itself: not just the boot logo)
 //   terminal       node-pty's native binary loads and runs a command (the terminal, sign-in, Run in the chat)
 //   as Node        Canopy's own program runs as plain Node: Code Mode's sandbox, the helper Codex calls Canopy's tools
 //                  through, and the daily summary's reader all depend on it (the runAsNode fuse)
 //   plugins        Canopy's two plugins are real folders on disk, where Claude Code and Codex can read them
 //   update helper  the updater's shell script is readable from inside the bundle, and an old copy of the app can be
-//                  cleared away (which Node's own fs cannot do inside Electron)
+//                  cleared away (which Node's own fs cannot do inside Electron). On Windows, too: every file of the
+//                  folder that no signature or ASAR integrity covers is as build.json (inside app.asar) lists it
 //   Antigravity    its chat, helper and adapter are in the build and read agy's updates, and the one way Canopy runs
 //                  agy's own commands refuses anything but its short list (never `agy -p`). No agy is started
+//
+// On Windows the same checks run with Windows' own programs (cmd.exe in the terminal, PowerShell where a program
+// that is not Canopy reads or makes a file), and the update helper checked is the PowerShell one:
+//
+//   set CANOPY_SELFTEST=1 & set CANOPY_USER_DATA=%TEMP%\somewhere & Canopy\Canopy.exe
 import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { accountService } from './build-config.mjs';
-import { SWAP_HELPER, removeTree } from './core/app-update.mjs';
-import { CODE_MISSING, runScript } from './core/code-mode.mjs';
+import { BUILD, BUILD_INFO, SWAP_HELPER, SWAP_HELPER_WIN, helperSource, machineArch, removeTree, unlistedChanges, windowsMachine, winPsEnv, winTool } from './core/app-update.mjs';
+import { CODE_MISSING, codeSandbox, codeUnavailable, runScript } from './core/code-mode.mjs';
 import { canopyPlugin, kitDir } from './core/plugin.mjs';
 import { RELAY_MISSING } from './core/tool-relay.mjs';
 import { POSTHOG_KEY } from './telemetry/config.mjs';
@@ -35,13 +41,30 @@ import { AgyService, agyCli } from './core/agy-host.mjs';
 const require = createRequire(import.meta.url);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const within = (ms, p, what) => Promise.race([p, sleep(ms).then(() => { throw new Error(`${what} took more than ${ms / 1000}s`); })]);
-const exec = (cmd, args, opts) => new Promise((resolve) => execFile(cmd, args, { timeout: 20_000, ...opts }, (err, stdout, stderr) => resolve({ ok: !err, stdout: String(stdout), stderr: String(stderr) })));
+/**
+ * Why a program the checks ran did not do what was asked, in a line: what it printed to stderr, else its error, or
+ * that it ran out of time (`limitMs`, the time it was given). On Windows a check that asks PowerShell says this too,
+ * so a failure on a new kind of PC (an Arm PC, the first time) says what went wrong rather than only that something did.
+ */
+export function whyNot(err, stderr, limitMs = 20_000) {
+  if (!err) return '';
+  if (err.killed) return `it did not finish within ${Math.round(limitMs / 1000)} seconds`;
+  return (String(stderr ?? '').replace(/\s+/g, ' ').trim() || String(err.message ?? err)).slice(0, 300);
+}
+const exec = (cmd, args, { timeout = 20_000, ...opts } = {}) => new Promise((resolve) => execFile(cmd, args, { timeout, windowsHide: true, ...opts }, (err, stdout, stderr) => resolve({ ok: !err, stdout: String(stdout), stderr: String(stderr), why: whyNot(err, stderr, timeout) })));
+/**
+ * PowerShell, given the path in an environment variable ($env:CANOPY_PATH): a program that is not Canopy, and no quoting.
+ * Given a minute: Windows PowerShell's first start on a PC can be slow (on GitHub's Arm PCs it took more than 20
+ * seconds), and the updater gives it minutes too (app-update.mjs).
+ */
+const powershell = (script, file) => exec(winTool.powershell(), ['-NoProfile', '-NonInteractive', '-Command', script], { timeout: 60_000, env: winPsEnv(process.env, { CANOPY_PATH: file }) });
 
 /**
  * @param {object} o  what only main knows: { app, Menu, win, isDev, telemetryEnv, logFile, engineClaude, update }
  * @returns {Promise<number>} the exit code
  */
 export async function runSelfTest(o) {
+  const windows = (o.platform ?? process.platform) === 'win32';
   const checks = [];
   const check = async (name, fn) => {
     try { const detail = await fn(); checks.push({ name, ok: true, ...(detail !== undefined && { detail }) }); }
@@ -73,8 +96,11 @@ export async function runSelfTest(o) {
     expect(!o.win.webContents.isDevToolsOpened(), 'developer tools opened');
   });
   await check('the window loaded, with its dev-only parts off', async () => {
-    const page = await within(15_000, o.win.webContents.executeJavaScript('({ dev: window.canopy?.dev, drawn: document.getElementById("root")?.childElementCount ?? 0, mock: new URLSearchParams(location.search).has("mock") })'), 'the page');
-    expect(page.drawn > 0, 'the page drew nothing');
+    const page = await within(15_000, o.win.webContents.executeJavaScript('({ dev: window.canopy?.dev, drawn: document.getElementById("root")?.childElementCount ?? 0, boot: !!document.getElementById("boot"), mock: new URLSearchParams(location.search).has("mock") })'), 'the page');
+    // The boot logo is the page's own, drawn before any of Canopy's code runs: only the window saying it shows a
+    // usable screen (app:mounted, which also confirms an update) counts.
+    expect(o.mounted === true, `the window never showed a usable screen${page.boot ? ' (only the boot logo)' : ''}`);
+    expect(page.drawn > 0 && !page.boot, 'the page drew nothing');
     expect(page.dev === false, `window.canopy.dev is ${page.dev}`);
     return page;
   });
@@ -82,7 +108,10 @@ export async function runSelfTest(o) {
     const pty = require('node-pty');
     const out = await within(10_000, new Promise((resolve, reject) => {
       let text = '';
-      const p = pty.spawn('/bin/sh', ['-c', 'echo canopy-pty-ok'], { name: 'xterm-256color', cols: 80, rows: 24, cwd: os.tmpdir(), env: { PATH: '/usr/bin:/bin' } });
+      const sys = path.dirname(winTool.tar()); // System32
+      const p = windows
+        ? pty.spawn(path.join(sys, 'cmd.exe'), ['/d', '/c', 'echo canopy-pty-ok'], { name: 'xterm-256color', cols: 80, rows: 24, cwd: os.tmpdir(), env: { SystemRoot: process.env.SystemRoot ?? '', PATH: sys } })
+        : pty.spawn('/bin/sh', ['-c', 'echo canopy-pty-ok'], { name: 'xterm-256color', cols: 80, rows: 24, cwd: os.tmpdir(), env: { PATH: '/usr/bin:/bin' } });
       p.onData((d) => { text += d; });
       p.onExit(({ exitCode }) => (exitCode === 0 ? resolve(text) : reject(new Error(`exit ${exitCode}: ${text}`))));
     }), 'the pty');
@@ -97,6 +126,12 @@ export async function runSelfTest(o) {
   await check('Code Mode runs a script in its sandbox', async () => {
     expect(CODE_MISSING === null, `missing: ${CODE_MISSING}`);
     const r = await within(30_000, runScript({ code: 'return 6 * 7', handle: async () => null, timeoutMs: 20_000 }), 'the script');
+    // Where no sandbox keeps a script off the network (Windows on an older Node), Code Mode is off by design: what is
+    // checked there is that the script is refused, never run.
+    if (!codeSandbox()) {
+      expect(r.ok === false && r.error === codeUnavailable(), `it was not refused: ${JSON.stringify(r).slice(0, 300)}`);
+      return 'off here: the script was refused';
+    }
     expect(r.ok && String(r.out).includes('42'), `it answered ${JSON.stringify(r).slice(0, 300)}`);
   });
   await check('the helper Codex calls Canopy\'s tools through is in the build', () => { expect(RELAY_MISSING === null, `missing: ${RELAY_MISSING}`); });
@@ -114,7 +149,11 @@ export async function runSelfTest(o) {
     expect(plugin?.skills.length > 0, 'resources/canopy-plugin was not found');
     expect(kit?.skills.length > 0, 'resources/canopy-kit was not found');
     // Asked of a program that is not Canopy: only a real folder answers.
-    for (const p of [plugin, kit]) expect((await exec('/bin/ls', [path.join(p.skillsDir, p.skills[0], 'SKILL.md')])).ok, `${p.dir} is not readable from outside Canopy`);
+    for (const p of [plugin, kit]) {
+      const skill = path.join(p.skillsDir, p.skills[0], 'SKILL.md');
+      const r = windows ? await powershell('Get-Content -LiteralPath $env:CANOPY_PATH -TotalCount 1 -ErrorAction Stop', skill) : await exec('/bin/ls', [skill]);
+      expect(r.ok, `${p.dir} is not readable from outside Canopy${windows ? `: ${r.why}` : ''}`);
+    }
     return [...plugin.skills, ...kit.skills].join(', ');
   });
   await check('the Claude Agent SDK is in the build', () => { expect(typeof o.engineClaude === 'string' && o.engineClaude, 'its package.json could not be read'); return `built against Claude Code ${o.engineClaude}`; });
@@ -125,10 +164,11 @@ export async function runSelfTest(o) {
       const inside = path.join(dir, 'previous', 'Canopy.app', 'Contents', 'Resources');
       mkdirSync(inside, { recursive: true });
       // Made by another program for the same reason: fs here will not even write a file of this name.
-      expect((await exec('/usr/bin/touch', [path.join(inside, 'app.asar')])).ok, 'the stand-in app could not be made');
-      expect(await removeTree(path.join(dir, 'previous'), dir), 'it was not removed');
+      const made = windows ? await powershell('New-Item -ItemType File -Path $env:CANOPY_PATH -ErrorAction Stop | Out-Null', path.join(inside, 'app.asar')) : await exec('/usr/bin/touch', [path.join(inside, 'app.asar')]);
+      expect(made.ok, `the stand-in app could not be made${windows ? `: ${made.why}` : ''}`);
+      expect(await removeTree(path.join(dir, 'previous'), dir, undefined, windows ? 'win32' : 'darwin'), 'it was not removed');
       expect(!existsSync(path.join(dir, 'previous')), 'it is still there');
-    } finally { await removeTree(dir, os.tmpdir()); rmSync(dir, { recursive: true, force: true }); }
+    } finally { await removeTree(dir, os.tmpdir(), undefined, windows ? 'win32' : 'darwin'); rmSync(dir, { recursive: true, force: true }); }
   });
   await check('Antigravity\'s chat is in the build, and agy runs only what Canopy allows', async () => {
     expect(typeof AgySession === 'function' && typeof AgyService === 'function', 'the agy modules did not load');
@@ -144,7 +184,30 @@ export async function runSelfTest(o) {
     }
     expect(ran === 0, 'a refused command was run');
   });
-  await check('the update helper is in the build', () => { expect(typeof SWAP_HELPER === 'string' && SWAP_HELPER.startsWith('#!/bin/sh'), 'app-update-swap.sh could not be read'); return o.update; });
+  await check('the update helper is in the build', () => {
+    if (windows) {
+      expect(typeof SWAP_HELPER_WIN === 'string' && SWAP_HELPER_WIN.startsWith('# Canopy'), 'app-update-swap.ps1 could not be read');
+      expect(helperSource().length < 30_000, `the helper is ${helperSource().length} characters, more than its environment variable holds`);
+    } else expect(typeof SWAP_HELPER === 'string' && SWAP_HELPER.startsWith('#!/bin/sh'), 'app-update-swap.sh could not be read');
+    return o.update;
+  });
+  // What the updater holds a new version's folder to (#verifyWindows), held to this one: if the build listed its files
+  // wrong, no update to it could ever be installed.
+  if (windows) {
+    await check(`the app's folder is what ${BUILD_INFO} lists`, async () => {
+      expect(Object.keys(BUILD.files ?? {}).length > 0, `${BUILD_INFO} is not in app.asar, or lists no files`);
+      const changes = await unlistedChanges(path.dirname(process.execPath), BUILD.files);
+      expect(changes.length === 0, changes.slice(0, 5).join('; '));
+      return { files: Object.keys(BUILD.files).length, signed: BUILD.signed ?? 'unsigned' };
+    });
+    // Which zip an update fetches (machineArch): the PC's own kind must be readable, on x64 and on Arm PCs (the release
+    // checks each build on a PC of its own kind, so both answers are read for real).
+    await check('the updater can tell what kind of PC this is', async () => {
+      const machine = await windowsMachine();
+      expect(machine === 'x64' || machine === 'arm64', `the registry says ${machine ?? 'nothing'}`);
+      return { machine, app: process.arch, updatesTo: machineArch(process.arch, machine) };
+    });
+  }
 
   const failed = checks.filter((c) => !c.ok);
   const report = { ok: failed.length === 0, version: o.app.getVersion(), arch: process.arch, electron: process.versions.electron, checks };

@@ -164,3 +164,69 @@ test('Chrome uses its own in-chat card while other servers use their usual confi
   assert.equal(describe({ serverName: 'canopy_chrome', message: CHROME_ALLOW_PROMPT }).ask, 'chrome-allow');
   assert.equal(describe({ serverName: 'other', message: CHROME_CONNECT_PROMPT }).ask, 'confirm');
 });
+
+// ---- Windows ----
+
+test('the connector runs on a Mac and on Windows, and nowhere else', async () => {
+  const { backgroundChromeServer } = await import('../../background-chrome.mjs');
+  for (const platform of ['darwin', 'win32']) {
+    const server = backgroundChromeServer({ platform });
+    assert.equal(server?.type, 'stdio', platform);
+    assert.equal(server.env.ELECTRON_RUN_AS_NODE, '1');
+  }
+  assert.equal(backgroundChromeServer({ platform: 'linux' }), null);
+});
+
+test('Chrome\'s debugging file is looked for in Chrome\'s own data folder on each system', async () => {
+  const { chromePortFile } = await import('../../background-chrome.mjs');
+  assert.equal(chromePortFile({ platform: 'darwin', home: '/Users/me' }), '/Users/me/Library/Application Support/Google/Chrome/DevToolsActivePort');
+  assert.equal(chromePortFile({ platform: 'win32', home: 'C:\\Users\\me', env: { LOCALAPPDATA: 'D:\\Profiles\\me\\AppData\\Local' } }),
+    'D:\\Profiles\\me\\AppData\\Local\\Google\\Chrome\\User Data\\DevToolsActivePort');
+  assert.equal(chromePortFile({ platform: 'win32', home: 'C:\\Users\\me', env: {} }), 'C:\\Users\\me\\AppData\\Local\\Google\\Chrome\\User Data\\DevToolsActivePort');
+});
+
+test('Windows: chrome.exe is found where Google installs it, for the user first, then for everyone', async () => {
+  const { chromeExe } = await import('../../background-chrome.mjs');
+  const env = { LOCALAPPDATA: 'C:\\Users\\me\\AppData\\Local', ProgramFiles: 'C:\\Program Files', 'ProgramFiles(x86)': 'C:\\Program Files (x86)' };
+  const at = (...have) => (p) => have.includes(p);
+  assert.equal(chromeExe({ env, exists: at('C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', 'C:\\Users\\me\\AppData\\Local\\Google\\Chrome\\Application\\chrome.exe') }),
+    'C:\\Users\\me\\AppData\\Local\\Google\\Chrome\\Application\\chrome.exe');
+  assert.equal(chromeExe({ env, exists: at('C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe') }), 'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe');
+  assert.equal(chromeExe({ env, exists: () => false }), null);
+  assert.equal(chromeExe({ env: {}, exists: () => true }), null, 'no folders to look in, nothing found');
+});
+
+test('on Windows the daemon listens on a named pipe nobody can guess, as a socket in /tmp is the Mac\'s', async () => {
+  const { chromePipe } = await import('../../background-chrome-host.mjs');
+  assert.equal(chromePipe('ab12'), '\\\\.\\pipe\\canopy-chrome-ab12');
+  assert.match(chromePipe(), /^\\\\\.\\pipe\\canopy-chrome-[0-9a-f]{32}$/);
+  assert.notEqual(chromePipe(), chromePipe());
+});
+
+test('on Windows each new daemon gets a new pipe: the last one\'s may still be held for a moment after it closed', async () => {
+  const { EventEmitter } = await import('node:events');
+  const { createBackgroundChromeHost } = await import('../../background-chrome-host.mjs');
+  const started = [];
+  const spawn = (command, args, options) => {
+    const proc = new EventEmitter();
+    proc.stdin = Object.assign(new EventEmitter(), { end() {}, unref() {} });
+    proc.unref = () => {};
+    started.push({ proc, socket: args.at(-2), options });
+    return proc;
+  };
+  const server = { command: 'node', args: ['server.mjs'], env: {} };
+  const host = createBackgroundChromeHost({ userData: () => tmpdir(), platform: 'win32', server, spawn });
+  const first = host.configuration();
+  assert.equal(host.configuration().args.at(-1), first.args.at(-1), 'one daemon, one pipe, while it runs');
+  assert.equal(started.length, 1);
+  assert.match(started[0].socket, /^\\\\\.\\pipe\\canopy-chrome-[0-9a-f]{32}$/);
+  assert.equal(first.args.at(-1), started[0].socket, 'chats are told the pipe the daemon listens on');
+  assert.equal(first.env.CANOPY_CHROME_TOKEN.length, 48, 'and the token that opens it');
+  assert.equal(started[0].options.windowsHide, true, 'with no console window of its own');
+  started[0].proc.emit('close');
+  const second = host.configuration();
+  assert.equal(started.length, 2, 'a daemon that closed is started again');
+  assert.notEqual(started[1].socket, started[0].socket);
+  assert.equal(second.args.at(-1), started[1].socket);
+  host.close();
+});

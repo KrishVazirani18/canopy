@@ -1,28 +1,38 @@
 // Canopy owns this socket and the daemon. Engine subprocesses only relay stdio.
-import { spawn } from 'node:child_process';
+import { spawn as nodeSpawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { backgroundChromeServer } from './background-chrome.mjs';
 
-export function createBackgroundChromeHost({ userData, log = () => {} }) {
+// Where the daemon listens. On the Mac a socket in a private folder of its own under /tmp (a short path, as a socket's
+// must be). Windows has no /tmp and Node cannot listen on a file there: the daemon listens on a named pipe instead,
+// \\.\pipe\canopy-chrome-<random>, a name nobody can guess. Either way only a client that first sends the token (in
+// the engines' environment only) is served. A new daemon gets a new pipe: Windows may still hold the last one's for a
+// moment after it closed, and listening on it again would fail.
+export const chromePipe = (random = randomBytes(16).toString('hex')) => `\\\\.\\pipe\\canopy-chrome-${random}`;
+
+export function createBackgroundChromeHost({ userData, log = () => {}, platform = process.platform, server = backgroundChromeServer({ platform }), spawn = nodeSpawn }) {
+  const win = platform === 'win32';
   let directory;
+  let pipe = null; // on Windows: the running daemon's
   let child;
   let closed = false;
   const token = randomBytes(24).toString('hex');
-  const base = backgroundChromeServer();
+  const base = server;
   return {
     configuration() {
       if (!base || closed) return null;
       try {
-        if (!directory) directory = mkdtempSync('/tmp/canopy-chrome-');
-        const socket = path.join(directory, 'mcp');
+        if (!win && !directory) directory = mkdtempSync('/tmp/canopy-chrome-');
+        if (win && !child) pipe = chromePipe();
+        const socket = win ? pipe : path.join(directory, 'mcp');
         if (!child) {
-          rmSync(socket, { force: true });
+          if (!win) rmSync(socket, { force: true });
           const connectionMarker = path.join(userData(), 'chrome-connected');
           const proc = spawn(base.command, [...base.args, socket, connectionMarker], {
-            env: { ...process.env, ...base.env, CANOPY_CHROME_TOKEN: token }, stdio: ['pipe', 'ignore', 'ignore'],
+            env: { ...process.env, ...base.env, CANOPY_CHROME_TOKEN: token }, stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true,
           });
           child = proc;
           proc.stdin.on('error', () => {});
@@ -37,7 +47,7 @@ export function createBackgroundChromeHost({ userData, log = () => {} }) {
     close() {
       closed = true;
       child?.stdin.end();
-      if (directory) rmSync(directory, { recursive: true, force: true });
+      if (directory && !win) rmSync(directory, { recursive: true, force: true });
     },
   };
 }

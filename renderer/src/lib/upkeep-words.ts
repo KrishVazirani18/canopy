@@ -20,11 +20,24 @@ export function ago(t: number, now: number = Date.now()): string {
   return new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 
+// Why a check failed, as main saved it. Main says "Couldn’t reach the update server." for a network failure; a check
+// saved by an older Canopy has the tool's own words, which can be a raw network error or a generic "run doctor" hint.
+const UNREACHABLE = /couldn.t reach the update server|no such host|ENOTFOUND|getaddrinfo|failed to fetch|internet connection|couldn.t check for updates/i;
+const NO_REASON = /doctor/i;
+
+/** The line for a failed check: the reason in plain words, never a stack of "Couldn’t" or a bare "run doctor". */
+export function failedLine(detail: string | null | undefined): string {
+  const d = (detail ?? '').trim();
+  if (UNREACHABLE.test(d)) return 'Couldn’t reach the update server';
+  if (!d || NO_REASON.test(d)) return 'Couldn’t update';
+  return /^couldn.t/i.test(d) ? d : `Couldn’t update: ${d}`;
+}
+
 /** The line under "Version": what Canopy last did about updates. `checking`: "Check now" was just pressed. */
 export function upkeepLine(up: ToolUpkeep, checking = false, now: number = Date.now()): string {
   const last = up.lastCheck;
   if (checking || up.doing === 'updating') return 'Checking for updates…';
-  if (last?.result === 'failed') return `Couldn’t update: ${last.detail ?? 'unknown error'}`;
+  if (last?.result === 'failed') return failedLine(last.detail);
   if (up.behind) return `Older than Canopy needs (${up.engineVersion}). ${up.autoUpdate && !up.blockedBy ? 'Updating soon.' : 'Check now to update.'}`;
   if (up.lastUpdate && last && up.lastUpdate.at === last.at) return `Updated from ${up.lastUpdate.from} · ${ago(up.lastUpdate.at, now)}`;
   if (last) return `Up to date · checked ${ago(last.at, now)}`;
@@ -54,6 +67,7 @@ export function driftLine(tool: string, count: number): string {
 export function upkeepToast(tool: string, n: UpkeepNote): { id: string; title: string; description: string; good: boolean } | null {
   const key = tool === 'Claude Code' ? '' : `:${tool.toLowerCase()}`;
   if (n.kind === 'drift') return null;
+  if (n.kind === 'fixed') return { id: `upkeep${key}`, title: `${tool} repaired`, description: 'Part of its install was missing and is back. Send your message again.', good: true };
   if (n.kind === 'repaired') return { id: `upkeep${key}`, title: `${tool} updated to ${n.to}`, description: 'It was too old for Canopy. Send your message again.', good: true };
   return { id: `upkeep${key}`, title: `${tool} updated to ${n.to}`, description: 'New chats use it right away.', good: false };
 }

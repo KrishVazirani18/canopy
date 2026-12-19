@@ -33,7 +33,8 @@
 //  - A pasted Gemini key reaches only the `agy acp` process of a chat or helper on that key. agy's own commands never
 //    get it: agyCli takes every key variable out of the environment it is handed, whoever hands it.
 //  - A file agy asks Canopy to read (`fs/read_text_file`) is read only inside the chat's folder and the folders added
-//    to it, never inside agy's own folder, and never a link that leads out of those.
+//    to it, never inside agy's own folder, and never a link that leads out of those. A path outside them, or on
+//    another computer, is refused before anything on disk is asked about it.
 import { execFile, spawn } from 'node:child_process';
 import { constants as FS, mkdirSync } from 'node:fs';
 import { access, readFile, realpath, stat } from 'node:fs/promises';
@@ -41,6 +42,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { ACP_CODES, AcpPeer, rpcError } from './acp-rpc.mjs';
 import { forkPoint, savedHistory } from './agy-adapter.mjs';
+import { isInside } from './path-keys.mjs';
+import { envSet, findTool, windowsInstallPlaces } from './processes.mjs';
+import { mayTouch } from './remote-path.mjs';
 import { sleep } from './supervisor.mjs';
 
 const soft = async (f) => { try { return await import(f); } catch (err) { return { __missing: String(err?.message ?? err) }; } };
@@ -105,11 +109,19 @@ async function worldWritable(p) { try { return ((await stat(p)).mode & 0o002) !=
 /**
  * Path of the user's `agy`, or null when Antigravity's CLI is not installed: an explicit override (CANOPY_AGY_PATH),
  * then PATH (absolute entries in folders nobody else can write to, as the terminal would resolve it), then where
- * Google's installer puts it and the usual install locations.
+ * Google's installer puts it and the usual install locations. On Windows the program is agy.exe, found on PATH
+ * (however Path is spelled) and then where Google's installer (install.ps1 / install.cmd) puts it,
+ * %LOCALAPPDATA%\agy\bin (processes.mjs findTool, windowsInstallPlaces). Only agy.exe is taken there, never a .cmd
+ * or .bat of the same name: those need a shell to start, and Canopy starts agy without one.
  */
-export async function findAgy(env) {
+export async function findAgy(env, platform = process.platform) {
   try {
     const e = isPlain(env) ? env : process.env;
+    if (platform === 'win32') {
+      const exeOnly = { ...e, PATHEXT: '.EXE' }; // what findTool tries for each candidate: agy.exe alone
+      const override = /\.exe$/i.test(String(e.CANOPY_AGY_PATH ?? '')) ? e.CANOPY_AGY_PATH : null;
+      return (await findTool('agy', { env: exeOnly, override, extra: windowsInstallPlaces('agy', e), platform }))?.path ?? null;
+    }
     const tried = new Set();
     const attempt = async (p) => { if (tried.has(p)) return null; tried.add(p); return (await vetExecutable(p)) ? p : null; };
     if (isAbs(e.CANOPY_AGY_PATH)) { const hit = await attempt(e.CANOPY_AGY_PATH); if (hit) return hit; }
@@ -136,14 +148,16 @@ const CODEX_SESSION_VARS = /^CODEX_(THREAD_ID|SESSION_ID|SANDBOX.*|PERMISSION_PR
 // What makes agy bill a key or a Google Cloud project instead of the Google account it signed in with. Kept only for
 // an account that is a key: a stray export in the user's shell profile must not move a plan chat onto a key.
 const KEY_VARS = /^(GEMINI_API_KEY|GOOGLE_.+)$/;
+// On Windows a variable's name has no case (Gemini_Api_Key is GEMINI_API_KEY): there both lists match any spelling.
+const named = (re, k, platform) => re.test(platform === 'win32' ? k.toUpperCase() : k);
 
 /**
  * The environment for an agy child: the user's, without what the host app or a parent agent session put there.
  * `account` is the host's word for what the chat runs on: { kind: 'key', key? } keeps the Gemini and Google Cloud
  * variables (and sets GEMINI_API_KEY to `key` when one is given); anything else (a plan account, or none: agy as it
- * finds itself) has them taken out. Nothing is added to say where agy keeps its login.
+ * finds itself) has them taken out. Nothing is added to say where agy keeps its login. `platform` is for the tests.
  */
-export function agyEnv(base, account) {
+export function agyEnv(base, account, platform = process.platform) {
   const src = isPlain(base) ? base : process.env;
   let env = null;
   try { env = envMod.scrubEnv?.(src) ?? null; } catch { env = null; }
@@ -151,18 +165,18 @@ export function agyEnv(base, account) {
     env = {};
     for (const [k, v] of Object.entries(src)) if (typeof v === 'string' && k && !HOST_VARS.test(k) && !k.startsWith('CANOPY_')) env[k] = v;
   }
-  for (const k of Object.keys(env)) if (CODEX_SESSION_VARS.test(k)) delete env[k];
+  for (const k of Object.keys(env)) if (named(CODEX_SESSION_VARS, k, platform)) delete env[k];
   const key = isPlain(account) && account.kind === 'key';
-  if (!key) for (const k of Object.keys(env)) if (KEY_VARS.test(k)) delete env[k];
-  if (key && typeof account.key === 'string' && account.key) env.GEMINI_API_KEY = account.key;
+  if (!key) for (const k of Object.keys(env)) if (named(KEY_VARS, k, platform)) delete env[k];
+  if (key && typeof account.key === 'string' && account.key) envSet(env, 'GEMINI_API_KEY', account.key, platform);
   if (!env.HOME) env.HOME = os.homedir();
   return env;
 }
 
 /** The environment without a key: what agy's own commands run with, whatever they were handed. */
-export function withoutKey(env) {
+export function withoutKey(env, platform = process.platform) {
   const out = {};
-  for (const [k, v] of Object.entries(isPlain(env) ? env : {})) if (!KEY_VARS.test(k)) out[k] = v;
+  for (const [k, v] of Object.entries(isPlain(env) ? env : {})) if (!named(KEY_VARS, k, platform)) out[k] = v;
   return out;
 }
 
@@ -396,14 +410,23 @@ const within = (p, root) => p === root || p.startsWith(root.endsWith(path.sep) ?
  * The text of `file` for agy's `fs/read_text_file`, when it is inside one of `roots` and inside none of `deny`
  * (both followed through links). `line` (1-based) and `limit` take part of it. Throws a coded Error otherwise:
  * `refused` (outside), `not-found`, `too-large`, `not-a-file`.
+ *
+ * The path is judged as written before the disk is asked anything about it. On Windows merely resolving
+ * \\host\share\x.md connects to that server and offers it the user's Windows sign-in (remote-path.mjs), so a path on
+ * another computer is refused unless it is inside a root that is itself there, and a path outside every root (as
+ * written, or as the roots really are) is refused before realpath follows it. `platform` is for the tests.
  */
-export async function readInside(file, { roots = [], deny = [], line, limit } = {}) {
+export async function readInside(file, { roots = [], deny = [], line, limit, platform = process.platform } = {}) {
   if (!isAbs(file)) throw rpcError('refused', 'Only a full path can be read.');
+  const outside = () => rpcError('refused', 'That file is outside this chat\'s folders.');
+  const given = (Array.isArray(roots) ? roots : []).filter((p) => isAbs(p));
+  if (!mayTouch(file, given, platform)) throw outside();
+  const resolveAll = async (list) => (await Promise.all((Array.isArray(list) ? list : []).filter((p) => isAbs(p)).map((p) => realpath(p).catch(() => path.resolve(p)))));
+  const [okRoots, noRoots] = await Promise.all([resolveAll(given), resolveAll(deny)]);
+  if (![...given, ...okRoots].some((r) => isInside(file, r, { platform }))) throw outside();
   let real;
   try { real = await realpath(file); } catch { throw rpcError('not-found', `No such file: ${file}`); }
-  const resolveAll = async (list) => (await Promise.all((Array.isArray(list) ? list : []).filter(isAbs).map((p) => realpath(p).catch(() => path.resolve(p)))));
-  const [okRoots, noRoots] = await Promise.all([resolveAll(roots), resolveAll(deny)]);
-  if (!okRoots.some((r) => within(real, r)) || noRoots.some((d) => within(real, d))) throw rpcError('refused', 'That file is outside this chat\'s folders.');
+  if (!okRoots.some((r) => within(real, r)) || noRoots.some((d) => within(real, d))) throw outside();
   const st = await stat(real);
   if (!st.isFile()) throw rpcError('not-a-file', 'That is not a file.');
   if (st.size > MAX_READ) throw rpcError('too-large', 'That file is too large to read.');

@@ -14,7 +14,11 @@ import { Session } from './core/session.mjs';
 import { createShotStore, isShotRef } from './core/shots.mjs';
 import { adaptHistory } from './core/adapter.mjs';
 import { loadShellEnv, findClaude, claudeVersion, authStatus, listFiles, fullName } from './core/env.mjs';
+import { directPath, ptyKill, runTool } from './core/processes.mjs';
 import { registerFileOpening } from './file-apps.mjs';
+import { chatFile, remoteFileUrl } from './core/remote-path.mjs';
+import { desktopApps } from './desktop-apps.mjs';
+import { machineWord } from './core/machine.mjs';
 import { createPreview, PREVIEW_SCHEME } from './preview.mjs';
 import { registerCustomize } from './customize.mjs';
 import { registerAccounts } from './accounts-ipc.mjs';
@@ -28,6 +32,8 @@ import { registerCodexFolders } from './codex-account-folders.mjs';
 import { refuse } from './core/accounts.mjs';
 import { chatAccountLine, moveUnusedChats, registerAccountActions, recheckModels, restartChatsOn } from './account-actions.mjs';
 import { Secrets } from './secrets.mjs';
+import { StateFile } from './state-file.mjs';
+import { onboardingOnLoad } from './first-run-state.mjs';
 import { CanopyAccount } from './canopy-account.mjs';
 import { install as installTool } from './installers.mjs';
 import { registerSignIn } from './signin-ipc.mjs';
@@ -37,20 +43,22 @@ import { registerCodexSignIn } from './accounts-codex-ipc.mjs';
 import { agyEngine, checkAgy, registerAgy } from './agy-ipc.mjs';
 import { accountsRoot, registerAccountFolders } from './account-folders.mjs';
 import { ChatHost, engineOf } from './chats.mjs';
-import { isEngine, missingTool, toolPath } from './core/engines.mjs';
+import { createKeptQueue } from './kept-queue.mjs';
+import { engineFrom, isEngine, missingTool, toolName, toolPath } from './core/engines.mjs';
 import { CodexSession } from './core/codex-session.mjs';
 import { CodexService, CodexProcess, codexEnv, findCodex, codexVersion } from './core/codex-host.mjs';
 import { CodexChats, engineFor } from './codex-chats.mjs';
 import { CodexHeld, heldText } from './codex-held.mjs';
 import { chatSources } from './core/read-chat.mjs';
+import { peerEvent, wrapPeer } from './core/peer-text.mjs';
 import { ToolRelay } from './core/tool-relay.mjs';
 import { MemoryStore, projectOf } from './core/memory-store.mjs';
-import { includePinnedClaude } from './sidebar-pins.mjs';
+import { includePinnedClaude, resolveSidebarPins } from './sidebar-pins.mjs';
 import { ChatImport, agyImportRows, claudeImportRows, codexImportRows, withImportedRows } from './chat-import.mjs';
 import { CodexListed } from './codex-listed.mjs';
-import { CODEX_MIN_VERSION, CODEX_TOO_OLD, CODEX_UPDATES_OFF, codexTooOld, codexUpdatesOff, restartIdleCodex, updateCodex } from './core/codex-upkeep.mjs';
+import { CODEX_MIN_VERSION, CODEX_TOO_OLD, CODEX_UPDATES_OFF, codexInstallBroken, codexTooOld, codexUpdatesOff, repairCodexInstall, restartIdleCodex, updateCodex } from './core/codex-upkeep.mjs';
 import { redact, makeRedactor } from './core/redact.mjs';
-import { Handoffs, readThreadCursor, sessionTitle } from './handoffs.mjs';
+import { Handoffs, MOVE_FAILED, readThreadCursor, sessionTitle } from './handoffs.mjs';
 import { lastActive, lastPrompt, lastReply } from './last-active.mjs';
 import { chatTotals } from './chat-totals.mjs';
 import { chatCost } from './chat-cost.mjs';
@@ -75,13 +83,16 @@ import { AgyChats } from './agy-chats.mjs';
 import { AgyListed } from './agy-listed.mjs';
 import { AgyTitler } from './agy-titles.mjs';
 import { createComputerUse } from './computer-use.mjs';
-import { CHROME_SETUP_URL } from './core/background-chrome.mjs';
+import { CHROME_SETUP_URL, chromeExe } from './core/background-chrome.mjs';
 import { createBackgroundChromeHost } from './core/background-chrome-host.mjs';
 import { createTelemetry } from './telemetry/index.mjs';
+import { osVersionOf } from './telemetry/config.mjs';
 import { createEngineTracker } from './telemetry/engine.mjs';
 import { createSummaryScheduler, summarizeDays } from './telemetry/summary.mjs';
-import { AppUpdater, localFeed } from './core/app-update.mjs';
-import { APP_ID, downloadUrl, feedUrl, notesUrl } from './app-info.mjs';
+import { AppUpdater, localFeed, updatesFolder } from './core/app-update.mjs';
+import { RestartGate, pendingWork } from './restart-gate.mjs';
+import { APP_ID, DEV_APP_ID, EXE_NAME, UNINSTALL_KEY, downloadUrl, feedUrl, notesUrl, windowsDownloadUrl } from './app-info.mjs';
+import { cleanColors, controlColors, dotBitmap, dotLabel, lightsAt, notificationSettingsUrl, overlay, splitColors, windowFrame, windowsMenu } from './window-chrome.mjs';
 import { agyUsageCost } from './account-spend.mjs';
 import { agyBillingFor } from './core/agy-prices.mjs';
 
@@ -108,6 +119,10 @@ let termSeq = 0;
 let menuBar = null;       // the menu bar icon (src/tray.mjs)
 let upkeep = null;        // keeps Claude Code current and its models at their newest (src/core/upkeep.mjs)
 let codexUpkeep = null;   // the same class a second time, keeping the user's Codex current (src/core/codex-upkeep.mjs)
+// The network and sleep, as every upkeep sees them: a scheduled update check waits while the Mac is offline, and one the
+// Mac slept through (it woke for a moment, started, and slept again) is tried again a minute after it wakes.
+let macSleeps = 0;
+const upkeepNet = { online: () => net.isOnline(), sleeps: () => macSleeps };
 
 // Running from source? (app.isPackaged can't tell, because the dev bundle is renamed to Canopy.)
 const IS_DEV = !app.getAppPath().includes('.asar') && existsSync(path.join(ROOT, 'vite.config.ts'));
@@ -118,6 +133,10 @@ const SELFTEST = process.env.CANOPY_SELFTEST === '1' && !!process.env.CANOPY_USE
 
 // ---------- One instance ----------
 app.setName('Canopy');
+// Windows groups a program's windows, taskbar button and notifications by this id, and the Start menu entry the
+// installer makes carries the same one (scripts/make-installer.mjs). Set before any window: a copy run from source is
+// a separate app, as on the Mac.
+if (process.platform === 'win32') app.setAppUserModelId(IS_DEV ? DEV_APP_ID : APP_ID);
 // For automated checks: a throwaway copy that leaves the user's Canopy alone. CANOPY_USER_DATA gives it
 // its own data folder (the lock below is per folder); CANOPY_NO_WATCH=1 keeps it from rebuilding dist-ui.
 if (process.env.CANOPY_USER_DATA) {
@@ -161,7 +180,7 @@ function trimLog() {
 const telemetry = createTelemetry({
   dir: path.join(app.getPath('userData'), 'telemetry'),
   appVersion: app.getVersion(),
-  osVersion: process.getSystemVersion?.() ?? 'unknown',
+  osVersion: osVersionOf(process.getSystemVersion?.()),
   env: TELEMETRY_ENV,
   defaultName: fullName,
   log: (m) => log(`telemetry: ${m}`),
@@ -203,75 +222,45 @@ process.on('uncaughtException', (err) => reportError('uncaught', err));
 process.on('unhandledRejection', (err) => reportError('unhandled', err));
 
 // ---------- Saved state (state.json) ----------
-// Read once and kept in memory, so two saves can never drop each other's changes. Writes go one at a
-// time through a temp file and a rename: a crash mid-write leaves the previous file, never half of one.
+// Read once and kept in memory, written one at a time through a temp file (src/state-file.mjs). A file that is
+// there but cannot be read is never written over: Canopy runs on defaults and the window offers Try Again.
 const STATE_SAVE_MS = 150;
 const statePath = () => path.join(app.getPath('userData'), 'state.json');
-let stateCache = null;
-let stateOnDisk = null;   // the JSON last read or written, so an unchanged save costs nothing
-let stateWrites = Promise.resolve();
-let stateDirty = false;
-let stateTimer = null;
-let statePending = null;  // { promise, resolve, reject } for the pending coalesced batch
 let spendFlush = null;
-function loadState() {
-  if (stateCache) return stateCache;
-  stateCache = {};
-  let raw = null;
-  try { raw = readFileSync(statePath(), 'utf8'); } catch { /* first run: no file yet */ }
-  if (raw !== null) {
-    try {
-      const s = JSON.parse(raw);
-      if (!s || typeof s !== 'object' || Array.isArray(s)) throw new Error('not an object');
-      stateCache = s;
-      stateOnDisk = raw;
-    } catch {
-      // Unreadable: keep a copy, rather than quietly replacing the project list with an empty one.
-      try { copyFileSync(statePath(), `${statePath()}.bak`); } catch {}
-    }
-  }
-  return stateCache;
+let storageProblem = null;
+const stateFile = new StateFile({
+  file: statePath, saveMs: STATE_SAVE_MS, log, onLoad: onboardingOnLoad,
+  onProblem: (p) => { storageProblem = p; send('storage:problem', storageView()); },
+});
+const loadState = () => stateFile.load();
+// `reportFailure`: resolves once on disk, rejects when it is not. Otherwise a failure is reported to the window by
+// the state file itself and tried again, and the promise says whether the save landed (never rejects).
+const saveState = (patch, { reportFailure = false } = {}) => stateFile.save(patch, { wait: reportFailure });
+// What the window shows about it: null when all is well.
+function storageView() {
+  const p = storageProblem;
+  if (!p) return null;
+  if (p.kind === 'unsaved') return { kind: p.kind, message: `Canopy couldn’t save your settings (${p.reason}). It will keep trying.` };
+  return {
+    kind: p.kind, canStartFresh: p.kind === 'damaged' && !!p.backup,
+    message: p.kind === 'damaged'
+      ? `They aren’t in a form Canopy understands. It is using defaults for now and won’t save over them.${p.backup ? ` A copy is kept as ${path.basename(p.backup)}.` : ''}`
+      : `It is using defaults for now and won’t save over them until it can read them (${p.reason}).`,
+  };
 }
-function writeStateNow() {
-  if (stateTimer) { clearTimeout(stateTimer); stateTimer = null; }
-  const pending = statePending;
-  statePending = null;
-  if (!stateDirty && !pending) return stateWrites;
-  stateDirty = false;
-  const write = stateWrites.then(async () => {
-    const json = JSON.stringify(stateCache);
-    if (json === stateOnDisk) return;
-    const file = statePath();
-    await mkdir(path.dirname(file), { recursive: true });
-    await writeFile(`${file}.tmp`, json);
-    await rename(`${file}.tmp`, file);
-    stateOnDisk = json;
-  });
-  stateWrites = write.catch((err) => log(`state save failed: ${err?.message ?? err}`));
-  if (pending) write.then(pending.resolve, pending.reject);
-  return write;
-}
-function saveState(patch, { reportFailure = false } = {}) {
-  Object.assign(loadState(), patch);
-  stateDirty = true;
-  if (reportFailure) return writeStateNow();
-  if (!statePending) {
-    let resolve, reject;
-    const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
-    promise.catch(() => {});
-    statePending = { promise, resolve, reject };
-  }
-  if (!stateTimer) {
-    stateTimer = setTimeout(() => { stateTimer = null; void writeStateNow(); }, STATE_SAVE_MS);
-    stateTimer.unref?.();
-  }
-  return statePending.promise.catch(() => {});
-}
+handle('storage:get', () => storageView());
+// Try Again: read the file again. When it reads, Canopy restarts on it, so everything starts from what was saved.
+handle('storage:retry', () => {
+  const r = stateFile.retry();
+  if (r.ok) { app.relaunch(); quitNow(); }
+  return { ok: r.ok, problem: storageView() };
+});
+// Start Fresh: a file that cannot be understood is set aside (its copy stays), and this run's settings are saved.
+handle('storage:fresh', async () => ({ ...(await stateFile.startFresh()), problem: storageView() }));
 // Queued writes (state.json, the log) reach the disk before we leave. Never waits more than 1.5 s.
 const flushWrites = () => {
   spendFlush?.();
-  if (stateDirty || statePending) void writeStateNow();
-  return Promise.race([Promise.all([stateWrites, logWrites, agyActivityLedger.flush()]), new Promise((r) => setTimeout(r, 1500))]);
+  return Promise.race([Promise.all([stateFile.settled(), logWrites, agyActivityLedger.flush()]), new Promise((r) => setTimeout(r, 1500))]);
 };
 
 // Finder sheets: count the open ones, so a dev reload waits until they close (it would orphan the sheet).
@@ -350,7 +339,7 @@ async function trackAppOpened() {
   await codexVersionAsked;
   const { claudePath, version, auth, codexPath, codexVersion: codexIs, agyPath, agyVersion } = envInfo ?? {};
   telemetry.track('app_opened', {
-    os_version: process.getSystemVersion?.(), arch: ['arm64', 'x64'].includes(process.arch) ? process.arch : 'other',
+    os_version: osVersionOf(process.getSystemVersion?.()), arch: ['arm64', 'x64'].includes(process.arch) ? process.arch : 'other',
     cc_version: versionText(version), codex_version: codexIs, agy_version: agyVersion ?? null,
     claude_found: !!claudePath, codex_found: !!codexPath, agy_found: !!agyPath,
     // Signed in or not is only said when it is known: "could not tell" must not read as "signed out".
@@ -449,10 +438,17 @@ function chatHost() {
           ...handoffs.sessionOpts(o), // { handoff } for a chat moved here from the other maker, else {}
           account: fork ? fork.account : chatAccount({
             saved: !!o.resume, began: o.resume ? codexChats.accountOf(o.resume) : null, inUse: accounts.pin('codex'), isKey: (id) => !!codexKey(id),
-            // A chat begun on a second login stays on it (and says its account is gone once that login is removed).
+            // The login it recorded when it began decides (src/codex-chats.mjs); a chat from before that was kept
+            // and begun on a second login stays on it (and says its account is gone once that login is removed).
+            login: o.resume ? codexChats.loginOf(o.resume)?.login ?? null : null,
             beganOn: o.resume && isFolderLogin(accounts.get('codex', codexChats.accountOf(o.resume))) ? 'login' : null,
           }),
-          launch: (base) => accounts.launchFor('codex', { account: codex.accountId, base }),
+          launch: (base) => {
+            // Never started on a guess: a chat whose login is in doubt, or was chosen after this chat was made.
+            const why = o.resume && !fork ? codexLoginDoubt(o.resume, codex.accountId) : null;
+            if (why) throw refuse('account-unknown', why);
+            return accounts.launchFor('codex', { account: codex.accountId, base });
+          },
           accountNotice: (reported, id) => chatLine('codex', id, reported),
           // A chat another app has open is not started here (src/codex-held.mjs). When Codex itself refuses one
           // nobody was seen to hold, every process is looked at, so the window can say which app it is.
@@ -491,7 +487,7 @@ function chatHost() {
       // 'elicitation': a question an MCP server asks mid-turn (a form, a sign-in link) is a card, as in an OpenAI chat.
       const pinned = startedWith(loadState().chatTools, o.resume);
       const s = new Session({
-        ...o, ...picks, claudePath: envInfo.claudePath, env: () => accounts.envFor('claude', { account: s.accountId }), account: fork ? fork.account : accounts.pin('claude'), appVersion: app.getVersion(),
+        ...o, ...picks, claudePath: envInfo.claudePath, findClaudePath: () => envInfo?.claudePath ?? null, env: () => accounts.envFor('claude', { account: s.accountId }), account: fork ? fork.account : accounts.pin('claude'), appVersion: app.getVersion(),
         allowBypass: !!hostPrefs.allowBypass, extended: ['tasks', 'task-stop', 'elicitation'],
         // Canopy Kit (src/core/plugin.mjs): on unless turned off in Settings > General; read as the chat is made.
         canopyKit: kitOn(),
@@ -613,15 +609,19 @@ function chatHost() {
       // An Antigravity chat agy no longer had carries on under a new id too (src/core/agy-session.mjs): an imported
       // chat stays imported. The old id is not hidden: agy-chats.mjs has it as gone, and brings it back if agy lists it.
       if (agy && ev.kind === 'meta' && ev.previousSessionId && ev.sessionId && !ev.supersedes) inheritImport(ev.previousSessionId, ev.sessionId, entry.engine);
-      if (ev.kind === 'turn-end' && relaunchPending) setTimeout(maybeRelaunch, 300); // a restart was asked for: go once every chat is done
+      notePending(); // a restart waiting for chats to be done looks again: turn ends, helpers, answers, the queue going out
       // Claude Code is too old to start a chat: Canopy updates it rather than telling you to.
       if ((ev.kind === 'error' || ev.kind === 'notice') && ev.code === 'version') upkeep?.repair();
+      // Codex could not start a helper it ships with (one deleted from its install): its install is put back now.
+      if (codex && ev.kind === 'tool-result' && codexInstallBroken(ev.content)) { startCodexUpkeep(); codexUpkeep?.repair().catch(() => {}); }
       signIn.chatEvent(ev, entry); // a turn that could not sign in: Claude Code is asked before anything says "signed out"
     },
-    onStatus: (list) => { menuBar?.update(list); if (quitPending) setTimeout(maybeQuit, 300); if (requiredInstall) setTimeout(maybeInstallRequired, 300); },
+    onStatus: (list) => { menuBar?.update(list); if (quitPending) setTimeout(maybeQuit, 300); notePending(); },
     // Telemetry: something of the host's own was used (a notification clicked).
     onUsed: (name) => telemetry.track('feature_used', { name }),
     onQueuedSent: (sid, item) => engineEvents.onSend({ sid, text: item?.text, images: item?.images, queued: true }), // counted once, as it goes out
+    // Queued messages outlive a quit or a closed chat until they have surely gone out (src/kept-queue.mjs).
+    kept: createKeptQueue(path.join(app.getPath('userData'), 'queued'), { log }),
     maxIdle: 8,
   });
   chats.manager.on('closed', ({ sid }) => engineEvents.onClose(sid));
@@ -703,7 +703,7 @@ function freeBackground(sessionId, account) {
   // Asked with the chat's own login: Claude Code keeps its background sessions with the account they ran on.
   let env;
   try { env = accounts.envFor('claude', { account }); } catch { return Promise.resolve(false); }
-  const claude = (args) => new Promise((resolve) => execFile(envInfo?.claudePath ?? 'claude', args, { env, timeout: 20000 },
+  const claude = (args) => new Promise((resolve) => runTool(envInfo?.claudePath ?? 'claude', args, { env, timeout: 20000 },
     (err, out) => resolve(err ? null : String(out))));
   return claude(['agents', '--json', '--all']).then(async (out) => {
     let list = null;
@@ -728,7 +728,20 @@ function nameChat(sessionId, cwd) {
     .then((info) => { const t = info?.customTitle || info?.summary; if (t) chats?.setTitle(sessionId, t); })
     .catch(() => {});
 }
-const anyWorking = () => (chats?.workingCount() ?? 0) > 0 || !!current?.busy;
+// Anything a restart or quit would cut off: working, waiting on you, helpers, queued follow-ups (src/restart-gate.mjs).
+const anyWorking = () => pendingWork(chats, current).count > 0;
+// What is going, for the window (the Update ready card, "Update required") and for a restart waiting on it: looked at
+// a moment after each change, sent only when it changed.
+let pendingTimer = null, pendingSent = '';
+function notePending() {
+  restartGate.soon();
+  if (pendingTimer) return;
+  pendingTimer = setTimeout(() => {
+    pendingTimer = null;
+    const p = pendingWork(chats, current), key = JSON.stringify(p);
+    if (key !== pendingSent) { pendingSent = key; send('app:pending-work', p); }
+  }, 150);
+}
 
 // ---------- Codex ----------
 // GPT models run on the user's own Codex (src/core/codex-session.mjs). One shared helper process answers what belongs
@@ -772,6 +785,7 @@ let heldIds = []; // the chats that were held at the last change
 const codexHeld = new CodexHeld({
   dir: () => path.join(envInfo?.env?.CODEX_HOME || path.join(app.getPath('home'), '.codex'), 'thread-writer-locks'),
   installed: () => !!envInfo?.codexPath,
+  keep: () => app.getPath('userData'), // Windows: where the helper that finds a lock file's holders is compiled to, once
   onChange: (held) => {
     send('codex:held', held);
     const freed = heldIds.filter((id) => !held[id]);
@@ -788,7 +802,13 @@ const codexTitler = new CodexTitler({
   service: codexService, chats: codexChats, log,
   // The name is asked of a model on the chat's own account: a chat begun on a pasted key through that key's helper
   // (while that key is the one in use), never on Codex's own login.
-  helperFor: (id) => titleHelper({ began: codexChats.accountOf(id), keyInUse: codexKey(accounts.pin('codex')), own: codexService, onKey: codexKeyService }),
+  // A chat begun on a second login is named on that login, through its folder's helper while it is the one in use.
+  helperFor: (id) => {
+    const began = codexChats.accountOf(id);
+    const a = began ? accounts.get('codex', began) : null;
+    if (isFolderLogin(a)) return a.id === accounts.pin('codex') ? folderHelper(a) : null;
+    return titleHelper({ began, keyInUse: codexKey(accounts.pin('codex')), own: codexService, onKey: codexKeyService });
+  },
   rename: (id, title) => codexChats.rename(id, title, chats?.manager.find({ sessionId: id })?.session, { by: 'canopy' }),
   onTitled: (id, title) => { chats?.setTitle(id, title); send('sessions:changed'); },
 });
@@ -865,6 +885,8 @@ const handoffs = new Handoffs({
   load: () => loadState().handoffs, save: (links) => saveState({ handoffs: links }),
   dir: () => path.join(app.getPath('userData'), 'handoffs'),
   historyOf: (id, cwd) => ownHistory(id, cwd), // one session's own events: the thread is put together in handoffs.mjs
+  // A long Codex chat's older turns, a page at a time: what a move carries is read whole.
+  earlierOf: (id, cursor) => codexChats.earlier(id, { session: chats?.manager.find({ sessionId: id })?.session ?? null, cursor }),
   chatOf: async (id, cwd) => {
     if (codexChats.has(id)) return { engine: 'codex', title: codexChats.titleOf(id) ?? '' };
     if (agyChats.has(id)) return { engine: 'antigravity', title: agyChats.titleOf(id) ?? '' };
@@ -913,6 +935,8 @@ async function startMove(cwd, resume, opts) {
 async function startBack(cwd, resume, opts) {
   const back = resume && opts?.back && typeof opts.back === 'object' ? opts.back : null;
   if (!back) return null;
+  // Only ever back to a session of the maker that was picked: a chat of another maker is not opened in its place.
+  if (typeof back.engine === 'string' && engineToOpen(resume, null) !== back.engine) return { error: MOVE_FAILED };
   const old = typeof back.from === 'string' ? chats?.manager.find({ sessionId: back.from })?.session ?? null : null;
   const r = await handoffs.back({ ...back, to: resume }, { cwd, busy: !movable(old), mode: old?.mode ?? old?.settings?.permissionMode ?? null });
   return r.ok ? { text: r.text } : { error: r.message };
@@ -976,18 +1000,17 @@ handle('canopyAccount:signOut', () => canopyAccount.signOut());
 handle('canopyAccount:delete', () => canopyAccount.deleteAccount());
 // Onboarding's Your Accounts: whether the Claude or ChatGPT desktop app is installed, which usually means a plan
 // that Claude Code or Codex isn't signed in to yet. Only whether the app is there: its login is its own and is never
-// read. Your Accounts then offers the tool's own sign-in, on the spot.
-handle('setup:apps', () => {
-  const has = (name) => [path.join('/Applications', name), path.join(app.getPath('home'), 'Applications', name)].some((p) => existsSync(p));
-  return { claude: has('Claude.app'), chatgpt: has('ChatGPT.app'), antigravity: has('Antigravity.app') };
+// read. Your Accounts then offers the tool's own sign-in, on the spot. Where each is looked for: src/desktop-apps.mjs.
+handle('setup:apps', () => desktopApps({ home: app.getPath('home') }));
+// The first run (onboarding, then the tour) shows once. CANOPY_ONBOARD=1 shows it again, for checking it. A new
+// install records that it is not done before anything else is saved, and an older profile is settled once, as
+// state.json is read (src/first-run-state.mjs). Settings that could not be read are not a new install: no first run.
+handle('onboarding:get', () => ({
+  done: process.env.CANOPY_ONBOARD === '1' ? false : loadState().onboarded === true || ['unreadable', 'damaged'].includes(stateFile.problem?.kind),
+}));
+handle('onboarding:done', async () => {
+  try { await saveState({ onboarded: true }, { reportFailure: true }); return { ok: true }; } catch { return { ok: false }; } // tried again by itself
 });
-// The first run (onboarding, then the tour) shows once. CANOPY_ONBOARD=1 shows it again, for checking it. A Canopy
-// that was already in use before onboarding existed (its state.json was there before this launch wrote anything)
-// counts as onboarded: only a brand-new install sees it.
-const usedBefore = existsSync(statePath()) && loadState().onboarded === undefined;
-if (usedBefore) saveState({ onboarded: true });
-handle('onboarding:get', () => ({ done: process.env.CANOPY_ONBOARD === '1' ? false : loadState().onboarded === true }));
-handle('onboarding:done', () => { saveState({ onboarded: true }); return { ok: true }; });
 // Canopy Kit's switch (Settings > General). It counts for chats made after it changes; open chats keep what they began with.
 function kitOn() { return loadState().kit !== false; }
 handle('kit:get', () => ({ on: kitOn() }));
@@ -1008,9 +1031,25 @@ const memory = new MemoryStore({ dir: () => path.join(app.getPath('userData'), '
 function memoryOn() { return loadState().memory !== false; }
 function bridgeOn() { return loadState().memoryBridge === true; }
 const noteView = (n) => (n ? { id: n.id, title: n.title, text: n.text, scope: n.scope, project: n.project, source: n.source, engine: n.engine, created: n.created, updated: n.updated, replaced: n.replaced ?? null, basis: n.basis, trigger: n.trigger } : null);
+// A privacy switch answers only once its new value is on disk, and says so when it is not (src/state-file.mjs
+// `choose`): one turned to its private side (memory off, sharing off) is off for this run at once and keeps being
+// saved; one turned the other way that could not be saved is put back.
+async function savePrivacy(key, value, priv) {
+  const r = await stateFile.choose(key, value, priv);
+  if (r.saved) return null;
+  return r.kept
+    ? 'Canopy couldn’t save this yet. It is off for now and Canopy keeps trying, but until it is saved, restarting Canopy would turn it back on.'
+    : 'Canopy couldn’t save this setting, so it is unchanged. Try again in a moment.';
+}
 handle('memory:get', () => ({ on: memoryOn(), bridge: bridgeOn() }));
-handle('memory:set', (on) => { saveState({ memory: on === true }); return { on: memoryOn(), bridge: bridgeOn() }; });
-handle('memory:bridge', (on) => { saveState({ memoryBridge: on === true }); return { on: memoryOn(), bridge: bridgeOn() }; });
+handle('memory:set', async (on) => {
+  const error = await savePrivacy('memory', on === true, false);
+  return { on: memoryOn(), bridge: bridgeOn(), ...(error && { error }) };
+});
+handle('memory:bridge', async (on) => {
+  const error = await savePrivacy('memoryBridge', on === true, false);
+  return { on: memoryOn(), bridge: bridgeOn(), ...(error && { error }) };
+});
 handle('memory:list', () => ({ notes: memory.all().map(noteView), folder: memory.dir }));
 handle('memory:state', (id) => { const s = memory.state(String(id ?? '')); return { note: noteView(s.note), removed: s.removed, previous: s.previous }; });
 handle('memory:edit', (id, patch) => { const r = memory.edit(String(id ?? ''), patch); return r.error ? { error: r.error } : { note: noteView(r.note) }; });
@@ -1072,6 +1111,7 @@ const agy = registerAgy(handle, {
   loadUpkeep: () => loadState().agyUpkeep ?? null, saveUpkeep: (s) => saveState({ agyUpkeep: s }),
   // A throwaway copy (CANOPY_USER_DATA, for automated checks) never updates the real agy on its own.
   schedule: !process.env.CANOPY_USER_DATA,
+  ...upkeepNet,
 });
 agy.useService(agyService);
 
@@ -1202,8 +1242,12 @@ const projectTerminals = registerProjectTerminals(handle, {
   on: (channel, fn) => ipcMain.on(channel, (e, ...args) => { if (fromApp(e)) fn(...args); }),
   send, spawn: (file, args, opts) => require('node-pty').spawn(file, args, opts), shellEnv: loadShellEnv,
 });
-// A chat is started ahead of its first message, unless its login is known to be gone: it would only start signed out.
-const warmUp = (session) => { if (signIn.canWarm(session)) session.warm(); };
+// A chat is started ahead of its first message, unless its login is known to be gone (it would only start signed
+// out), or it is a Claude chat on a Mac without Claude Code yet (setup-prompt.tsx asks; nothing to start meanwhile).
+const warmUp = (session) => {
+  if (engineFrom(session.engine) === 'claude' && !session.claudePath && !envInfo?.claudePath) return;
+  if (signIn.canWarm(session)) session.warm();
+};
 // The chats on screen: the main one, and any in Multi mode's panes.
 const shownChats = () => [chats?.activeSid, ...(chats?.shown ?? [])].map((sid) => (sid ? chats.manager.get(sid) : null)).filter(Boolean);
 // Signing in to Codex when it has no login, and out when the user says so (src/core/accounts-codex-login.mjs). The
@@ -1226,11 +1270,15 @@ codexFolders = registerCodexFolders(handle, {
 // The plan limits of a second Codex login while it is the one in use: read through a helper in its folder, never
 // through Codex's own login (whose limits are another account's).
 let inUseFolder = null; // { dir, service }
+// The helper in the folder of the second login in use (one at a time), made when first asked for.
+function folderHelper(a) {
+  if (inUseFolder?.dir !== a.dir) { inUseFolder?.service.close().catch(() => {}); inUseFolder = { dir: a.dir, service: codexFolderService(a.dir) }; }
+  return inUseFolder.service;
+}
 function codexLimits() {
   const a = accounts.get('codex', accounts.pin('codex'));
   if (!isFolderLogin(a)) return codexService.rateLimits();
-  if (inUseFolder?.dir !== a.dir) { inUseFolder?.service.close().catch(() => {}); inUseFolder = { dir: a.dir, service: codexFolderService(a.dir) }; }
-  return inUseFolder.service.rateLimits();
+  return folderHelper(a).rateLimits();
 }
 
 const codexSignIn = registerCodexSignIn(handle, {
@@ -1258,6 +1306,49 @@ const otherChats = chatSources({
   },
   hidden: () => superseded(),
 });
+// message_chat (src/core/message-chat.mjs): a chat's message to another of the project's chats, delivered here.
+otherChats.message = (o) => messageOtherChat(o);
+// A chat that runs without asking is not set to work by a message from one that asks first: what the sender would have
+// to ask the user about, the other chat would just do. Claude Code holds its own messages between chats by this rule.
+const runsFree = (s) => (s?.mode ?? s?.settings?.permissionMode ?? hostPrefs.defaultMode ?? 'default') === 'bypassPermissions';
+const MESSAGE_ASK = 'Ask the user to pass it on themselves.';
+async function messageOtherChat({ to, text, from } = {}) {
+  try {
+    if (!to?.id || !from?.id || to.id === from.id) return { ok: false, reason: 'that is not another chat.' };
+    const host = chatHost();
+    const sender = host.manager.find({ sessionId: from.id })?.session ?? null;
+    let hit = host.manager.find({ sessionId: to.id });
+    let opened = false;
+    if (!hit) {
+      // Not open: it is opened in the background, the way the window would open it, but nobody is shown it.
+      const engine = engineToOpen(to.id, { engine: to.engine });
+      if (missingTool(engine, envInfo)) return { ok: false, reason: `it runs on ${toolName(engine)}, which is not set up on this ${machineWord()}. ${MESSAGE_ASK}` };
+      if (!to.cwd || !(await isDir(to.cwd))) return { ok: false, reason: `its folder is gone. ${MESSAGE_ASK}` };
+      if (codexGate(to.id, { engine }) || agy.gate(engine)) return { ok: false, reason: `its app needs an update before it can open. ${MESSAGE_ASK}` };
+      if (await heldCheck(to.id)) return { ok: false, reason: `it is open in another app (Codex itself, or a terminal), so Canopy cannot write to it. ${MESSAGE_ASK}` };
+      if (engine === 'codex' && codexLoginsFor(to.id).length) return { ok: false, reason: `Canopy does not know which of the user's logins it began on until they open it. ${MESSAGE_ASK}` };
+      hostPrefs = await userPrefs();
+      await recoverPicks(engine, to.id);
+      hit = await host.openQuiet(to.cwd, to.id, engine !== 'claude' ? { engine, startMode: hostPrefs.defaultMode } : {});
+      if (!hit) return { ok: false, reason: `it could not be opened. ${MESSAGE_ASK}` };
+      opened = !hit.reused;
+      engineEvents.onOpen({ sid: hit.sid, kind: 'resumed' });
+      if (engine === 'codex') host.setTitle(to.id, codexChats.titleOf(to.id));
+      else if (engine === 'antigravity') host.setTitle(to.id, agyChats.titleOf(to.id));
+      else nameChat(to.id, to.cwd);
+    }
+    const s = hit.session;
+    if (s.parked) return { ok: false, reason: `it is open in the terminal view right now. ${MESSAGE_ASK}` };
+    if (runsFree(s) && !runsFree(sender)) return { ok: false, reason: `that chat runs without asking (Full Access) and this one asks first, so a message from here could have it do what this chat would ask the user about. ${MESSAGE_ASK}` };
+    const busy = !!(s.reportedBusy?.() ?? s.busy);
+    const r = s.send(wrapPeer(text, { title: from.title, chat: from.id, engine: from.engine }), []);
+    if (!r?.ok) return { ok: false, reason: `${r?.message ?? 'the chat refused it'} ${MESSAGE_ASK}` };
+    host.showPeer(hit.sid, peerEvent({ text, from: String(from.title ?? '').slice(0, 80), chat: from.id, engine: from.engine }, { uuid: r.id ?? null, at: Date.now() }));
+    return { ok: true, state: opened ? 'opened' : busy ? 'working' : 'idle' };
+  } catch (err) {
+    return { ok: false, reason: `the app could not deliver it (${String(err?.message ?? err).slice(0, 160)}).` };
+  }
+}
 otherChats.recent = (cwd) => {
   if (!cwd || path.resolve(cwd) === looseChatsDir()) return [];
   const hidden = new Set([...superseded(), ...handoffs.hidden()]);
@@ -1322,16 +1413,17 @@ handle('app:recheck', async () => { await ensureEnv(true); upkeep?.ensureModels(
 // turns down every web permission, and macOS asks only when the app itself first posts a notification. So Canopy
 // posts one, which brings up macOS's "Canopy would like to send notifications" the first time. When macOS has
 // already been told no, the post fails: then System Settings opens at Notifications, where it can be turned on.
-const NOTIFICATION_SETTINGS = 'x-apple.systempreferences:com.apple.Notifications-Settings.extension';
+// On Windows the same is Settings > System > Notifications.
+const NOTIFICATION_SETTINGS = notificationSettingsUrl();
 handle('notifications:enable', () => new Promise((resolve) => {
   try {
-    if (!Notification.isSupported()) { resolve({ error: 'Notifications aren’t available on this Mac.' }); return; }
+    if (!Notification.isSupported()) { resolve({ error: `Notifications aren’t available on this ${machineWord()}.` }); return; }
     const n = new Notification({ title: 'Notifications are on', body: 'Canopy will tell you when a chat finishes or needs you.' });
     let settled = false;
     const done = (r) => { if (!settled) { settled = true; resolve(r); } };
     n.on('show', () => done({ ok: true }));
     n.on('failed', (_e, err) => {
-      log(`notifications: macOS refused (${err})`);
+      log(`notifications: the system refused (${err})`);
       void shell.openExternal(NOTIFICATION_SETTINGS);
       done({ error: 'denied', settings: true });
     });
@@ -1383,7 +1475,10 @@ function settingsFileEnv(file) {
 // What those two files set, managed over user, as in Claude Code.
 function settingsEnv() {
   const dir = envInfo?.env?.CLAUDE_CONFIG_DIR || path.join(app.getPath('home'), '.claude');
-  const managed = process.platform === 'darwin' ? '/Library/Application Support/ClaudeCode/managed-settings.json' : '/etc/claude-code/managed-settings.json';
+  // Where Claude Code reads an administrator's settings: per system, as its docs give them (Windows: Program Files).
+  const managed = process.platform === 'darwin' ? '/Library/Application Support/ClaudeCode/managed-settings.json'
+    : process.platform === 'win32' ? path.win32.join(process.env.ProgramFiles || 'C:\\Program Files', 'ClaudeCode', 'managed-settings.json')
+    : '/etc/claude-code/managed-settings.json';
   return { ...settingsFileEnv(path.join(dir, 'settings.json')), ...settingsFileEnv(managed) };
 }
 function claudeEnv() {
@@ -1425,6 +1520,7 @@ function startUpkeep() {
     log: (m) => log(`upkeep: ${m}`),
     // A throwaway copy (CANOPY_USER_DATA, for automated checks) never updates the real Claude Code on its own.
     schedule: !process.env.CANOPY_USER_DATA,
+    ...upkeepNet,
   });
   upkeep.start();
 }
@@ -1454,14 +1550,18 @@ function startCodexUpkeep() {
     name: 'Codex',
     claude: () => ({ path: envInfo?.codexPath ?? null, env: envInfo?.env ?? null, version: envInfo?.codexVersion ?? null }),
     update: async (c) => {
+      // First an install missing one of its parts (a helper deleted from beside Codex) is put back: a chat that hit it
+      // is waiting, and a reinstall from Homebrew's own download is quick where `codex update` may take minutes.
+      const fix = await repairCodexInstall({ codexPath: c.path, env: c.env });
       const r = await updateCodex({ codexPath: c.path, env: c.env });
-      // From here on the new Codex: the shared helper and every idle Codex chat let their old process go (the next
-      // message resumes the conversation). A chat that is working is never touched. A new Codex can list new models,
-      // so its list is read again now rather than when the five minutes are up (and a release shows up at once).
-      if (r.result === 'updated') {
-        await restartIdleCodex({ service: codexService, sessions: () => chats?.manager.sessions() ?? [] });
-        codexModelsChanged();
-      }
+      // From here on the new (or mended) Codex: the shared helper and every idle Codex chat let their old process go
+      // (the next message resumes the conversation). A chat that is working is never touched. A new Codex can list
+      // new models, so its list is read again now rather than when the five minutes are up (and a release shows up at once).
+      if (r.result === 'updated' || fix.result === 'fixed') await restartIdleCodex({ service: codexService, sessions: () => chats?.manager.sessions() ?? [] });
+      if (r.result === 'updated') codexModelsChanged();
+      if (fix.result === 'fixed') return { ...r, fixed: fix.missing };
+      // One that could not be put back is this check's failure, so Settings says what is missing.
+      if (fix.result === 'failed' && r.result !== 'failed') return { result: 'failed', version: r.to ?? r.version ?? null, detail: fix.detail };
       return r;
     },
     refreshVersion: refreshCodexVersion,
@@ -1474,6 +1574,7 @@ function startCodexUpkeep() {
     log: (m) => log(`codex upkeep: ${m}`),
     // A throwaway copy (CANOPY_USER_DATA, for automated checks) never updates the real Codex on its own.
     schedule: !process.env.CANOPY_USER_DATA,
+    ...upkeepNet,
   });
   // Before the first check: the version (asked for in the background at launch, so it may not be in yet) and the user's own switch.
   Promise.all([envInfo.codexVersion || !envInfo.codexPath ? null : refreshCodexVersion(), envInfo.codexPath ? codexUpdatesOff(codexService) : false])
@@ -1542,13 +1643,18 @@ function reportUpdate(st, note) {
 }
 const TEST_FEED = localFeed(process.env.CANOPY_UPDATE_FEED);
 let requiredInstall = false; // "Update required" was answered: install as soon as it is downloaded and no chat is working
+const WINDOWS = process.platform === 'win32';
+// Canopy.app, from Canopy.app/Contents/MacOS/Canopy; on Windows the folder Canopy.exe is in.
+const updateAppPath = (TEST_FEED && process.env.CANOPY_UPDATE_INSTALL_PATH) || (WINDOWS ? path.dirname(process.execPath) : path.resolve(process.execPath, '..', '..', '..'));
 const appUpdate = new AppUpdater({
   current: app.getVersion(), bundleId: APP_ID, feedUrl: TEST_FEED ?? feedUrl(), sameFolder: !!TEST_FEED,
-  dir: path.join(app.getPath('userData'), 'updates'), downloadUrl: downloadUrl(), notesUrl: (v) => notesUrl(v),
-  // Canopy.app, from Canopy.app/Contents/MacOS/Canopy.
-  appPath: (TEST_FEED && process.env.CANOPY_UPDATE_INSTALL_PATH) || path.resolve(process.execPath, '..', '..', '..'),
-  fetch: (url, init) => net.fetch(url, init), // Chromium's network stack: the Mac's own proxy and certificates
-  off: process.platform !== 'darwin' ? 'platform' : IS_DEV ? 'source' : process.env.CANOPY_USER_DATA && !TEST_FEED ? 'automated' : null,
+  // Windows keeps downloads out of the roaming %APPDATA%, on the app's own drive (updatesFolder says why).
+  dir: updatesFolder({ userData: app.getPath('userData'), ownDataFolder: !!process.env.CANOPY_USER_DATA, appPath: updateAppPath }), notesUrl: (v) => notesUrl(v),
+  downloadUrl: WINDOWS ? windowsDownloadUrl(process.arch) : downloadUrl(),
+  appPath: updateAppPath,
+  exeName: EXE_NAME, uninstallKey: UNINSTALL_KEY,
+  fetch: (url, init) => net.fetch(url, init), // Chromium's network stack: the computer's own proxy and certificates
+  off: process.platform !== 'darwin' && !WINDOWS ? 'platform' : IS_DEV ? 'source' : process.env.CANOPY_USER_DATA && !TEST_FEED ? 'automated' : null,
   load: () => loadState().appUpdate ?? null,
   save: (s) => saveState({ appUpdate: s }),
   onChange: (status, note) => { if (note) startNote = note; send('app-update:status', { ...status, note: note ?? null }); reportUpdate(status, note); if (requiredInstall) setTimeout(maybeInstallRequired, 0); },
@@ -1561,26 +1667,27 @@ updateSeen.check = appUpdate.status().lastCheck?.at ?? null; // the last run's c
 handle('app-update:status', async () => { const note = startNote; startNote = null; return { ...appUpdate.status(), note }; });
 const updateStatus = (status) => ({ ...status, note: null });
 handle('app-update:check', async () => updateStatus(await appUpdate.check({ manual: true })));       // Settings: Check for Updates
-handle('app-update:download', async () => updateStatus(await appUpdate.check({ download: true }))); // with automatic updates off: download this one
+handle('app-update:download', async () => updateStatus(await appUpdate.check({ download: true, retry: true }))); // Download pressed: get this one
 handle('app-update:auto', async (on) => updateStatus(appUpdate.setAuto(on === true)));
-// "Update required": download it if that has not happened yet, then install as soon as no chat is working. It never
-// asks first: the window is covered until it is done, so a chat that waits for an answer cannot get one, and only
-// chats that are really working are waited for. Installing is the same restart as any other (maybeRelaunch).
-const reallyWorking = () => [...(chats?.status.values() ?? [])].some((e) => e.state === 'working' || (e.helpers || 0) > 0) || !!current?.busy;
+// "Update required": download it if that has not happened yet, then install as soon as nothing would be cut off. The
+// same restart as any other (restartGate): it waits for working chats, helpers and queued follow-ups, and for chats
+// waiting on you, which the screen lets you go and answer (it never answers for you). Only the version required, as
+// downloaded and still offered, goes in. `retry`: the button was pressed, so this is a fresh attempt, a version that
+// did not start before included; the screen opening by itself is not one.
 function maybeInstallRequired() {
-  if (!requiredInstall || !appUpdate.status().ready || relaunching) return;
-  relaunchPending = true;
-  maybeRelaunch(!reallyWorking());
+  const st = appUpdate.status();
+  if (requiredInstall && st.ready && st.ready === st.required?.version) restartGate.arm('required');
+  else restartGate.disarm('required');
 }
-handle('app-update:required', async () => {
+handle('app-update:required', async (opts) => {
+  const retry = opts?.retry === true;
   requiredInstall = true;
-  // A check already under way may not have been one that downloads: ask once more when it left nothing ready.
-  for (let i = 0; i < 2 && !appUpdate.status().ready && !appUpdate.status().error; i++) await appUpdate.check({ download: true });
+  await appUpdate.fetchRequired({ retry });
   maybeInstallRequired();
   return { ...appUpdate.status(), note: null };
 });
-// "Not now" on a required update that could not be downloaded or installed: nothing waits for it any more.
-handle('app-update:required-cancel', async () => { requiredInstall = false; trackUpdate('not_now', null, { ...(appUpdate.status().required && { to: appUpdate.status().required.version }), ...(appUpdate.status().canInstall === false ? { error: 'location' } : appUpdate.status().error ? { error: appUpdate.status().error } : {}) }); return { ...appUpdate.status(), note: null }; });
+// "Not now": nothing waits for the required update any more (it comes back after a while, and on the next launch).
+handle('app-update:required-cancel', async () => { requiredInstall = false; maybeInstallRequired(); trackUpdate('not_now', null, { ...(appUpdate.status().required && { to: appUpdate.status().required.version }), ...(appUpdate.status().canInstall === false ? { error: 'location' } : appUpdate.status().error ? { error: appUpdate.status().error } : {}) }); return { ...appUpdate.status(), note: null }; });
 
 // What Codex needs before it can use the Mac (src/computer-use.mjs), for Settings → Codex and for a failed step's
 // "Open Settings". Reads through Codex's own calls; the panes it opens are a fixed list; `turn-on` is Codex's own
@@ -1593,6 +1700,19 @@ const computerUse = createComputerUse({
   log,
 });
 handle('background-chrome:settings', () => new Promise((resolve) => {
+  // Windows: Chrome from where its installer put it, brought up with no page. Chrome takes no chrome:// address from
+  // its command line off ChromeOS, so it cannot be sent to the setting: the answer is always false, and the card shows
+  // the address to paste (the Connectors row, where to go).
+  if (process.platform === 'win32') {
+    const exe = chromeExe();
+    if (!exe) return resolve(false);
+    try {
+      const proc = spawn(exe, [], { detached: true, stdio: 'ignore' });
+      proc.once('error', () => resolve(false));
+      proc.once('spawn', () => { proc.unref(); resolve(false); });
+    } catch { resolve(false); }
+    return;
+  }
   if (process.platform !== 'darwin') return resolve(false);
   execFile('/usr/bin/open', ['-b', 'com.google.Chrome', CHROME_SETUP_URL], { timeout: 5000 }, (error) => resolve(!error));
 }));
@@ -1827,11 +1947,12 @@ handle('sessions:import', (token) => historyImport.commit(token));
 
 // All sessions across every project (or one project when cwd is given).
 handle('sessions:list', async (cwd, ids) => {
-  const pinned = new Set(!cwd && Array.isArray(ids) ? ids.filter(id => typeof id === 'string' && id) : []);
-  if (!cwd) sidebarPins = pinned;
+  const heads = handoffs.headsByPreviousId();
+  const { pinned, retained, previousIds } = resolveSidebarPins(cwd ? [] : ids, heads);
+  if (!cwd) sidebarPins = retained;
   const dirs = cwd ? [cwd] : sidebarFolders();
   const gone = superseded();
-  const hidden = new Set([...gone, ...handoffs.hidden()]);
+  const hidden = new Set([...gone, ...heads.keys()]);
   const sessions = await includePinnedClaude((await folderSessions(dirs)).flat(), pinned, {
     hidden, known: id => codexChats.has(id) || agyChats.has(id) || !!importedChats()[id], getSessionInfo,
   });
@@ -1876,7 +1997,7 @@ handle('sessions:list', async (cwd, ids) => {
     homeRecents = rows.filter(r => r.cwd).map(({ id, cwd: dir, title, updated }) => ({ id, dir, title, updated })).sort((a, b) => b.updated - a.updated);
     homeWindow?.webContents.send('home:recents', homeRecents);
   }
-  return rows;
+  return cwd ? rows : rows.map((row) => previousIds.has(row.id) ? { ...row, previousIds: previousIds.get(row.id) } : row);
 });
 
 // Projects is the user's sidebar list. Opening a pinned chat doesn't add its folder back.
@@ -2046,7 +2167,16 @@ const dropQuestion = () => { const a = restartAnswer; restartAnswer = null; a?.(
 // The Dock badge: the window counts it from what its sidebar shows (chats waiting on you + unread ones); the host's own
 // count is only a stand-in until the window has said.
 let badgeFromWindow = false;
-function setDockBadge(n) { try { app.dock?.setBadge(n > 0 ? String(n) : ''); } catch { /* no Dock */ } }
+// On Windows there is no Dock: the same count shows as a small dot over Canopy's taskbar button (src/window-chrome.mjs).
+let taskbarDot = null;
+function setDockBadge(n) {
+  try { app.dock?.setBadge(n > 0 ? String(n) : ''); } catch { /* no Dock */ }
+  if (process.platform !== 'win32' || !win || win.isDestroyed()) return;
+  try {
+    taskbarDot ??= nativeImage.createFromBitmap(dotBitmap(32), { width: 32, height: 32, scaleFactor: 2 });
+    win.setOverlayIcon(n > 0 ? taskbarDot : null, n > 0 ? dotLabel(n) : '');
+  } catch (err) { log(`taskbar dot: ${err?.message ?? err}`); }
+}
 ipcMain.on('app:badge', (e, n) => {
   if (!fromApp(e) || !Number.isFinite(n)) return;
   badgeFromWindow = true;
@@ -2058,11 +2188,13 @@ ipcMain.on('app:restart-choice', (e, choice) => {
   answer(['wait', 'now', 'cancel'].includes(choice) ? choice : 'cancel');
 });
 ipcMain.on('app:quit-cancel', (e) => { if (fromApp(e)) quitPending = false; });
-ipcMain.on('dev:restart', (e) => { if (!fromApp(e)) return; relaunchPending = true; maybeRelaunch(); });
+// Restart pressed (Update ready, Settings): now, or once nothing is going. Main decides, never the window.
+ipcMain.on('dev:restart', (e) => { if (fromApp(e)) restartGate.request(); });
+handle('app:pending-work', async () => pendingWork(chats, current));
 // The Update ready card's state lives here, not in the window: a new UI build reloads the window, and the card (and a
 // "Restart when done" already pressed) must come back as they were.
-ipcMain.handle('dev:restart-state', (e) => (fromApp(e) ? { ready: engineUpdated, waiting: relaunchPending } : null));
-ipcMain.on('dev:restart-cancel', (e) => { if (fromApp(e)) relaunchPending = false; });
+ipcMain.handle('dev:restart-state', (e) => (fromApp(e) ? { ready: engineUpdated, waiting: restartGate.has('asked') } : null));
+ipcMain.on('dev:restart-cancel', (e) => { if (fromApp(e)) restartGate.disarm('asked'); });
 const customizeCtx = () => ({ claudePath: envInfo?.claudePath, env: envInfo?.env ?? process.env, cwd: currentCwd });
 registerCustomize(handle, customizeCtx, {
   // Connector sign-ins are kept per account, so the list is read as the account new chats use. Changes are made in
@@ -2080,8 +2212,12 @@ registerFileOpening(handle, {
   home: () => app.getPath('home'), cwd: () => currentCwd, shell,
   defaultAppName: (url) => app.getApplicationNameForProtocol(url),
   pickApp: async (ext) => {
-    const result = await pickDialog({ title: `Open ${ext} files with`, buttonLabel: 'Choose Application',
-      defaultPath: '/Applications', properties: ['openFile'], filters: [{ name: 'Applications', extensions: ['app'] }] });
+    // Windows: a program (.exe), starting in Program Files, where most apps are; apps installed for one user (VS Code,
+    // Cursor) are under AppData\Local\Programs, a click away.
+    const result = await pickDialog(process.platform === 'win32'
+      ? { title: `Open ${ext} files with`, buttonLabel: 'Choose', defaultPath: process.env.ProgramFiles || 'C:\\Program Files', properties: ['openFile'], filters: [{ name: 'Apps', extensions: ['exe'] }] }
+      : { title: `Open ${ext} files with`, buttonLabel: 'Choose Application',
+        defaultPath: '/Applications', properties: ['openFile'], filters: [{ name: 'Applications', extensions: ['app'] }] });
     return result.canceled ? null : result.filePaths[0];
   },
   load: () => loadState().fileApps,
@@ -2104,10 +2240,9 @@ const pictureType = (b) => (b.length >= 8 && b.readUInt32BE(0) === 0x89504e47 ? 
   : b.length >= 6 && /^GIF8[79]a$/.test(b.toString('latin1', 0, 6)) ? 'image/gif'
   : b.length >= 12 && b.toString('latin1', 0, 4) === 'RIFF' && b.toString('latin1', 8, 12) === 'WEBP' ? 'image/webp' : null);
 handle('image:read', async (p, cwd) => {
-  const home = app.getPath('home');
-  let full = String(p ?? '').replace(/^~(?=\/|$)/, home);
+  // Never a path on another computer a chat named (Windows: even a stat hands it the user's sign-in; remote-path.mjs).
+  const full = chatFile(p, { cwd: cwd || currentCwd, home: app.getPath('home') });
   if (!full) return { missing: true };
-  if (!path.isAbsolute(full)) full = path.resolve(cwd || currentCwd || home, full);
   const st = await stat(full).catch(() => null);
   if (!st?.isFile() || st.size > MAX_VIEWED_BYTES) return { missing: true };
   const bytes = await readFile(full).catch(() => null);
@@ -2121,10 +2256,9 @@ handle('image:read', async (p, cwd) => {
 const thumbs = new Map(); // `${full}:${mtime}` -> data URL | null
 handle('file:thumb', async (p, cwd) => {
   if (process.platform !== 'darwin' && process.platform !== 'win32') return null;
-  const home = app.getPath('home');
-  let full = String(p ?? '').replace(/^~(?=\/|$)/, home);
+  // A file card is drawn as a reply arrives, with no click: never one on another computer (remote-path.mjs).
+  const full = chatFile(p, { cwd: cwd || currentCwd, home: app.getPath('home') });
   if (!full) return null;
-  if (!path.isAbsolute(full)) full = path.resolve(cwd || currentCwd || home, full);
   const st = await stat(full).catch(() => null);
   if (!st?.isFile()) return null;
   const key = `${full}:${st.mtimeMs}`;
@@ -2146,6 +2280,8 @@ handle('files:list', async (cwd) => listFiles(cwd, envInfo?.env ?? process.env))
 const preview = createPreview({
   dir: path.join(app.getPath('userData'), 'Preview'),
   run: (cmd, args, opts) => new Promise((ok, fail) => execFile(cmd, args, opts, (err, out) => (err ? fail(err) : ok(out)))),
+  // Windows: an Office file is shown as the picture Windows' own thumbnail cache draws of it (preview.mjs office()).
+  thumbnail: async (file, size) => { const img = await nativeImage.createThumbnailFromPath(file, size); return img.isEmpty() ? null : img.toPNG(); },
   send: (channel, payload) => send(channel, payload),
 });
 app.whenReady().then(() => {
@@ -2193,6 +2329,9 @@ handle('session:open', async (cwd, resume, opts) => {
   if (!(await isDir(cwd))) return { error: `This folder no longer exists: ${cwd}` };
   if (!isCurrent()) return { error: 'Another chat was opened.' };
   const tooOld = codexGate(resume, opts) ?? agy.gate(engineToOpen(resume, opts)); if (tooOld) return tooOld;
+  const unasked = await codexLoginKnown(resume); // before anything is saved for this open
+  if (unasked) return unasked;
+  if (!isCurrent()) return { error: 'Another chat was opened.' };
   const moved = await startMove(cwd, resume, opts);
   if (moved?.error) return moved; // refused (the old chat is working): nothing was opened, the old chat stays as it is
   if (!isCurrent()) { cleanupMoveKey(moved?.key); return { error: 'Another chat was opened.' }; }
@@ -2225,7 +2364,7 @@ handle('session:open', async (cwd, resume, opts) => {
     const [history, held] = await Promise.all([historyOf(snap.sessionId, cwd, r.sid), heldAsk]);
     if (!isCurrent()) return { error: 'Another chat was opened.' };
     if (!snap.settings.permissionMode) snap.settings.permissionMode = prefs.defaultMode ?? 'default';
-    return { ok: true, sid: r.sid, reused: true, engine, live: { cwd, ...snap, engine, history }, defaults, held };
+    return { ok: true, sid: r.sid, reused: true, engine, live: { cwd, ...snap, engine, history }, defaults, held, ...keptFor(r.sid, snap.sessionId, history) };
   }
   const [history, held] = await Promise.all([historyOf(resume, cwd, r.sid), heldAsk]);
   if (!isCurrent()) {
@@ -2235,8 +2374,53 @@ handle('session:open', async (cwd, resume, opts) => {
   // Open in another app: its conversation is shown, and no Codex is started for it until it is let go of there.
   if (!held) warmUp(r.session);
   // `accountId`: the account the chat is on (null: the login its tool finds on its own), as a live chat's snapshot says it.
-  return { ok: true, sid: r.sid, engine, accountId: r.session.accountId ?? null, history, defaults, held };
+  return { ok: true, sid: r.sid, engine, accountId: r.session.accountId ?? null, history, defaults, held, ...keptFor(r.sid, resume, history) };
 });
+// Messages queued in this chat that never surely went out (Canopy quit, or the chat closed, while they waited): handed
+// to the window once, as `kept`, to go back in the chat's message box (src/chats.mjs takeKept). Never sent on their own.
+function keptFor(sid, sessionId, history) {
+  const kept = chats?.takeKept(sid, sessionId, history) ?? [];
+  return kept.length ? { kept } : {};
+}
+// A Codex chat recorded before Canopy kept the login a chat began on, begun after a second login was added, may be on
+// either: Codex carries a chat on with whichever login opens it, so it is not guessed. You are asked, once, and the
+// answer is kept with the chat (src/codex-chats.mjs `setLogin`). Null: nothing to ask, or asked; { error }: not answered.
+const loginAsks = new Map();
+const codexLoginsFor = (id) => codexChats.loginsItMayBeOn(id, accounts.entries('codex').filter(isFolderLogin));
+// What keeps a Codex chat's process from starting on the account `accountId`, or null: its login is in doubt (opening
+// it asks), or the login it began on was chosen after it was made on another (it is made again when next opened).
+function codexLoginDoubt(id, accountId) {
+  if (codexLoginsFor(id).length) return 'Canopy needs to know which login this chat began on. Open it to choose.';
+  const rec = codexChats.loginOf(id);
+  if (rec && rec.login !== 'key' && (rec.account ?? null) !== (accountId ?? null)) return 'This chat was opened before its login was chosen. Open it again to carry on with that login.';
+  return null;
+}
+function codexLoginKnown(resume) {
+  if (!resume || !codexChats.has(resume) || forkInfo(resume)) return null;
+  const could = codexLoginsFor(resume);
+  if (!could.length) return null;
+  if (loginAsks.has(resume)) return loginAsks.get(resume);
+  const named = (a) => { const n = accounts.named('codex', a.id)?.label ?? 'Second login'; return a.email && !n.includes(a.email) ? `${n} (${a.email})` : n; };
+  const own = accounts.get('codex', null);
+  const options = [{ login: 'own', label: own ? `Codex’s own login: ${named(own)}` : 'Codex’s own login' }, ...could.map((a) => ({ login: 'folder', account: a.id, label: named(a) }))];
+  const asked = (async () => {
+    const title = codexChats.titleOf(resume);
+    const { response } = await dialog.showMessageBox(win, {
+      type: 'question', message: 'Which login did this chat begin on?',
+      detail: `${title ? `“${title}” was` : 'This chat was'} started before Canopy noted the login a chat begins on. It carries on with the login you choose, and Canopy remembers it.`,
+      buttons: [...options.map((o) => o.label), 'Cancel'], cancelId: options.length, defaultId: options.length, noLink: true,
+    }).catch(() => ({ response: options.length }));
+    const pick = options[response];
+    if (!pick) return { error: 'This chat wasn’t opened, because the login it began on wasn’t chosen. Open it again to choose.' };
+    codexChats.setLogin(resume, pick);
+    // Made before the answer (in the background, say), it was made on no login: let go, it is made again on this one.
+    const stale = chats?.manager.find({ sessionId: resume });
+    if (stale && !stale.session?.busy && codexLoginDoubt(resume, stale.session?.accountId ?? null)) await chats.manager.close(stale.sid).catch(() => {});
+    return null;
+  })().finally(() => loginAsks.delete(resume));
+  loginAsks.set(resume, asked);
+  return asked;
+}
 // Is the Codex chat about to be opened open in another app? Asked while its conversation is read, so opening waits
 // for nothing more: { app, line, text } (as `codex:held` gives it), or null for any other chat.
 async function heldCheck(resume) {
@@ -2288,7 +2472,7 @@ async function ownHistory(sessionId, cwd) {
       const session = chats?.manager.find({ sessionId })?.session;
       events = adaptHistory(rows, { inFlight: session?.turnInFlight?.() ?? false });
     }
-    catch (err) { events = [{ kind: 'notice', level: 'warn', text: `Could not load history: ${err?.message ?? err}` }]; }
+    catch (err) { events = [{ kind: 'notice', level: 'warn', text: `Could not load history: ${err?.message ?? err}`, code: 'history-unavailable' }]; }
   }
   return sessionId ? withRestartNotes(sessionId, events) : events;
 }
@@ -2298,6 +2482,8 @@ handle('pane:open', async (cwd, resume, opts) => {
   if (missing) return { error: missing };
   if (!(await isDir(cwd))) return { error: `This folder no longer exists: ${cwd}` };
   const tooOld = codexGate(resume, opts) ?? agy.gate(engineToOpen(resume, opts)); if (tooOld) return tooOld;
+  const unasked = await codexLoginKnown(resume); // before anything is saved for this open
+  if (unasked) return unasked;
   const moved = await startMove(cwd, resume, opts);
   if (moved?.error) return moved;
   const back = await startBack(cwd, resume, opts);
@@ -2323,12 +2509,13 @@ handle('pane:open', async (cwd, resume, opts) => {
     // Still live (maybe mid-turn, maybe the chat on the main screen): its state as it is, like a reattach.
     const snap = { ...r.session.snapshot(), ...queueSnap(r.sid) };
     if (!snap.settings.permissionMode) snap.settings.permissionMode = defaults.mode;
-    return { ok: true, sid: r.sid, reused: true, engine, live: { cwd, ...snap, engine, history: await historyOf(snap.sessionId, cwd, r.sid) }, defaults, held: await heldAsk };
+    const history = await historyOf(snap.sessionId, cwd, r.sid);
+    return { ok: true, sid: r.sid, reused: true, engine, live: { cwd, ...snap, engine, history }, defaults, held: await heldAsk, ...keptFor(r.sid, snap.sessionId, history) };
   }
   const history = await historyOf(resume, cwd, r.sid);
   const held = await heldAsk;
   if (!held) warmUp(r.session);
-  return { ok: true, sid: r.sid, engine, accountId: r.session.accountId ?? null, history, defaults, held };
+  return { ok: true, sid: r.sid, engine, accountId: r.session.accountId ?? null, history, defaults, held, ...keptFor(r.sid, resume, history) };
 });
 handle('pane:shown', async (sids, cached) => { chats?.setShown(Array.isArray(sids) ? sids : [], Array.isArray(cached) ? cached : undefined); return { ok: true }; });
 handle('pane:send', async (sid, text, images, id) => {
@@ -2337,15 +2524,16 @@ handle('pane:send', async (sid, text, images, id) => {
   if (s.parked && termEntry?.closing) { await termEntry.closing; s = paneChat(sid); if (!s) return { error: 'This chat isn’t open anymore.' }; }
   const sent = s.send(text, images ?? [], sendId(id));
   chats?.noteSentTo(sid, text, sent?.ok === true);
-  if (sent?.ok !== false) engineEvents.onSend({ sid, text, images }); // telemetry: the engine took it
+  if (sent?.ok === false) return refused(sent);
+  engineEvents.onSend({ sid, text, images }); // telemetry: the engine took it
   return { ok: true };
 });
 handle('pane:edit', async (sid, o) => editChat(typeof sid === 'string' ? sid : null, o));
 handle('pane:edit-preview', async (sid, messageId) => (typeof sid === 'string' ? chats?.editPreview(sid, messageId) : null) ?? null);
 handle('pane:queue', async (sid, text, images) => queueMessage(sid, text, images) ?? { error: 'This chat isn’t open anymore.' });
-handle('pane:unqueue', async (sid, id) => chats?.queueRemove(sid, id) ?? { ok: false, removed: false, queue: [], v: 0 });
+handle('pane:unqueue', async (sid, id) => { const r = chats?.queueRemove(sid, id); notePending(); return r ?? { ok: false, removed: false, queue: [], v: 0 }; });
 handle('pane:requeue', async (sid, id, to) => chats?.queueMove(sid, id, to) ?? { ok: false, moved: false, queue: [], v: 0 });
-handle('pane:interrupt', async (sid) => { await paneChat(sid)?.interrupt(); return { ok: true }; });
+handle('pane:interrupt', async (sid) => (paneChat(sid) ? chats.stop(sid) : { ok: true, returned: [] }));
 handle('pane:set', async (sid, key, value) => { await paneChat(sid)?.set(key, value); return { ok: true }; });
 handle('pane:respond', async (sid, id, answer) => { engineEvents.onPermissionAnswer({ sid, id, answer }); paneChat(sid)?.respond(id, answer); return { ok: true }; });
 handle('pane:context', async (sid) => paneChat(sid)?.contextUsage() ?? null);
@@ -2380,11 +2568,13 @@ handle('session:attach', async (permissionMode) => {
 // The chat on screen as the engine has it right now: its state and its saved conversation.
 async function liveSnapshot() {
   if (!current || !currentCwd) return null;
-  const snap = { ...current.snapshot(), ...queueSnap(chats?.activeSid) };
-  const history = await historyOf(snap.sessionId, currentCwd, chats?.activeSid);
+  // The chat on screen is `current`: its own sid, which is what the window then names in every call it makes.
+  const sid = chats?.sidOf(current) ?? chats?.activeSid ?? null;
+  const snap = { ...current.snapshot(), ...queueSnap(sid) };
+  const history = await historyOf(snap.sessionId, currentCwd, sid);
   const prefs = await userPrefs();
   if (!snap.settings.permissionMode) snap.settings.permissionMode = prefs.defaultMode ?? 'default';
-  return { cwd: currentCwd, sid: chats?.activeSid ?? null, ...snap, engine: engineOf(current), history };
+  return { cwd: currentCwd, sid, ...snap, engine: engineOf(current), history };
 }
 // An edit that didn't go through: the window shows the chat as it really is again. Unlike attach, nothing is
 // restarted or closed for it.
@@ -2393,11 +2583,22 @@ handle('session:snapshot', liveSnapshot);
 // A send carries the id the window gave its message (a uuid), so the bubble knows which saved message it is and can
 // be edited later. Anything else is left out and the engine makes one up.
 const sendId = (id) => (typeof id === 'string' && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id) ? { id } : {});
-handle('session:send', async (text, images, id) => {
+// The main screen's calls name the chat they are for (`sid`, the last argument): the one its open handed back. A
+// call for a chat that is no longer the one on screen (a newer open took the screen, or the chat it was for never
+// opened) is refused with `stale`, never sent to whichever chat is on screen now; the window keeps what was typed.
+const STALE = { ok: false, code: 'stale', error: 'Another chat is open now, so this didn’t go to it. Your message is back in the box.' };
+const onScreen = (sid) => chats?.screenChat(sid, current) ?? (sid == null && current ? { session: current, sid: null } : null);
+// A message the engine turned down (too long, a bad attachment): it said why in the chat already (`reported`). The
+// window takes the bubble back out and puts the words back in the box.
+const refused = (sent) => ({ ok: false, code: sent.code ?? 'refused', error: sent.message ?? 'That message couldn’t be sent.', reported: true });
+handle('session:send', async (text, images, id, sid) => {
   if (!current) return { error: 'No session open.' };
-  const sent = current.send(text, images ?? [], sendId(id));
-  chats?.noteSent(text, sent?.ok === true);
-  if (sent?.ok !== false) engineEvents.onSend({ sid: chats?.activeSid, text, images }); // telemetry: the engine took it
+  const chat = onScreen(sid);
+  if (!chat) return STALE;
+  const sent = chat.session.send(text, images ?? [], sendId(id));
+  chats?.noteSentTo(chat.sid ?? chats.activeSid, text, sent?.ok === true);
+  if (sent?.ok === false) return refused(sent);
+  engineEvents.onSend({ sid: chat.sid ?? chats?.activeSid, text, images }); // telemetry: the engine took it
   return { ok: true };
 });
 // Edit and resend (src/chats.mjs; core's Session.edit, or CodexSession.edit in an OpenAI chat): the message and
@@ -2427,21 +2628,28 @@ async function editChat(sid, o) {
   if (r?.ok) engineEvents.onSend({ sid, text: o?.text, images: o?.images }); // telemetry: an edited message is a message sent
   return r;
 }
-handle('session:edit', async (o) => editChat(chats?.activeSid ?? null, o));
-handle('session:edit-preview', async (messageId) => (chats?.activeSid ? chats.editPreview(chats.activeSid, messageId) : null) ?? null);
+const screenSid = (sid) => { const chat = onScreen(sid); return chat ? chat.sid ?? chats?.activeSid ?? null : null; };
+handle('session:edit', async (o, sid) => { const s = screenSid(sid); return s ? editChat(s, o) : { ok: false, code: 'stale', message: STALE.error }; });
+handle('session:edit-preview', async (messageId, sid) => (screenSid(sid) ? chats.editPreview(screenSid(sid), messageId) : null) ?? null);
 // A message typed while the chat works waits in main (src/chats.mjs) and goes out when its turn ends. Telemetry
 // counts it when it goes out (onQueuedSent), not now: one steered into the reply, or taken back out to edit, is sent
 // the normal way and counted there, and one deleted from the queue was never sent.
 function queueMessage(sid, text, images) {
-  return chats?.queueAdd(sid, text, images ?? []);
+  const r = chats?.queueAdd(sid, text, images ?? []);
+  notePending();
+  return r;
 }
-handle('session:queue', async (text, images) => (chats?.activeSid ? queueMessage(chats.activeSid, text, images) : null) ?? { error: 'No session open.' });
-handle('session:unqueue', async (id) => chats?.queueRemove(chats.activeSid, id) ?? { ok: false, removed: false, queue: [], v: 0 });
-handle('session:requeue', async (id, to) => chats?.queueMove(chats.activeSid, id, to) ?? { ok: false, moved: false, queue: [], v: 0 });
+handle('session:queue', async (text, images, sid) => (screenSid(sid) ? queueMessage(screenSid(sid), text, images) : sid != null ? STALE : null) ?? { error: 'No session open.' });
+handle('session:unqueue', async (id, sid) => { const r = screenSid(sid) ? chats.queueRemove(screenSid(sid), id) : null; notePending(); return r ?? { ok: false, removed: false, queue: [], v: 0 }; });
+handle('session:requeue', async (id, to, sid) => (screenSid(sid) ? chats.queueMove(screenSid(sid), id, to) : null) ?? { ok: false, moved: false, queue: [], v: 0 });
 // Home: every chat's live status, and acting on any chat from there (answer its question, stop it).
 // A reloaded window asks for every chat's status (the sidebar spinners), since it only hears changes after that.
 // ⌘K: search what was said inside every chat (your projects and the loose-chats folder).
-handle('chats:search', async (query) => searchChats(query, sidebarFolders(), { imported: Object.values(importedChats()), skip: new Set([...superseded(), ...handoffs.hidden()]) }));
+// A move to the maker `engine`: the session that maker already has in the chat's thread, to go back to (null: a move
+// starts a new one). By the saved links, and by the maker each session really runs on (src/handoffs.mjs `target`).
+handle('chats:move-target', async (from, engine) => handoffs.target(String(from ?? ''), String(engine ?? ''), (id) => engineToOpen(id, null)));
+// A chat moved between makers is searched in every Claude part of it, and found as the one row it is listed by.
+handle('chats:search', async (query) => searchChats(query, sidebarFolders(), { imported: Object.values(importedChats()), skip: new Set(superseded()), route: handoffs.headsByPreviousId() }));
 handle('chats:list', async () => chats?.statusList() ?? []);
 handle('home:list', async () => chats?.home() ?? []);
 // Today in quarter hours for Home's strip: working time, cost and chats from the transcripts, plus what's running now.
@@ -2470,10 +2678,19 @@ handle('home:day', today);
 handle('home:respond', async (sid, id, answer) => { engineEvents.onPermissionAnswer({ sid, id, answer }); return chats?.respond(sid, id, answer) ?? { ok: false }; });
 handle('home:stop', async (sid) => chats?.stop(sid) ?? { ok: false });
 handle('home:stop-tasks', async (sid, ids) => chats?.stopTasks(sid, ids) ?? { ok: false });
-handle('session:interrupt', async () => { await current?.interrupt(); return { ok: true }; });
-handle('session:set', async (key, value) => { await current?.set(key, value); return { ok: true }; });
-handle('session:respond', async (id, answer) => { engineEvents.onPermissionAnswer({ sid: chats?.activeSid, id, answer }); current?.respond(id, answer); return { ok: true }; });
-handle('session:context', async () => (current ? current.contextUsage() : null));
+// Stop: the reply ends, and what was queued behind it comes back (`returned`) for the message box (ChatHost.stop).
+handle('session:interrupt', async (sid) => {
+  if (!current) return { ok: true, returned: [] };
+  const s = screenSid(sid);
+  return s ? chats.stop(s) : STALE;
+});
+handle('session:set', async (key, value, sid) => { const chat = onScreen(sid); if (!chat) return STALE; await chat.session.set(key, value); return { ok: true }; });
+handle('session:respond', async (id, answer, sid) => {
+  const chat = onScreen(sid);
+  if (!chat) return STALE; // an answer for a chat since left never answers another chat's question with the same number
+  engineEvents.onPermissionAnswer({ sid: chat.sid ?? chats?.activeSid, id, answer }); chat.session.respond(id, answer); return { ok: true };
+});
+handle('session:context', async (sid) => onScreen(sid)?.session.contextUsage() ?? null);
 // "Show earlier": the turns just older than the ones a very long chat opened with: { events } or { error }. Only an
 // OpenAI chat has any (Codex hands a long chat out in pages); a Claude chat is always read whole, so it answers
 // { events: [] }. `cwd` is not needed to find a chat by its id: it is in the call for a reader that will be.
@@ -2535,9 +2752,9 @@ handle('agent:steps', async (cwd, sessionId, agentId, detailId) => {
   if (codexChats.has(id) || agyChats.has(id)) return null;
   return agentSteps(cwd || currentCwd, id, agentId, { detailId });
 });
-handle('session:task-stop', async (taskId) => (current ? current.stopTask(taskId) : { ok: false }));
+handle('session:task-stop', async (taskId, sid) => onScreen(sid)?.session.stopTask(taskId) ?? { ok: false });
 // /rc: this chat on claude.ai/code and in the Claude app (Claude chats only; an OpenAI chat has no remoteControl).
-handle('session:remote-control', async (on, name) => (current?.remoteControl ? current.remoteControl(on, name) : { ok: false, code: 'no-session' }));
+handle('session:remote-control', async (on, name, sid) => { const s = onScreen(sid)?.session; return s?.remoteControl ? s.remoteControl(on, name) : { ok: false, code: 'no-session' }; });
 
 // ---------- Terminal fallback: the real Claude Code TUI for the same session ----------
 function unparkTermSession(session) {
@@ -2552,10 +2769,10 @@ function stopActiveTerm() {
   if (entry.closing) return entry.closing;
   const p = entry.pty;
   if (term === p) term = null;
-  try { p.kill('SIGHUP'); } catch { /* already gone */ }
+  try { ptyKill(p, 'SIGHUP'); } catch { /* already gone */ }
   const killTimer = setTimeout(() => {
     if (termEntry === entry) {
-      try { p.kill('SIGKILL'); } catch { /* already gone */ }
+      try { ptyKill(p, 'SIGKILL'); } catch { /* already gone */ }
     }
   }, 1500);
   killTimer.unref?.();
@@ -2602,7 +2819,7 @@ handle('term:open', async (cols, rows) => {
   const args = sessionId ? ['--resume', sessionId] : [];
   let p;
   try {
-    p = pty.spawn(envInfo.claudePath, args, {
+    p = pty.spawn(directPath(envInfo.claudePath, env), args, {
       name: 'xterm-256color', cols: cols || 100, rows: rows || 30, cwd: targetCwd,
       env: { ...env, TERM: 'xterm-256color', COLORTERM: 'truecolor' },
     });
@@ -2635,7 +2852,9 @@ ipcMain.on('term:resize', (e, cols, rows) => { if (!fromApp(e)) return; try { te
 handle('term:close', async () => { await closeTerm(); return { ok: true }; });
 
 // ---------- Window ----------
-const ICON = path.join(ROOT, 'assets', 'icon.png');
+// Windows draws a window's icon at 16 to 256 pixels (title bar, taskbar, Alt+Tab): the .ico holds each size drawn for
+// it, where one large PNG would be scaled down.
+const ICON = path.join(ROOT, 'assets', process.platform === 'win32' ? 'Canopy.ico' : 'icon.png');
 const UI_INDEX = path.join(ROOT, 'dist-ui', 'index.html');
 const WIN_SIZE = { width: 1320, height: 880 };
 const WIN_MIN = { width: 820, height: 520 };
@@ -2648,14 +2867,14 @@ const UI_BASE = 1 / 0.9;
 const UI_SIZES = [80, 90, 100, 110, 120, 130, 140, 150]; // below 80% the lights run into the toolbar's 84px inset
 const uiSize = () => { const s = loadState().uiSize; return UI_SIZES.includes(s) ? s : 100; };
 const uiFactor = () => (UI_BASE * uiSize()) / 100;
-const lightsAt = (f) => ({ x: Math.round(16 * f), y: Math.round(22 * f - 7) }); // 14px buttons centered in the 44px bar
 function applyUiSize() {
   if (!win || win.isDestroyed()) return;
   const f = uiFactor();
   homeWindow?.webContents.setZoomFactor(f);
   win.webContents.setZoomFactor(f);
   if (process.platform === 'darwin') win.setWindowButtonPosition(lightsAt(f));
-  win.setSheetOffset(Math.round(44 * f));
+  if (process.platform === 'win32') win.setTitleBarOverlay(overlay(windowColors(), f)); // Windows' own buttons, as tall as the bar
+  if (process.platform === 'darwin') win.setSheetOffset(Math.round(44 * f)); // sheets are the Mac's: Windows has none to place
   // Keep the layout's minimum (820×520 in CSS px) at any size, but never larger than the screen.
   const area = screen.getDisplayMatching(win.getBounds()).workAreaSize;
   const min = { width: Math.min(Math.round(WIN_MIN.width * f), area.width), height: Math.min(Math.round(WIN_MIN.height * f), area.height) };
@@ -2677,6 +2896,24 @@ function stepUiSize(dir) {
 
 // Appearance follows Canopy's own theme setting (renderer index.html), so the vibrancy material matches it.
 handle('app:theme', async (pref) => { if (['system', 'light', 'dark'].includes(pref)) nativeTheme.themeSource = pref; return { ok: true }; });
+// Windows: the minimise, maximise and close buttons take the title bar's colours, sent whenever the theme changes
+// (renderer/src/lib/window-controls.ts), and remembered so the next start opens in them (src/window-chrome.mjs).
+// What is drawn now can be dimmed by a dialog's scrim; only the undimmed title bar is remembered (splitColors).
+let liveColors = null;
+const windowColors = () => controlColors(liveColors ?? loadState().windowColors, nativeTheme.shouldUseDarkColors);
+ipcMain.on('app:window-controls', (e, colors) => {
+  if (!fromApp(e) || process.platform !== 'win32') return;
+  const clean = cleanColors(colors);
+  if (!clean) return;
+  const { live, saved } = splitColors(clean);
+  if (JSON.stringify(saved) !== JSON.stringify(loadState().windowColors)) saveState({ windowColors: saved });
+  if (JSON.stringify(live) === JSON.stringify(liveColors)) return;
+  liveColors = live;
+  try {
+    win?.setTitleBarOverlay(overlay(windowColors(), uiFactor()));
+    win?.setBackgroundColor(windowColors().background); // what shows while the window is resized faster than it draws
+  } catch (err) { log(`window controls: ${err?.message ?? err}`); }
+});
 
 // Links open in the browser, and only web and mail links: a reply must not be able to hand macOS a
 // shortcuts://, ssh:// or file:// URL to act on.
@@ -2687,13 +2924,29 @@ function openExternalSafe(url) {
   } catch { /* not a URL */ }
 }
 
-let startConfirmed = false; // the window has loaded once (see did-finish-load)
+let startConfirmed = false; // the window has shown a usable screen once (see app:mounted)
+// The window says so once it shows a screen someone can use (the app, a setup screen or the first run), not when the
+// page has merely loaded: the boot logo is drawn by the page itself, so a window whose code fails before React draws
+// anything would look started. This Canopy started: an update that was just installed is confirmed by that (the
+// version before it is let go: a window that never gets this far is rolled back), and from here on Canopy looks for
+// the next one.
+function confirmStart() {
+  if (startConfirmed) return;
+  startConfirmed = true;
+  appUpdate.confirmStarted().then(() => { if (!stopped) appUpdate.start(); }).catch(() => {});
+  powerMonitor.on('resume', () => appUpdate.nudge());
+  if (SELFTEST) selfTest();
+}
+ipcMain.on('app:mounted', (e) => { if (fromApp(e)) confirmStart(); });
 // Runs the packaged app's checks of itself, prints what they found and exits with their verdict.
+let selfTesting = false;
 async function selfTest() {
+  if (selfTesting) return;
+  selfTesting = true;
   let code = 1;
   try {
     const { runSelfTest } = await import('./selftest.mjs');
-    code = await runSelfTest({ app, Menu, win, isDev: IS_DEV, telemetryEnv: TELEMETRY_ENV, logFile: logFile(), engineClaude: ENGINE_CLAUDE, update: appUpdate.status().off ?? 'on' });
+    code = await runSelfTest({ app, Menu, win, isDev: IS_DEV, telemetryEnv: TELEMETRY_ENV, logFile: logFile(), engineClaude: ENGINE_CLAUDE, update: appUpdate.status().off ?? 'on', mounted: startConfirmed });
   } catch (err) { console.error(`self-test could not run: ${err?.stack ?? err}`); }
   shutdown();
   await flushWrites();
@@ -2715,9 +2968,9 @@ function maybeQuit() { if (quitPending && !anyWorking()) quitNow(); }
 async function askWhileWorking(kind) {
   // Each chat a restart or quit would cut off, and where it stands: working (or helpers still running), or waiting
   // for you (it won't finish until you answer, so "when done" includes your answer).
-  const going = [...(chats?.status.values() ?? [])].filter((e) => e.state === 'working' || e.state === 'needs-you' || (e.helpers || 0) > 0)
-    .map((e) => ({ title: e.title || (e.cwd ? path.basename(e.cwd) : 'A chat'), helpers: e.helpers || 0,
-      state: e.state === 'needs-you' && !(e.helpers > 0) ? 'waiting' : 'working' }));
+  // A chat with follow-ups still to send is going too: they go out as soon as it is free.
+  const going = pendingWork(chats, current).chats
+    .map((c) => ({ title: c.title, helpers: c.helpers, state: c.state === 'waiting' && !(c.helpers > 0) ? 'waiting' : 'working' }));
   // The chat on screen can be busy a moment before its status says so.
   if (!going.length) going.push({ title: 'A chat', helpers: 0, state: 'working' });
   const working = going.filter((g) => g.state === 'working').length;
@@ -2773,6 +3026,8 @@ handle('home:detach', async () => {
       webPreferences: { preload: path.join(__dirname, 'home-preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, devTools: IS_DEV },
     });
     homeWindow = secondary;
+    // Windows would show Canopy's menu (src/window-chrome.mjs) as a menu bar on this framed window: it has no use here.
+    if (process.platform === 'win32') secondary.removeMenu();
     const wc = secondary.webContents;
     wc.setZoomFactor(uiFactor());
     wc.on('will-navigate', e => e.preventDefault());
@@ -2824,7 +3079,8 @@ function loadUi() {
   if (IS_DEV) { try { uiShown = readFileSync(UI_INDEX, 'utf8'); } catch { uiShown = null; } }
   // newLook: the first run is behind them, so the new look is news (renderer/index.html). CANOPY_NEW_LOOK=1 shows it again.
   const newLook = IS_DEV && process.env.CANOPY_NEW_LOOK === '1' ? 'force' : loadState().onboarded === true ? '1' : '0';
-  win.loadFile(UI_INDEX, { query: { vibrancy: process.platform === 'darwin' ? '1' : '0', newLook } })
+  // platform: which computer this is, so the title bar leaves room on the right side and shortcuts read Ctrl on Windows.
+  win.loadFile(UI_INDEX, { query: { vibrancy: process.platform === 'darwin' ? '1' : '0', platform: process.platform, newLook } })
     .catch((err) => { if (err?.errno !== -3) loadFailed = true; }); // -3: replaced by a newer load
 }
 
@@ -2837,7 +3093,9 @@ function createWindow() {
     ...WIN_SIZE, ...savedBounds(), minWidth: WIN_MIN.width, minHeight: WIN_MIN.height, // scaled by applyUiSize
     title: 'Canopy', backgroundColor: mac ? '#00000000' : (nativeTheme.shouldUseDarkColors ? '#181715' : '#ffffff'),
     ...(mac ? { vibrancy: 'sidebar', visualEffectState: 'followWindow' } : {}),
-    titleBarStyle: 'hiddenInset', trafficLightPosition: lightsAt(uiFactor()),
+    // Mac: the traffic lights set into Canopy's toolbar. Windows: its own buttons over the toolbar's right end, in the
+    // colours the window last had (and its background with them, so nothing flashes). src/window-chrome.mjs.
+    ...windowFrame({ f: uiFactor(), dark: nativeTheme.shouldUseDarkColors, saved: loadState().windowColors }),
     // backgroundThrottling off: keep rendering and animations running while Canopy isn't the front app,
     // so replies that finish in the background are fully drawn when you come back.
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: false,
@@ -2902,9 +3160,9 @@ function createWindow() {
   wc.on('did-start-navigation', (d) => { if (d.isMainFrame && !d.isSameDocument) projectTerminals.stopAll(); });
   wc.on('did-finish-load', () => {
     applyUiSize(); dropQuestion();
-    // The window is up: this Canopy started. An update that was just installed is confirmed by that (the version
-    // before it is let go), and from here on Canopy looks for the next one.
-    if (!startConfirmed) { startConfirmed = true; appUpdate.confirmStarted().then(() => { if (!stopped) appUpdate.start(); }).catch(() => {}); powerMonitor.on('resume', () => appUpdate.nudge()); if (SELFTEST) selfTest(); }
+    // Startup is confirmed by the window itself once it shows a usable screen (app:mounted). A self-test whose
+    // window never gets there still reports, and fails, rather than waiting to be killed.
+    if (SELFTEST && !startConfirmed) setTimeout(() => { if (!startConfirmed) selfTest(); }, 30_000).unref?.();
   });
 
   // If the UI process crashes, reload it. The session keeps running in main. A page that crashes every
@@ -2958,6 +3216,9 @@ function createWindow() {
   // or a file. (Its own page arrives as srcdoc, which is not a request.)
   wc.on('will-frame-navigate', (e) => { if (!e.isMainFrame && !/^about:(srcdoc|blank)$/.test(e.url)) e.preventDefault(); });
   wc.session.webRequest.onBeforeRequest((d, done) => {
+    // Windows: a file address on another computer (file://host/share/x.png, in a reply's picture or a page) is never
+    // loaded: Windows would connect to that computer and offer it the user's sign-in. Always false on a Mac.
+    if (remoteFileUrl(d.url)) return done({ cancel: true });
     let inner = d.resourceType === 'subFrame';
     try { inner ||= !!d.frame?.parent; } catch { /* the frame is already gone */ }
     done({ cancel: inner && d.webContentsId === wc.id && !/^(data|blob|about|devtools|chrome-extension):/i.test(d.url) });
@@ -2977,7 +3238,9 @@ function createWindow() {
       t.push({ role: 'cut', enabled: f.canCut }, { role: 'copy', enabled: f.canCopy }, { role: 'paste', enabled: f.canPaste },
         { type: 'separator' }, { role: 'selectAll', enabled: f.canSelectAll });
     } else if (selection) {
-      t.push({ role: 'copy' }, { label: `Look Up “${selection.length > 24 ? `${selection.slice(0, 24)}…` : selection}”`, click: () => wc.showDefinitionForSelection() });
+      t.push({ role: 'copy' });
+      // Look Up is the Mac's dictionary: Windows has nothing it opens.
+      if (process.platform === 'darwin') t.push({ label: `Look Up “${selection.length > 24 ? `${selection.slice(0, 24)}…` : selection}”`, click: () => wc.showDefinitionForSelection() });
     }
     if (IS_DEV) t.push({ type: 'separator' }, { label: 'Inspect Element', click: () => wc.inspectElement(p.x, p.y) });
     // buildFromTemplate drops leading, trailing and doubled separators.
@@ -2998,6 +3261,10 @@ function showWindow() {
 }
 
 // The icon in the macOS menu bar (src/tray.mjs): what's running, and a way back into any chat.
+// None in the Windows system tray. On a Mac the window can be hidden (⌘H) while Canopy keeps running, and the menu bar
+// is where it is found again; on Windows closing the window quits Canopy, so while it runs its taskbar button is always
+// there, and that button already carries what the icon would say (the dot when a chat wants you, setDockBadge). A tray
+// icon beside it would only be a second, smaller copy, in an overflow menu most people never open.
 const menuBarUsed = () => telemetry.track('feature_used', { name: 'menu_bar_used' });
 function createMenuBar() {
   if (process.platform !== 'darwin' || menuBar) return;
@@ -3020,6 +3287,11 @@ function createMenuBar() {
 // Canopy's own menu bar. Zoom is Canopy's UI size (see applyUiSize), not Chromium's; no Electron help
 // links; Reload and the developer tools only when running from source.
 function setAppMenu() {
+  // Windows: no menu bar is shown, and the menu only answers Canopy's window keys (src/window-chrome.mjs).
+  if (process.platform === 'win32') {
+    Menu.setApplicationMenu(Menu.buildFromTemplate(windowsMenu({ isDev: IS_DEV, size: uiSize(), sizes: UI_SIZES, restart: () => restartFromMenu(), step: stepUiSize })));
+    return;
+  }
   const appMenu = { label: app.name, submenu: [{ role: 'about' }, { type: 'separator' }, { role: 'services' }, { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { label: 'Restart Canopy', accelerator: 'Alt+Command+R', icon: menuSymbol('arrow.clockwise'), click: () => restartFromMenu() }, { role: 'quit' }] };
   const size = uiSize();
   const dev = IS_DEV ? [{ role: 'reload' }, { role: 'forceReload' }, { role: 'toggleDevTools' }, { type: 'separator' }] : [];
@@ -3175,26 +3447,20 @@ function withRestartNotes(sessionId, history) {
   return out;
 }
 
-/** Canopy menu → Restart Canopy. Reopens right where you were. If chats are working, ask: wait for them, or go now. */
-async function restartFromMenu() {
-  const busy = chats?.workingCount() ?? 0;
-  relaunchPending = true;
-  if (!busy) return maybeRelaunch();
-  const choice = await askWhileWorking('restart');
-  if (choice === 'cancel') { relaunchPending = false; return; }
-  if (choice === 'now') return maybeRelaunch(true);
-  // Otherwise the turn-end hook relaunches once every chat is done.
-}
+/** Canopy menu → Restart Canopy. Reopens right where you were. If chats are going, ask: wait for them, go now, or not. */
+function restartFromMenu() { return restartGate.fromMenu(); }
 
 // ---------- Dev auto-reload (only when running from source, never in a packaged app) ----------
-let relaunchPending = false;
 let engineUpdated = false; // an engine file changed since start: a restart applies it (the Update ready card)
 let relaunching = false;
-async function maybeRelaunch(force = false) {
-  log(`maybeRelaunch pending=${relaunchPending} busy=${anyWorking()} force=${force}`);
-  if (!relaunchPending || (!force && anyWorking()) || relaunching) return;
+// Every restart goes through here: the menu, the Update ready card, Settings, a required update (src/restart-gate.mjs).
+const restartGate = new RestartGate({
+  pending: () => pendingWork(chats, current), ask: (kind) => askWhileWorking(kind), log,
+  relaunch: () => { void relaunchNow(); },
+});
+async function relaunchNow() {
+  if (relaunching) return;
   relaunching = true;
-  relaunchPending = false;
   noteRestartedChats();
   // Save exactly where we are (the chat and the window) so the new instance reopens it.
   saveBounds();
@@ -3208,6 +3474,7 @@ async function maybeRelaunch(force = false) {
     const args = process.argv.slice(1).filter((a) => a !== '--canopy-reopen');
     app.relaunch({ args: [...args, '--canopy-reopen'] });
   }
+  else await appUpdate.launched;
   try { win?.destroy(); } catch {}
   app.exit(0);
 }
@@ -3391,6 +3658,9 @@ else {
     // "Last seen" on your account stays true while Canopy is left open: every six hours, and when the Mac wakes.
     setInterval(() => { void canopyAccount.touch(); }, 6 * 60 * 60_000).unref?.();
     powerMonitor.on('resume', () => { void canopyAccount.touch(); });
+    // Upkeep: count each sleep (a check the Mac slept through is not a failure), and on waking run a check that waited.
+    powerMonitor.on('suspend', () => { macSleeps += 1; });
+    powerMonitor.on('resume', () => { upkeep?.wake(); codexUpkeep?.wake(); agy.upkeep?.wake(); });
     createWindow();
     createMenuBar();
     startRenderer().catch((err) => reportError('ui watcher', err));
@@ -3410,6 +3680,6 @@ else {
     // Telemetry closes alongside (two seconds at most, usually none); the log lines it wrote land after it.
     e.preventDefault();
     flushed = true;
-    Promise.all([flushWrites(), closeTelemetry()]).then(flushWrites).finally(() => setTimeout(() => app.quit(), 0));
+    Promise.all([flushWrites(), closeTelemetry(), appUpdate.launched]).then(flushWrites).finally(() => setTimeout(() => app.quit(), 0));
   });
 }

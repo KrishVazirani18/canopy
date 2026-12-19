@@ -1,5 +1,13 @@
 // The same bundled stdio connector for the Claude SDK and Codex app-server.
+//
+// It runs on a Mac and on Windows: Chrome's "Allow remote debugging for this browser instance" (Chrome 144+) is the
+// same on both, and so is the file Chrome writes when it is on (DevToolsActivePort, in Chrome's own data folder:
+// chromePortFile). On Windows Canopy's socket to its Chrome process is a named pipe (background-chrome-host.mjs),
+// and Chrome Settings is opened by starting chrome.exe from where Google's installer puts it (chromeExe).
+import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const CHROME_SERVER = 'canopy_chrome';
@@ -12,8 +20,37 @@ export const CHROME_SETUP_HELP = 'Open Google Chrome 144 or later. Turn on “Al
 
 const require = createRequire(import.meta.url);
 
-export function backgroundChromeServer() {
-  if (process.platform !== 'darwin') return null;
+/** The systems the Chrome connector runs on. Anywhere else it is not offered at all. */
+export const CHROME_PLATFORMS = Object.freeze(['darwin', 'win32']);
+
+/**
+ * The file Chrome writes in its own data folder while remote debugging is allowed: its port, then its browser's path.
+ * Only whether it is there (and shaped right) is read; it says nothing about the user.
+ */
+export function chromePortFile({ platform = process.platform, home = os.homedir(), env = process.env } = {}) {
+  if (platform === 'win32') {
+    const local = env.LOCALAPPDATA || path.win32.join(home, 'AppData', 'Local');
+    return path.win32.join(local, 'Google', 'Chrome', 'User Data', 'DevToolsActivePort');
+  }
+  if (platform === 'darwin') return path.posix.join(home, 'Library', 'Application Support', 'Google', 'Chrome', 'DevToolsActivePort');
+  return path.posix.join(home, '.config', 'google-chrome', 'DevToolsActivePort');
+}
+
+/**
+ * Windows: chrome.exe where Google's installers put it, for one user first (the default when Chrome is installed
+ * without administrator rights), then for everyone. Null when Chrome is not installed in any of them.
+ */
+export function chromeExe({ env = process.env, exists = existsSync } = {}) {
+  const roots = [env.LOCALAPPDATA, env.ProgramFiles || env.PROGRAMFILES, env['ProgramFiles(x86)'] || env['PROGRAMFILES(X86)']].filter(Boolean);
+  for (const root of roots) {
+    const exe = path.win32.join(root, 'Google', 'Chrome', 'Application', 'chrome.exe');
+    try { if (exists(exe)) return exe; } catch { /* not there */ }
+  }
+  return null;
+}
+
+export function backgroundChromeServer({ platform = process.platform } = {}) {
+  if (!CHROME_PLATFORMS.includes(platform)) return null;
   try { require.resolve('chrome-devtools-mcp/package.json'); } catch { return null; }
   return {
     type: 'stdio',

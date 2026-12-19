@@ -97,8 +97,8 @@ test('a missing folder is no plugin, never an error; inside a packaged app the u
   assert.deepEqual(P.claudePlugins(P.canopyPlugin(bare)), [{ type: 'local', path: bare }]);
   assert.deepEqual(P.codexSkillRoots(P.canopyPlugin(bare)), []);
   // Claude Code and Codex cannot read inside app.asar.
-  assert.equal(P.pluginDir('/Applications/Canopy.app/Contents/Resources/app.asar'), '/Applications/Canopy.app/Contents/Resources/app.asar.unpacked/resources/canopy-plugin');
-  assert.equal(P.pluginDir('/Users/me/canopy'), '/Users/me/canopy/resources/canopy-plugin');
+  assert.equal(P.pluginDir('/Applications/Canopy.app/Contents/Resources/app.asar'), path.join('/Applications/Canopy.app/Contents/Resources/app.asar.unpacked', 'resources', 'canopy-plugin'));
+  assert.equal(P.pluginDir('/Users/me/canopy'), path.join('/Users/me/canopy', 'resources', 'canopy-plugin'));
 });
 
 // ---- a Claude chat ----

@@ -1,7 +1,11 @@
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
+import { isMac } from '@/lib/platform';
 import { Button, Row, Section, Select, control, input } from './kit';
+
+// What the system is called where its own default apps are meant.
+const systemName = () => (isMac() ? 'macOS' : 'Windows');
 
 export function FileApps() {
   const service = api?.fileApps;
@@ -35,7 +39,7 @@ export function FileApps() {
   };
 
   return (
-    <Section title="Open files with" footer="Applies to files opened from Canopy. Other file types use your macOS default.">
+    <Section title="Open files with" footer={`Applies to files opened from Canopy. Other file types use your ${systemName()} default.`}>
       {apps === null ? (
         <Row label={error || 'Loading file preferences…'}>
           {error && <Button onClick={() => { setError(''); setRetry(n => n + 1); }}>Try Again</Button>}
@@ -45,9 +49,9 @@ export function FileApps() {
           <Row key={ext} label={ext === '.md' ? 'Markdown (.md)' : ext}>
             <Select label={`Application for ${ext} files`} value={apps[ext] ? 'current' : 'default'}
               options={[
-                { value: 'default', label: 'macOS default' },
+                { value: 'default', label: `${systemName()} default` },
                 ...(apps[ext] ? [{ value: 'current', label: apps[ext] }] : []),
-                { value: 'choose', label: 'Choose Application…', separatorBefore: true },
+                { value: 'choose', label: isMac() ? 'Choose Application…' : 'Choose an App…', separatorBefore: true },
               ]}
               onChange={value => {
                 if (value === 'choose') void change(ext, 'choose');
@@ -62,7 +66,7 @@ export function FileApps() {
             <input autoFocus aria-label="File extension" placeholder=".pdf" value={draft} maxLength={33} disabled={busy}
               className={`${input} min-w-20 flex-1`} onChange={e => setDraft(e.target.value)}
               onKeyDown={e => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setDraft(null); } }} />
-            <button type="submit" className={control} disabled={!draft.trim() || busy}>Choose Application…</button>
+            <button type="submit" className={control} disabled={!draft.trim() || busy}>{isMac() ? 'Choose Application…' : 'Choose an App…'}</button>
             <button type="button" className={control} disabled={busy} onClick={() => setDraft(null)}>Cancel</button>
           </form>
         )}

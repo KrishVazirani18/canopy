@@ -11,6 +11,7 @@ import { registerAccounts } from '../../../accounts-ipc.mjs';
 import { recheckModels, registerAccountActions } from '../../../account-actions.mjs';
 import { Secrets } from '../../../secrets.mjs';
 import { core } from '../helpers.mjs';
+import { assertMode } from '../modes.mjs';
 
 const U = await core('upkeep.mjs');
 
@@ -97,7 +98,7 @@ test('the window gets five more calls, and a pasted key becomes an account witho
 
   // Where the key is: in the vault, encrypted, in a file only you can read. Where it is not: anywhere else.
   assert.deepEqual(h.kept(), ['claude-key-t1']);
-  assert.equal(fs.statSync(path.join(h.dir, 'secrets.json')).mode & 0o777, 0o600);
+  assertMode(path.join(h.dir, 'secrets.json'), 0o600);
   assert.equal(h.secrets.get('claude-key-t1'), KEY);
   assert.deepEqual(h.state.accounts.list.find((a) => a.id === 'claude-key-t1').keyHint, '4f2a');
   assert.ok(!h.everything().includes(KEY) && !h.everything().includes('sk-ant-api'));
@@ -277,7 +278,7 @@ test('choosing an account switches new chats to it, says so once, and never move
   h.safe.locked = true;
   const locked = await h.call('accounts:use', 'claude', id);
   assert.deepEqual([locked.ok, locked.code], [false, 'account-locked']);
-  assert.match(locked.message, /API key ••••4f2a could not be read from the Keychain/);
+  assert.match(locked.message, /API key ••••4f2a could not be (read from the Keychain|unlocked on this computer)/);
   h.safe.locked = false;
   h.anthropic = () => answer(401);
   h.clock += 10 * 60_000;
@@ -482,7 +483,7 @@ test('an OpenAI key pasted for Codex becomes an account beside Codex’s login: 
 
   // Where the key is: in the vault, encrypted, in a file only you can read. Where it is not: anywhere else.
   assert.deepEqual(h.kept(), ['codex-key-t1']);
-  assert.equal(fs.statSync(path.join(h.dir, 'secrets.json')).mode & 0o777, 0o600);
+  assertMode(path.join(h.dir, 'secrets.json'), 0o600);
   assert.equal(h.secrets.get('codex-key-t1'), OKEY);
   assert.ok(!h.everything().includes(OKEY) && !h.everything().includes('sk-proj') && !h.everything().includes('NOT-A-REAL-KEY'));
   assert.deepEqual(fs.readdirSync(h.dir), ['secrets.json'], 'and nothing else was written anywhere');

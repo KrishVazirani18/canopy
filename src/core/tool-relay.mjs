@@ -4,6 +4,7 @@
 // as programs of its own. So a Codex chat is given one MCP server, `canopy`, which is a small helper process
 // (tool-relay-helper.mjs). The helper holds no tool: it asks here which tools the chat has and passes every call back
 // over a Unix socket, where the same definitions run that a Claude chat's tools are made from (tool-registry.mjs).
+// On Windows, where Node cannot listen on a file, the same wire runs over a named pipe instead (see relayPipe).
 //
 //   ToolRelay                 one for the app. It listens on a socket in a folder only this user can open, from the
 //                             first chat that needs it.
@@ -58,18 +59,30 @@ const digest = (s) => createHash('sha256').update(String(s)).digest();
 const failed = (text) => ({ content: [{ type: 'text', text }], isError: true });
 const short = (v) => (typeof v === 'string' && v && v.length <= 200 ? v : null);
 
+/**
+ * Where the relay listens on Windows: a named pipe, as Node's net module takes one there. Windows has no Unix socket
+ * Node can listen on, and a pipe is not a file: there is no folder to make private, no path length to fit and
+ * nothing in a temp folder for the system to sweep. Pipes all share one namespace on the computer, so the name ends
+ * in 16 random bytes: nobody can guess it to sit on it first, and two Canopys (or a Canopy and its tests) never meet.
+ * Windows lets only its creator (and the system and administrators) write to a pipe made this way, so another user
+ * cannot even say hello; and anyone who could would still need a live token, as on the Mac.
+ */
+export const relayPipe = (random = randomBytes(16).toString('hex')) => `\\\\.\\pipe\\canopy-tools-${random}`;
+
 export class ToolRelay {
   /**
    * @param {{
    *   execPath?: string,            the program that runs the helper: this app's own (Electron as Node), or node
    *   tmpdir?: string,              where the socket's folder is made
+   *   platform?: string,            process.platform; on win32 the relay listens on a named pipe instead
    *   limits?: Partial<typeof RELAY_LIMITS>,
    *   log?: (level: string, msg: string, data?: object) => void,
    * }} [opts]
    */
-  constructor({ execPath = process.execPath, tmpdir = os.tmpdir(), limits, log } = {}) {
+  constructor({ execPath = process.execPath, tmpdir = os.tmpdir(), limits, log, platform = process.platform } = {}) {
     this.execPath = execPath;
     this.tmpdir = tmpdir;
+    this.pipe = platform === 'win32';
     this.limits = { ...RELAY_LIMITS, ...(isPlain(limits) ? limits : {}) };
     this.logFn = typeof log === 'function' ? log : null;
     this.dir = null;           // the private folder the socket is in
@@ -90,7 +103,7 @@ export class ToolRelay {
     // macOS sweeps its temp folder of what has not been touched for days, and an app can stay open longer than
     // that. A socket that is gone from disk can no longer be reached by a new helper, so a new one is opened; the
     // helpers already connected carry on, and every token stays good.
-    if (this.socketPath && !existsSync(this.socketPath)) {
+    if (this.socketPath && !this.pipe && !existsSync(this.socketPath)) {
       this.log('warn', 'the tool relay socket was removed from disk; opening a new one');
       const old = this.server;
       this.server = null; this.listening = null;
@@ -100,17 +113,21 @@ export class ToolRelay {
     this.listening ??= new Promise((resolve, reject) => {
       let dir = null;
       try {
-        // mkdtemp makes the folder for this user alone (0700). A temp folder too deep for a socket's path gives way to /tmp.
-        const base = [this.tmpdir, '/tmp'].find((d) => Buffer.byteLength(path.join(d, 'canopy-tools-XXXXXX', 's')) <= this.limits.maxPath) ?? '/tmp';
-        dir = mkdtempSync(path.join(base, 'canopy-tools-'));
-        chmodSync(dir, 0o700);
-        const file = path.join(dir, 's');
+        let file;
+        if (this.pipe) file = relayPipe();
+        else {
+          // mkdtemp makes the folder for this user alone (0700). A temp folder too deep for a socket's path gives way to /tmp.
+          const base = [this.tmpdir, '/tmp'].find((d) => Buffer.byteLength(path.join(d, 'canopy-tools-XXXXXX', 's')) <= this.limits.maxPath) ?? '/tmp';
+          dir = mkdtempSync(path.join(base, 'canopy-tools-'));
+          chmodSync(dir, 0o700);
+          file = path.join(dir, 's');
+        }
         const server = net.createServer((socket) => this.accept(socket));
         server.once('error', (err) => { this.remove(dir); reject(err); });
         server.listen(file, () => {
           server.removeAllListeners('error');
           server.on('error', (err) => this.log('warn', 'the tool relay socket failed', { error: errText(err) }));
-          try { chmodSync(file, 0o600); } catch { /* the folder already keeps everyone else out */ }
+          if (!this.pipe) { try { chmodSync(file, 0o600); } catch { /* the folder already keeps everyone else out */ } }
           if (this.closed) { server.close(); this.remove(dir); return reject(new Error('The tool relay is closed.')); }
           this.dir = dir; this.socketPath = file; this.server = server;
           server.unref?.(); // an app that is quitting does not wait on it

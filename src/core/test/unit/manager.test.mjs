@@ -289,7 +289,7 @@ test('with real sessions: a reminder Claude set keeps its chat alive while newer
     maxIdle: 0,
     create: (opts) => {
       // Only the first chat has anything scheduled; the Stop hook of each turn says what is.
-      const fake = createFake({ crons: () => (opts.cwd.endsWith('/r0') ? scheduled : []) });
+      const fake = createFake({ crons: () => (path.basename(opts.cwd) === 'r0' ? scheduled : []) });
       return new S.Session({ claudePath: '/usr/bin/true', env: { PATH: '/usr/bin:/bin', HOME: root, CLAUDE_CONFIG_DIR: root }, trusted: true, queryFn: fake.queryFn, ...opts });
     },
   });

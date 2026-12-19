@@ -51,7 +51,7 @@ export const CANOPY_SERVER = 'canopy';
 
 // Where each tool lives in a Claude chat. Kept here, as plain names, so the Codex adapter can name a relayed tool
 // the way the window knows it without loading the tool itself. defineTool() refuses a definition that disagrees.
-const HOMES = Object.freeze({ look: 'canopy_look', read_chat: 'canopy_chats', show_widget: 'visualize', read_me: 'visualize', remember: 'canopy_memory', recall: 'canopy_memory', forget: 'canopy_memory', task: 'canopy_task', show_file: 'canopy_preview' });
+const HOMES = Object.freeze({ look: 'canopy_look', read_chat: 'canopy_chats', message_chat: 'canopy_chats', show_widget: 'visualize', read_me: 'visualize', remember: 'canopy_memory', recall: 'canopy_memory', forget: 'canopy_memory', task: 'canopy_task', show_file: 'canopy_preview' });
 
 const TYPES = new Set(['string', 'number', 'integer', 'boolean', 'array']);
 const NAME_RE = /^[a-z][a-z0-9_]{0,47}$/;

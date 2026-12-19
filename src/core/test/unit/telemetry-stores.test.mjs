@@ -11,6 +11,7 @@ import { OFF_STRETCHES_MAX, offFrom, offUntil, readOffDays, wasOff } from '../..
 import { RECENT_MAX, createRecent } from '../../../telemetry/recent.mjs';
 import { createSessionLog, createState } from '../../../telemetry/state.mjs';
 import { fakeClock, tempDir } from '../telemetry-fakes.mjs';
+import { renameOver } from '../../../telemetry/disk.mjs';
 
 const MIN = 60_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -524,4 +525,25 @@ test('only the newest stretches are kept, and a saved list that is not one reads
   // Two open stretches is not something this file writes; if a list holds them, both count, and both end together.
   assert.equal(wasOff([[day(5), null], [day(20), null]], day(7)), true);
   assert.deepEqual(offUntil([[day(5), null], [day(20), null]], day(22)), [[day(5), day(22)], [day(20), day(22)]]);
+});
+
+test('a file another program has open on Windows is replaced once it lets go; anywhere else an error is final', async () => {
+  const locked = (times, code = 'EPERM') => {
+    const calls = [];
+    const renameFn = async (from, to) => { calls.push([from, to]); if (calls.length <= times) throw Object.assign(new Error('locked'), { code }); };
+    return { calls, renameFn };
+  };
+  const a = locked(3);
+  await renameOver('q.tmp', 'q', { platform: 'win32', waitMs: 1, renameFn: a.renameFn });
+  assert.equal(a.calls.length, 4, 'tried again until the reader let go');
+  for (const code of ['EACCES', 'EBUSY']) await renameOver('q.tmp', 'q', { platform: 'win32', waitMs: 1, renameFn: locked(1, code).renameFn });
+  const stuck = locked(99);
+  await assert.rejects(renameOver('q.tmp', 'q', { platform: 'win32', waitMs: 1, tries: 3, renameFn: stuck.renameFn }), { code: 'EPERM' });
+  assert.equal(stuck.calls.length, 3, 'a few tries, not forever');
+  const mac = locked(1);
+  await assert.rejects(renameOver('q.tmp', 'q', { platform: 'darwin', waitMs: 1, renameFn: mac.renameFn }), { code: 'EPERM' });
+  assert.equal(mac.calls.length, 1, 'the Mac has no such lock: no retry');
+  const full = locked(1, 'ENOSPC');
+  await assert.rejects(renameOver('q.tmp', 'q', { platform: 'win32', waitMs: 1, renameFn: full.renameFn }), { code: 'ENOSPC' });
+  assert.equal(full.calls.length, 1, 'only a lock is waited out');
 });

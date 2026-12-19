@@ -25,6 +25,7 @@ import { ADDED_NOTE, isAddedSignIn } from '@/lib/account-rules';
 import { api, type SignInState } from '@/lib/api';
 import { closeSignIn, useSignIn } from '@/lib/signin';
 import { cn } from '@/lib/utils';
+import { systemWords } from '@/lib/platform';
 import { ProviderLogo, type Maker } from './provider-logo';
 import { termTheme } from './terminal-view';
 
@@ -190,7 +191,11 @@ export function SignInTerminal({ id, live, onReady, onLink, engine = 'claude', i
 }
 
 const WITH_PROMPT = 'Claude Code runs its own sign-in here. Canopy never sees your password.';
-const IN_TERMINAL = 'The sign-in is open in Terminal. Finish it there; Canopy looks again when you come back.';
+// "Terminal" is the Mac's app. On Windows the sign-in script opens in a console window (src/signin-ipc.mjs), which
+// is Windows Terminal on some computers and the older console on others, so it is named for what it is there.
+const termApp = () => systemWords().terminal;
+const TermApp = () => termApp().charAt(0).toUpperCase() + termApp().slice(1);
+const IN_TERMINAL = () => `The sign-in is open in ${termApp()}. Finish it there; Canopy looks again when you come back.`;
 
 export function SignInSheet() {
   const { run } = useSignIn();
@@ -211,8 +216,8 @@ export function SignInSheet() {
   const { id, phase } = r;
   const toTerminal = async () => {
     setBusy(true);
-    try { const t = await api.signin?.terminal(id); if (t && !t.ok) toast.error(t.message ?? t.error ?? 'Terminal couldn’t be opened.'); }
-    catch { toast.error('Terminal couldn’t be opened.'); }
+    try { const t = await api.signin?.terminal(id); if (t && !t.ok) toast.error(t.message ?? t.error ?? `${TermApp()} couldn’t be opened.`); }
+    catch { toast.error(`${TermApp()} couldn’t be opened.`); }
     finally { setBusy(false); }
   };
   const check = async () => { setBusy(true); try { await api.signin?.check(id); } catch { /* the sheet shows where it stands */ } finally { setBusy(false); } };
@@ -236,7 +241,7 @@ export function SignInSheet() {
       {turning && <Spinner className="mt-[3px] size-3.5 shrink-0" />}
       {trouble && !busy && <span aria-hidden className="mt-[7px] size-1.5 shrink-0 rounded-full bg-warn" />}
       <span role="status" className={cn('min-w-0 flex-1 text-pretty', trouble && 'text-foreground')}>
-        {waiting ? 'Waiting for you to sign in…' : phase === 'checking' ? 'Checking with Claude Code…' : r.message ?? (phase === 'terminal' ? 'Waiting for you in Terminal…' : '')}
+        {waiting ? 'Waiting for you to sign in…' : phase === 'checking' ? 'Checking with Claude Code…' : r.message ?? (phase === 'terminal' ? `Waiting for you in ${termApp()}…` : '')}
       </span>
     </div>
   );
@@ -250,7 +255,7 @@ export function SignInSheet() {
           {r.console ? 'Use a Claude plan instead' : 'Use Console instead'}
         </button>
       )}
-      {(waiting || phase === 'failed') && <button type="button" disabled={busy} className={sheetLink} onClick={toTerminal}>Open in Terminal instead</button>}
+      {(waiting || phase === 'failed') && <button type="button" disabled={busy} className={sheetLink} onClick={toTerminal}>Open in {termApp()} instead</button>}
       {phase === 'failed' && (r.code === 'unverified'
         ? <button type="button" disabled={busy} className={sheetPrimary} onClick={check}>Check again</button>
         : <button type="button" className={sheetPrimary} onClick={() => term.current?.start()}>Try again</button>)}
@@ -276,7 +281,7 @@ export function SignInSheet() {
           )}
           <SheetTop engine="claude" mark={done ? 'done' : undefined} title={done ? 'Signed in to Claude Code' : 'Sign in to Claude Code'}>
             {/* Signed in: who it is, as the list of accounts names them ("Max · you@example.com"). */}
-            {done ? <div className="truncate" title={who || undefined}>{who || 'Claude Code is signed in.'}</div> : prompt ? WITH_PROMPT : IN_TERMINAL}
+            {done ? <div className="truncate" title={who || undefined}>{who || 'Claude Code is signed in.'}</div> : prompt ? WITH_PROMPT : IN_TERMINAL()}
           </SheetTop>
 
           {prompt && (
@@ -288,7 +293,7 @@ export function SignInSheet() {
                     {link && <button type="button" className={sheetLink} onClick={() => window.open(link)}>Open Page Again</button>}
                   </span>
                 </Step>
-                <Step n={2} title="Paste the code here">If the page gives you a code, click the box, paste it, and press Return.</Step>
+                <Step n={2} title="Paste the code here">If the page gives you a code, click the box, paste it, and press {systemWords().enter}.</Step>
               </ol>
               <div className="mt-3.5 flex min-h-0 flex-col"><SignInTerminal key={id} id={id} live={waiting} onReady={(t) => { term.current = t; }} onLink={setLink} /></div>
               {/* One line under the prompt: where it stands on the left, what you can do about it on the right. */}

@@ -30,6 +30,7 @@ import { realpath as fsRealpath } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { previewOf } from './last-active.mjs';
+import { isInside, pathKey, samePath } from './core/path-keys.mjs';
 
 export const CODEX_LISTED_MAX = 500;
 export const LISTED_SOURCES = Object.freeze(['cli', 'vscode', 'appServer']);
@@ -41,7 +42,6 @@ const isPlain = (o) => o !== null && typeof o === 'object' && !Array.isArray(o);
 const str = (v) => (typeof v === 'string' && v ? v : null);
 const clip = (s, n) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n - 1) + '…' : t; };
 const firstLine = (s) => clip(String(s ?? '').split('\n').find((l) => l.trim()) ?? '', 160) || null;
-const sameDir = (a, b) => typeof a === 'string' && typeof b === 'string' && (a === b || path.resolve(a) === path.resolve(b));
 const soft = async (fn) => { try { return await fn(); } catch { return null; } };
 
 /** The last thing the model said in a turn (its final answer when it is marked), as one line, or null. */
@@ -62,10 +62,12 @@ export class CodexListed {
    *   home?: string | (() => string),              the home folder (default: the user's)
    *   onChange?: () => void,                       the rows changed
    *   realpath?: (p: string) => Promise<string>,   (tests) how a project folder's real path is found
-   *   log?: (msg: string) => void, now?: () => number
+   *   log?: (msg: string) => void, now?: () => number,
+   *   platform?: string,                           process.platform: on win32 folders compare without case
    * }} opts
    */
-  constructor({ load, save, service, folders, isPinned, home, onChange, realpath, log, now } = {}) {
+  constructor({ load, save, service, folders, isPinned, home, onChange, realpath, log, now, platform = process.platform } = {}) {
+    this.platform = platform;
     this.loadFn = typeof load === 'function' ? load : () => null;
     this.saveFn = typeof save === 'function' ? save : () => {};
     this.service = service ?? null;
@@ -154,7 +156,7 @@ export class CodexListed {
         // A chat from another app with no project is left out: Recents holds only chats started in Canopy. Continuing
         // one in Canopy makes it Canopy's own (codex-chats.mjs), and then it is listed.
         if (e.loose === true) continue;
-        if (str(e.dir)) cwd = want && !pinned?.has(id) ? want.find((d) => sameDir(d, e.dir)) ?? null : e.dir;
+        if (str(e.dir)) cwd = want && !pinned?.has(id) ? want.find((d) => samePath(d, e.dir, { platform: this.platform })) ?? null : e.dir;
         if (!cwd) continue;
         out.push({
           id, title: str(e.title) ?? (clip(e.firstLine, 80) || 'Untitled chat'), updated: Number.isFinite(e.updatedAt) && e.updatedAt > 0 ? e.updatedAt : this.now(),
@@ -190,16 +192,18 @@ export class CodexListed {
       const seen = await this.#listed();
       if (!seen) return false;
       // Every way Codex may spell one of your project folders -> the project as Canopy spells it: the path as it is,
-      // its real path, and (macOS keeps /tmp, /var and /etc under /private) the real path without that prefix.
+      // its real path, and (macOS keeps /tmp, /var and /etc under /private) the real path without that prefix. Each
+      // is kept by its key (core/path-keys.mjs), so on Windows a folder Codex spells in another case is still found.
+      const key = (p) => pathKey(p, { platform: this.platform });
       const projects = new Map();
-      const spell = (p, d) => { if (!projects.has(p)) projects.set(p, d); };
+      const spell = (p, d) => { const k = key(p); if (k && !projects.has(k)) projects.set(k, d); };
       for (const d of folders) {
         const plain = path.resolve(d);
         const real = await Promise.resolve().then(() => this.realpathFn(d)).then((r) => str(r) ?? plain, () => plain);
         spell(plain, d); spell(real, d);
         if (real.startsWith('/private/')) spell(real.slice('/private'.length), d);
       }
-      const root = path.resolve(this.looseRoot());
+      const root = this.looseRoot();
       const before = this.#entries();
       const next = new Map();
       for (const t of seen) {
@@ -208,8 +212,8 @@ export class CodexListed {
         if (!id || next.has(id) || !LISTED_SOURCES.includes(t.source) || !str(t.cwd)) continue;
         const at = path.resolve(t.cwd);
         // Preserve the folder as Canopy spelled it even after it leaves Projects.
-        const dir = projects.get(at) ?? (this.isPinned(id) ? before.get(id)?.dir ?? at : null);
-        const loose = !dir && (at === root || at.startsWith(root + path.sep));
+        const dir = projects.get(key(at)) ?? (this.isPinned(id) ? before.get(id)?.dir ?? at : null);
+        const loose = !dir && isInside(at, root, { platform: this.platform });
         if (!dir && !loose) continue;
         const was = before.get(id);
         const updatedAt = Number.isFinite(t.updatedAt) ? t.updatedAt : null;

@@ -18,7 +18,7 @@ const bookkeeping = () => line({ type: 'last-prompt', lastPrompt: 'fix the sideb
 function setup() {
   const config = mkdtempSync(path.join(os.tmpdir(), 'canopy-last-'));
   const dir = '/p/canopy';
-  const folder = path.join(config, 'projects', dir.replace(/[^a-zA-Z0-9]/g, '-'));
+  const folder = path.join(config, 'projects', path.resolve(dir).replace(/[^a-zA-Z0-9]/g, '-')); // as Claude Code names it: C--p-canopy on Windows
   mkdirSync(folder, { recursive: true });
   const file = path.join(folder, 's1.jsonl');
   return { config, dir, file, done: () => rmSync(config, { recursive: true, force: true }) };

@@ -10,9 +10,10 @@
 // Pages (HTML), Markdown, CSV and text never open by themselves: in a project they are usually code and notes. Their
 // cards open them.
 import { useSyncExternalStore } from 'react';
+import { isRecord, readStored } from './stored.ts';
 import type { Item, ToolItem } from './store';
 import type { PreviewKind } from './api';
-import { SHOW_FILE_TOOL, editStats } from '@/components/canopy/tool-details';
+import { SHOW_FILE_TOOL, SHOW_TOOL, editStats } from '@/components/canopy/tool-details';
 
 export { SHOW_FILE_TOOL };
 
@@ -92,6 +93,9 @@ function namesOf(it: Item): { named: string[]; mentioned: string[] } | null {
   return out;
 }
 
+/** Whether a turn showed a widget: what it put in front of the user, so no file opens beside it by itself. */
+export const showedWidget = (items: Item[]) => items.some((it) => it.t === 'tool' && it.name === SHOW_TOOL && it.status === 'done' && !it.isError);
+
 /** The show_file calls of a turn that went through, in order. */
 export const showCalls = (items: Item[]) => items.filter((it): it is ToolItem =>
   it.t === 'tool' && it.name === SHOW_FILE_TOOL && it.status === 'done' && !it.isError && typeof it.input.path === 'string');
@@ -104,8 +108,11 @@ export type Shown = { path: string; before: number | null; page?: number; seq: n
 type State = { byChat: Record<string, Shown | undefined>; closed: Record<string, true | undefined>; width: number };
 
 const KEY = 'canopy.preview';
-const saved = (() => { try { return JSON.parse(localStorage.getItem(KEY) ?? '{}'); } catch { return {}; } })();
-let state: State = { byChat: saved.byChat ?? {}, closed: saved.closed ?? {}, width: typeof saved.width === 'number' ? saved.width : 0.46 };
+const saved: Record<string, unknown> = readStored(KEY, (v) => (isRecord(v) ? v : undefined), () => ({}));
+let state: State = {
+  byChat: isRecord(saved.byChat) ? saved.byChat as State['byChat'] : {}, closed: isRecord(saved.closed) ? saved.closed as State['closed'] : {},
+  width: typeof saved.width === 'number' ? saved.width : 0.46,
+};
 let seq = 0;
 const subs = new Set<() => void>();
 const save = () => {

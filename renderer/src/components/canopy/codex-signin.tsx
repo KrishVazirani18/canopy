@@ -19,6 +19,7 @@ import { signInSheet } from '@/lib/codex-login-rules';
 import { cn } from '@/lib/utils';
 import { ProviderLogo } from './provider-logo';
 import { SheetTop, sheetBox, sheetLink, sheetPrimary, sheetSecondary, sheetWell } from './signin-sheet';
+import { systemWords } from '@/lib/platform';
 
 // The way out of a question, as in Canopy's other small dialogs (restart-dialog.tsx): quiet words on the left.
 const quiet = 'flex h-8 items-center justify-center rounded-lg px-3.5 text-ui text-muted-foreground transition-colors hover:text-foreground disabled:opacity-60';
@@ -89,7 +90,7 @@ export function CodexSignOutConfirm({ open, onClose, returnTo }: { open: boolean
           <DialogTitle className="min-w-0 flex-1 text-ui font-semibold">Sign out of Codex?</DialogTitle>
         </div>
         <DialogDescription className="mt-3.5 text-small text-muted-foreground">
-          Codex has one login for this Mac, so this signs it out in the terminal too. OpenAI’s models stop working in Canopy until you sign in again.
+          Codex has one login for this {systemWords().computer}, so this signs it out in the terminal too. OpenAI’s models stop working in Canopy until you sign in again.
         </DialogDescription>
         <div className="mt-5 flex items-center gap-2">
           <button autoFocus disabled={busy} className={cn(quiet, '-ml-3.5')} onClick={onClose}>Cancel</button>

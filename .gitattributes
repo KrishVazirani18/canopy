@@ -1,0 +1,30 @@
+# Every text file in this repository is kept with LF line endings, on every computer. Git for Windows checks text
+# out with CRLF by default (core.autocrlf), and Canopy's tests compare exact text: recorded transcripts (.jsonl),
+# skill files whose frontmatter must open with "---\n", notes cut to an exact size, and source that tests read
+# back. A CRLF checkout breaks all of them on Windows while nothing is wrong. Node, Electron, Vite and TypeScript
+# all read LF on Windows, so LF everywhere costs nothing.
+* text=auto eol=lf
+
+# Windows' own script files are the exception: cmd.exe misreads some of them with bare LF.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# Images, fonts, icons and archives are bytes, never text: no line ending is ever changed in them, and git never
+# tries to show a text diff of them.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.ico binary
+*.icns binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.otf binary
+*.pdf binary
+*.zip binary
+*.gz binary
+*.dmg binary
+*.node binary

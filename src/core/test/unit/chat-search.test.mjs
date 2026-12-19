@@ -18,7 +18,15 @@ let n = 0;
 const at = () => new Date(1760000000000 + ++n * 1000).toISOString();
 const user = (uuid, parentUuid, text) => ({ type: 'user', uuid, parentUuid, timestamp: at(), origin: { kind: 'human' }, message: { role: 'user', content: text } });
 const reply = (uuid, parentUuid, text) => ({ type: 'assistant', uuid, parentUuid, timestamp: at(), message: { role: 'assistant', content: [{ type: 'text', text }] } });
-const save = (id, rows) => fs.writeFileSync(path.join(folder, `${id}.jsonl`), rows.map((r) => JSON.stringify(r)).join('\n') + '\n');
+// The folder's time is moved on with every file, as it is when chats are written seconds apart. Windows' clock moves
+// in steps of up to ~15 ms, so files written in a row by a test can leave the folder's time where it was, and the
+// search's folder cache (keyed by that time) would rightly take the folder as unchanged.
+let folderTime = Date.now() / 1000;
+const save = (id, rows) => {
+  fs.writeFileSync(path.join(folder, `${id}.jsonl`), rows.map((r) => JSON.stringify(r)).join('\n') + '\n');
+  folderTime += 1;
+  fs.utimesSync(folder, folderTime, folderTime);
+};
 const find = (q, opts) => searchChats(q, [work], { configDir, ...opts });
 
 test('a message that was edited away, and the reply to it, are not found; what replaced them is', async () => {
@@ -74,4 +82,38 @@ test('only imported chats are searchable in a folder outside the project list', 
   const imported = [{ id: 'external-one', cwd: work }];
   const matches = await searchChats('damsons', [], { configDir, imported });
   assert.deepEqual(matches.map(m => [m.sessionId, m.cwd]), [['external-one', work]]);
+});
+
+test('a chat moved to another maker is found by what was said on Claude, as the chat it is listed as', async () => {
+  // Claude session "claude-part" was moved to Codex ("codex-head"): the sidebar lists the thread by its head.
+  save('claude-part', [
+    user('m1', null, 'We named the feature Raincloud42'), reply('m2', 'm1', 'Raincloud42 it is.'),
+    user('m3', 'm2', 'and the old name was Drizzle7'), reply('m4', 'm3', 'Noted.'),
+    user('m3b', 'm2', 'and the codename is Mist9'), reply('m4b', 'm3b', 'Noted Mist9.'),
+  ]);
+  const route = new Map([['claude-part', 'codex-head']]);
+  const hits = await find('raincloud42', { route });
+  assert.deepEqual(hits.map((h) => [h.sessionId, h.uuid]), [['codex-head', 'm2'], ['codex-head', 'm1']]);
+  assert.deepEqual(await find('drizzle7', { route }), [], 'what an edit took out of that part stays out');
+  assert.equal((await find('mist9', { route })).length, 2);
+  assert.deepEqual(await find('raincloud42', { route, skip: new Set(['claude-part']) }), [], 'a part an edit replaced is not searched');
+});
+
+test('a transcript past 40 MiB is searched too, read a piece at a time', async () => {
+  // Big tool output, as a long agentic chat writes it: a few huge lines, then the message searched for.
+  const file = path.join(folder, 'huge.jsonl');
+  const fd = fs.openSync(file, 'w');
+  const blob = 'x'.repeat(1024 * 1024);
+  let prev = null;
+  for (let i = 0; i < 42; i++) {
+    const row = { type: 'user', uuid: `t${i}`, parentUuid: prev, timestamp: at(), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `c${i}`, content: blob }] } };
+    fs.writeSync(fd, JSON.stringify(row) + '\n');
+    prev = `t${i}`;
+  }
+  fs.writeSync(fd, JSON.stringify(user('last', prev, 'the elderberry is in the last message')) + '\n');
+  fs.closeSync(fd);
+  assert.ok(fs.statSync(file).size > 42 * 1024 * 1024);
+  const hits = await find('elderberry');
+  assert.deepEqual(hits.map((h) => [h.sessionId, h.uuid]), [['huge', 'last']]);
+  fs.rmSync(file);
 });

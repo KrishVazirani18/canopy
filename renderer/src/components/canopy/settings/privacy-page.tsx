@@ -10,6 +10,7 @@ import { feature, recentTelemetry, refreshTelemetry, setTelemetryEnabled, setTel
 import { eventProps, eventTitle } from '@/lib/telemetry-rules';
 import { cn } from '@/lib/utils';
 import { Empty, Loading, Page, Refresh, Row, Section, Switch, input, useDrill } from './kit';
+import { systemWords } from '@/lib/platform';
 
 const ago = (t: number) => {
   const m = Math.round((Date.now() - t) / 60000);
@@ -49,7 +50,7 @@ export function PrivacyView({ status, onEnabled, onName, recent, onSeen }: Priva
         <Row label="Share usage stats" detail={!status.enabled ? 'Off. Nothing is sent.' : status.blocked ? blockedLine(status.blocked) : !status.endpoint ? NOWHERE : 'Turning it off sends one last note saying so'}>
           <Switch label="Share usage stats" on={status.enabled} onChange={onEnabled} />
         </Row>
-        <Row label="Name" detail="Optional. Sent with your stats and a random ID for this Mac">
+        <Row label="Name" detail={`Optional. Sent with your stats and a random ID for this ${systemWords().computer}`}>
           <NameField name={status.name} onSave={onName} />
         </Row>
       </Section>
@@ -58,7 +59,7 @@ export function PrivacyView({ status, onEnabled, onName, recent, onSeen }: Priva
           Which parts of Canopy you use, the models and versions you run, how long replies take, and the first line of
           any error. Also how many messages you send in Claude Code and Codex outside Canopy, never what they say.
         </Lines>
-        <Lines label="What never leaves this Mac">
+        <Lines label={`What never leaves this ${systemWords().computer}`}>
           What you write and what Claude or Codex reply, your code and files, and the names of your files, folders,
           projects and chats.
         </Lines>
@@ -130,7 +131,7 @@ function WhatsSent({ dir, back, recent }: { dir?: 'in' | 'back'; back: () => voi
       {!events ? <Loading rows={5} />
         : !events.length ? <Empty>Nothing yet. What Canopy sends shows up here.</Empty>
         : (
-          <Section title="Recent" count={events.length} footer="Newest first. This list is kept on this Mac.">
+          <Section title="Recent" count={events.length} footer={`Newest first. This list is kept on this ${systemWords().computer}.`}>
             {events.map((e, i) => <EventRow key={`${e.ts ?? ''}:${e.event}:${i}`} e={e} />)}
           </Section>
         )}

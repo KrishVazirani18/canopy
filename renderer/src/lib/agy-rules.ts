@@ -6,6 +6,7 @@
 // The sign-in is agy's own. Nothing here asks for a name or a password: in the no-browser sign-in the code Google shows
 // is pasted into agy's prompt in the sheet and written to agy, never kept by Canopy. Google's page stays with main.
 import type { Account, AgyLogin, UsageWindow } from './api';
+import { systemWords } from './platform.ts'; // with its extension: node runs this file as it is, in the tests
 
 /** The label everywhere a sign-in is offered: the tool being signed in to. */
 export const AGY_SIGN_IN = 'Sign in to Antigravity';
@@ -61,7 +62,7 @@ export function agySheet(login: Partial<AgyLogin> | null | undefined): AgySheet 
  *  plan agy named, else that it is signed in. */
 export function agyDoneLine(o: { via?: string | null; project?: string | null; plan?: string | null } | null | undefined): string {
   if (o?.via === 'cloud') return ['Google Cloud', o.project, 'Pay as you go'].filter(Boolean).join(' · ');
-  return (typeof o?.plan === 'string' && o.plan.trim()) || 'Antigravity is signed in on this Mac.';
+  return (typeof o?.plan === 'string' && o.plan.trim()) || `Antigravity is signed in on this ${systemWords().computer}.`;
 }
 
 // ---------- signing in with a Google Cloud project ----------
@@ -143,7 +144,7 @@ export function providerLine(phase: ProviderPhase, o: { version?: string | null;
     case 'installing': return installLine(o.done ?? 0, o.total ?? null);
     case 'unpacking': return 'Installing…';
     case 'failed': return 'Couldn’t install it. Check your connection.';
-    case 'signin': return o.found ? `Already on your Mac${v}` : `Installed${v}`;
+    case 'signin': return o.found ? `Already on your ${systemWords().computer}${v}` : `Installed${v}`;
     case 'waiting': return 'Finish in your browser…';
     case 'done': return o.plan ? `Signed in · ${o.plan}` : 'Signed in';
     default: return 'Google’s coding agent, with Gemini models';

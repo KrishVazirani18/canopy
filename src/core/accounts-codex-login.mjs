@@ -23,6 +23,9 @@
 //
 // Contract: nothing here throws, and every async method resolves.
 import { DEFAULT_ID, codexStatus, isPastedKey } from './accounts-codex.mjs';
+import { machineWord } from './machine.mjs';
+
+export const codexMissingText = (platform = process.platform) => `Codex is not on this ${machineWord(platform)}.`;
 
 /** idle: no sheet. starting, waiting, checking: a sign-in is under way. done, failed: it ended, and the sheet says how. */
 export const PHASES = Object.freeze(['idle', 'starting', 'waiting', 'checking', 'done', 'failed']);
@@ -190,7 +193,7 @@ export class CodexSignIn {
       }
       if (!r?.ok) {
         this.log(`sign-in: could not start (${r?.code ?? 'no answer'})`);
-        return this.#fail(r?.code ?? 'internal', r?.code === 'not-installed' ? 'Codex is not on this Mac.' : 'Codex could not start its sign-in. Try again in a moment.');
+        return this.#fail(r?.code ?? 'internal', r?.code === 'not-installed' ? codexMissingText() : 'Codex could not start its sign-in. Try again in a moment.');
       }
       const url = signInAddress(r.authUrl);
       if (!url) {

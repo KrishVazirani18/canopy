@@ -4,7 +4,8 @@
 // Notifications are batched to one per animation frame so streaming is smooth.
 import { createContext, useContext, useSyncExternalStore } from 'react';
 import type { BackgroundFinish } from './chats';
-import { api, type Answer, type CanopyEvent, type EarlierReply, type EditPreview, type EditReply, type EditRequest, type Engine, type ImageAttachment, type QueueReply, type RemoteControlReply } from './api';
+import { api, type Answer, type CanopyEvent, type EarlierReply, type EditPreview, type EditReply, type EditRequest, type Engine, type ImageAttachment, type QueueReply, type RemoteControlReply, type SendReply, type StopReply } from './api';
+import { joinReturned, returnDraft } from './composer-drafts';
 import { signInNotice, type NoticeAction } from './account-rules';
 import { cutItems, isBoundary, passesCut, toolsIn, turnsIn } from './edit';
 import { planEventRule, type PlanItem } from './plan';
@@ -35,6 +36,9 @@ export type UserItem = Base & {
   senderTaskId?: string;
   /** A fingerprint of that chat's address (a reply is sent to the address): matches a reply's `to` to the name above. */
   peerAddr?: string;
+  /** Sent through Canopy's message_chat: the sending chat's id (what a reply is addressed to) and its engine. */
+  peerChat?: string;
+  peerEngine?: string;
   /** Its send failed, so it never reached Claude Code. */
   unsent?: boolean;
 };
@@ -168,6 +172,9 @@ function costOfTurn(ev: CanopyEvent, lastTotal: number): number {
 }
 
 const GONE = 'This chat didn’t open. Close the pane and open it again.';
+/** The main screen's chat didn't open (or another was opened meanwhile): nothing was sent anywhere. */
+const NOT_OPEN = 'This chat didn’t open, so nothing was sent. Your message is back in the box.';
+const STALE = 'Another chat is open now, so this didn’t go to it. Your message is back in the box.';
 
 /** Real conversation content. Startup hook output and notices don't count: a chat with only those is still new. */
 /** The steps an approval is about: its own, plus the others one answer covers (`toolUseIds`, several files in one change). */
@@ -180,53 +187,87 @@ function askedAbout(ev: CanopyEvent): string[] {
 export const isContent = (i: { t: string }) => i.t === 'user' || i.t === 'assistant' || i.t === 'tool' || i.t === 'permission' || i.t === 'error' || i.t === 'cmd';
 
 export class Store {
-  /** Which chat this store shows. The main window's store has none: it follows the chat on screen (main's
-   *  `current`). Multi mode gives each pane its own store, bound to its chat's id (sid) and folder. */
+  /** Which chat this store shows: its id in main (sid), from the open that put it on screen. Multi mode gives each
+   *  pane its own store, bound to its chat and folder; the main window's store is bound to the chat its open (or a
+   *  reattach) put on the main screen, and names it in every call, so main can refuse a call meant for a chat that
+   *  is no longer the one on screen. */
   sid: string | null = null;
   cwd: string | null = null;
   /** A pane's store talks only to its own chat: while that chat opens, calls wait for it instead of reaching the
-   *  main screen's chat (a message typed into a pane that is still opening goes to that pane's chat). */
+   *  main screen's chat (a message typed into a pane that is still opening goes to that pane's chat). The main
+   *  screen's store does the same from the moment a new chat takes its screen until that chat is open. */
   readonly pane: boolean;
   private opened: Promise<void> = Promise.resolve();
   private markOpened: (() => void) | null = null;
+  /** Counts the chats this store was pointed at (each `opening`): a call that waited for one open and finds
+   *  another under way is for a chat no longer shown, and goes nowhere. 0: never opened (a store not yet in use). */
+  private target = 0;
+  /** The key of the draft the message box shows for this chat (set by the composer): where a message that could not
+   *  be sent goes back to (lib/composer-drafts.ts returnDraft). */
+  draftKey: string | null = null;
   constructor(sid: string | null = null, cwd: string | null = null, pane = false) { this.sid = sid; this.cwd = cwd; this.pane = pane; }
-  /** A pane's chat is (re)opening: calls made meanwhile wait for `bind`. */
-  opening() { if (!this.markOpened) this.opened = new Promise((r) => { this.markOpened = r; }); }
-  /** The pane's chat is open (or failed to open: null), so the calls that waited go ahead. */
+  /** A chat is (re)opening in this store: calls made meanwhile wait for `bind`, and never reach the chat before. */
+  opening() { this.target++; this.sid = null; if (!this.markOpened) this.opened = new Promise((r) => { this.markOpened = r; }); }
+  /** The chat is open (or failed to open: null), so the calls that waited go ahead (or are refused). */
   bind(sid: string | null) { this.sid = sid; this.markOpened?.(); this.markOpened = null; }
-  private via<T>(inPane: (sid: string) => Promise<T>, onMain: () => Promise<T>, failed: T): Promise<T> {
-    if (!this.pane) return onMain();
-    return this.opened.then(() => (this.sid ? inPane(this.sid) : failed));
+  /** A chat is opening in this store and is not open yet. */
+  get openPending() { return this.markOpened !== null; }
+  private via<T>(inPane: (sid: string) => Promise<T>, onMain: (sid: string | undefined) => Promise<T>, failed: T, stale: T = failed): Promise<T> {
+    const target = this.target;
+    const go = (): Promise<T> => {
+      if (this.target !== target) return Promise.resolve(stale); // another chat took this store's place meanwhile
+      if (this.pane) return this.sid ? inPane(this.sid) : Promise.resolve(failed);
+      // A main store that never opened a chat speaks to the one on screen; one whose chat did not open speaks to none.
+      if (!this.sid && this.target > 0) return Promise.resolve(failed);
+      return onMain(this.sid ?? undefined);
+    };
+    return this.markOpened ? this.opened.then(go) : go();
   }
 
-  // Talking to the chat: the main store goes to the chat on screen, a pane's store to its own chat.
-  send(text: string, images: ImageAttachment[], id?: string) { return this.via((sid) => api.pane!.send(sid, text, images, id), () => api.send(text, images, id), { error: GONE }); }
+  // Talking to the chat: each store to its own chat (the main store names the chat on screen it was opened on).
+  send(text: string, images: ImageAttachment[], id?: string): Promise<SendReply> {
+    return this.via((sid) => api.pane!.send(sid, text, images, id), (sid) => api.send(text, images, id, sid), { error: this.pane ? GONE : NOT_OPEN }, { error: STALE, code: 'stale' });
+  }
   private edit(opts: EditRequest): Promise<EditReply> {
-    const none: EditReply = { ok: false, message: GONE };
-    return this.via((sid) => api.pane?.edit?.(sid, opts) ?? Promise.resolve(none), () => api.edit?.(opts) ?? Promise.resolve(none), none);
+    const none: EditReply = { ok: false, message: this.pane ? GONE : NOT_OPEN };
+    return this.via((sid) => api.pane?.edit?.(sid, opts) ?? Promise.resolve(none), (sid) => api.edit?.(opts, sid) ?? Promise.resolve(none), none);
   }
   /** The files Claude changed since your message `uuid` (what "also undo" would put back), or null. */
   editPreview(uuid: string): Promise<EditPreview> {
     const none = Promise.resolve(null);
-    return this.via<EditPreview | { error: string }>((sid) => api.pane?.editPreview?.(sid, uuid) ?? none, () => api.editPreview?.(uuid) ?? none, null)
+    return this.via<EditPreview | { error: string }>((sid) => api.pane?.editPreview?.(sid, uuid) ?? none, (sid) => api.editPreview?.(uuid, sid) ?? none, null)
       .then((p) => (p && 'files' in p ? p : null)).catch(() => null);
   }
-  /** Stop the reply. Only ever called because you pressed Stop or Esc. */
-  interrupt() { feature('stop_clicked'); return this.via((sid) => api.pane!.interrupt(sid), () => api.interrupt(), undefined); }
-  set(key: string, value: unknown) { return this.via((sid) => api.pane!.set(sid, key, value), () => api.set(key, value), undefined); }
-  respond(id: number, answer: Answer) { return this.via((sid) => api.pane!.respond(sid, id, answer), () => api.respond(id, answer), undefined); }
-  queueAdd(text: string, images: ImageAttachment[]): Promise<QueueReply> { return this.via((sid) => api.pane!.queue(sid, text, images), () => api.queue(text, images), { error: GONE }); }
-  queueRemove(id: number): Promise<QueueReply> { return this.via((sid) => api.pane!.unqueue(sid, id), () => api.unqueue(id), { ok: false, removed: false, queue: [], v: 0 }); }
+  /**
+   * Stop the reply. Only ever called because you pressed Stop or Esc. Stop means stop: what was queued behind the
+   * reply does not go out on its own, it comes back to the message box (as in Claude Code), ready to send again.
+   */
+  interrupt() {
+    feature('stop_clicked');
+    const key = this.draftKey;
+    const shown = this.shown;
+    return this.via<StopReply | undefined>((sid) => api.pane!.interrupt(sid), (sid) => api.interrupt(sid), undefined).then((r) => {
+      if (r && this.shown === shown) this.setQueue(r.queue, r.v);
+      if (r?.returned?.length) returnDraft(key, joinReturned(r.returned));
+      return r;
+    });
+  }
+  set(key: string, value: unknown) { return this.via((sid) => api.pane!.set(sid, key, value), (sid) => api.set(key, value, sid), undefined); }
+  respond(id: number, answer: Answer) { return this.via((sid) => api.pane!.respond(sid, id, answer), (sid) => api.respond(id, answer, sid), undefined); }
+  queueAdd(text: string, images: ImageAttachment[]): Promise<QueueReply> {
+    return this.via((sid) => api.pane!.queue(sid, text, images), (sid) => api.queue(text, images, sid), { error: this.pane ? GONE : NOT_OPEN }, { error: STALE });
+  }
+  queueRemove(id: number): Promise<QueueReply> { return this.via((sid) => api.pane!.unqueue(sid, id), (sid) => api.unqueue(id, sid), { ok: false, removed: false, queue: [], v: 0 }); }
   queueMove(id: number, to: number): Promise<QueueReply> {
     const none: QueueReply = { ok: false, moved: false };
-    return this.via((sid) => api.pane!.requeue?.(sid, id, to) ?? Promise.resolve(none), () => api.requeue?.(id, to) ?? Promise.resolve(none), none);
+    return this.via((sid) => api.pane!.requeue?.(sid, id, to) ?? Promise.resolve(none), (sid) => api.requeue?.(id, to, sid) ?? Promise.resolve(none), none);
   }
-  context() { return this.via((sid) => api.pane!.context(sid), () => api.context(), null); }
+  context() { return this.via((sid) => api.pane!.context(sid), (sid) => api.context(sid), null); }
   remoteControl(on: boolean, name?: string): Promise<RemoteControlReply> {
     const none: RemoteControlReply = { ok: false, code: 'no-session' };
-    return this.via((sid) => api.pane?.remoteControl?.(sid, on, name) ?? Promise.resolve(none), () => api.remoteControl?.(on, name) ?? Promise.resolve(none), none);
+    return this.via((sid) => api.pane?.remoteControl?.(sid, on, name) ?? Promise.resolve(none), (sid) => api.remoteControl?.(on, name, sid) ?? Promise.resolve(none), none);
   }
-  stopTask(taskId: string) { return this.via((sid) => api.pane!.stopTask(sid, taskId), () => api.stopTask?.(taskId) ?? Promise.resolve({ ok: false }), { ok: false }); }
+  stopTask(taskId: string) { return this.via((sid) => api.pane!.stopTask(sid, taskId), (sid) => api.stopTask?.(taskId, sid) ?? Promise.resolve({ ok: false }), { ok: false }); }
   /** Context usage after a turn (or once it's available after a start: retry briefly). */
   fetchContext(tries = 0) {
     this.context().then((c) => {
@@ -430,19 +471,46 @@ export class Store {
   enqueue(text: string, images: ImageAttachment[]) {
     const temp = -(++this.qid);
     feature('message_queued');
+    const key = this.draftKey;
+    const shown = this.shown;
     this.setMeta({ queue: [...this.meta.queue, { id: temp, text, images }], sends: this.meta.sends + 1 });
+    const failed = (message?: string) => {
+      if (this.shown === shown) {
+        this.setMeta({ queue: this.meta.queue.filter((q) => q.id !== temp) });
+        if (message) this.addError(message);
+      }
+      returnDraft(key, { text, images }); // never queued: the words go back in the box, not lost
+    };
     this.queueAdd(text, images).then((r) => {
-      if (r?.error) { this.setMeta({ queue: this.meta.queue.filter((q) => q.id !== temp) }); this.addError(r.error); }
+      if (r?.error) failed(r.error);
       else this.setQueue(r?.queue, r?.v);
-    }).catch(() => this.setMeta({ queue: this.meta.queue.filter((q) => q.id !== temp) }));
+    }).catch(() => failed());
   }
   /** Send now. If Claude is mid-turn this steers: Claude Code folds it into the running turn. */
   dispatch(text: string, images: ImageAttachment[], steer = false, byYou = true) {
     this.setMeta({ lastPrompt: { text, images }, suggestion: null, sends: this.meta.sends + (byYou ? 1 : 0) });
     // The message's id is made here and sent along, so its bubble knows which saved message it is (Edit needs that).
     const id = crypto.randomUUID();
+    const key = this.draftKey;
+    const shown = this.shown;
     const item = this.addUser(text, images.length, steer, images.map((i) => ({ mediaType: i.mediaType, data: i.data })), id);
-    this.send(text, images, id).then((r) => { if (r?.error) { this.addError(r.error); item.unsent = true; this.touch(item); } });
+    const lost = (r: SendReply) => this.notSent(item, shown, key, r, images);
+    this.send(text, images, id).then((r) => { if (r?.error) lost(r); }, (err) => lost({ error: String((err as Error)?.message ?? err) }));
+  }
+  /**
+   * A message that never reached the chat (it did not open, another chat took the screen, or the engine turned it
+   * down): it was not said, so its bubble goes (there is nothing to edit or fork), the reason is shown, and the
+   * words and images go back in the message box to correct and send again.
+   */
+  private notSent(item: UserItem, shown: number, key: string | null, r: SendReply, images: ImageAttachment[]) {
+    if (this.shown === shown) {
+      if (this.items.includes(item)) { this.items = this.items.filter((it) => it !== item); this.notify(); }
+      // The engine already said why in the chat (an error event): said once.
+      const last = this.items.at(-1);
+      if (r.error && !(r.reported && last?.t === 'error' && last.message === r.error)) this.addError(r.error);
+    }
+    item.unsent = true;
+    returnDraft(key, { text: item.text, images });
   }
 
   // ---- Edit and resend ----
@@ -841,6 +909,8 @@ export class Store {
           peer: ev.origin === 'peer' ? String(ev.from ?? '') : undefined,
           senderTaskId: ev.origin === 'peer' && typeof ev.senderTaskId === 'string' ? ev.senderTaskId : undefined,
           peerAddr: ev.origin === 'peer' && typeof ev.fromAddr === 'string' && ev.fromAddr ? ev.fromAddr : undefined,
+          peerChat: ev.origin === 'peer' && typeof ev.fromChat === 'string' && ev.fromChat ? ev.fromChat : undefined,
+          peerEngine: ev.origin === 'peer' && typeof ev.fromEngine === 'string' && ev.fromEngine ? ev.fromEngine : undefined,
           // An OpenAI chat's history says which messages went into a reply that was already running.
           steered: ev.steered === true || undefined,
         });

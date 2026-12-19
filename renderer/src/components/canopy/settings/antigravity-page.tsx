@@ -28,6 +28,7 @@ import { AgyAccounts } from '../accounts-section';
 import { AntigravityLogo } from '../maker-logo';
 import { open, tilde } from './engine-pages';
 import { Button, Glances, Identity, Mark, Page, Refresh, Row, Section, Status, Switch, ToolHead, Value, type Glance } from './kit';
+import { systemWords } from '@/lib/platform';
 
 /** Where a glance jumps to: its section's id. */
 const SECTION = { account: 'agy-accounts', updates: 'agy-updates' } as const;
@@ -117,7 +118,7 @@ export function AgyBody({ data: d, act, part }: { data: AgyPageData; act: AgyPag
         <Row icon={<SquareTerminalIcon />} tint="gray" label="Installed at" detail={d.path ? tilde(d.path) : 'Not known'}>
           {d.path && <Value text={d.path} shown="Copy" mono={false} />}
         </Row>
-        <Row icon={<FolderIcon />} tint="blue" label="Antigravity folder" detail={folder} onClick={act.openFolder} opens="outside" action="Show in Finder" />
+        <Row icon={<FolderIcon />} tint="blue" label="Antigravity folder" detail={folder} onClick={act.openFolder} opens="outside" action={systemWords().showInFiles} />
       </Section>}
     </div>
   );

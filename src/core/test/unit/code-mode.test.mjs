@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, afterEach, test } from 'node:test';
 import { createFake, CAPABILITIES } from '../fake-query.mjs';
-import { core, sleep, watch, within } from '../helpers.mjs';
+import { core, sleep, watch, within, onlyOn } from '../helpers.mjs';
 
 const M = await core('code-mode.mjs');
 const R = await core('code-runner.mjs');
@@ -17,9 +17,11 @@ const S = await core('session.mjs');
 const missing = M.__missing ? `code-mode.mjs: ${M.__missing}` : R.__missing ? `code-runner.mjs: ${R.__missing}` : M.CODE_MISSING ? `Code Mode cannot load: ${M.CODE_MISSING}` : false;
 const noSession = missing || (S.__missing ? `session.mjs: ${S.__missing}` : false);
 // Without sandbox-exec (not macOS) the runner falls back to Node's permission model alone, which leaves the network open.
-const noSeatbelt = missing || (fs.existsSync('/usr/bin/sandbox-exec') ? false : 'sandbox-exec is not on this machine');
+const noSeatbelt = missing || onlyOn('darwin') || (fs.existsSync('/usr/bin/sandbox-exec') ? false : 'sandbox-exec is not on this machine');
 
-const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'canopy-unit-code-')));
+// .native: on Windows the temp folder can come as a short 8.3 name (RUNNER~1), and only the system's own answer gives
+// the long one that the code under test (fs.promises.realpath) sees.
+const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'canopy-unit-code-')));
 const work = path.join(root, 'work');
 const other = path.join(root, 'other');
 const outside = path.join(root, 'outside');
@@ -169,7 +171,11 @@ test('the sandbox has no files, no processes and no way to load code', { skip: m
   const { tries, sqlite, env } = JSON.parse(r.out);
   assert.deepEqual(tries, { import: 'ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING', builtin: 'ERR_ACCESS_DENIED', write: 'ERR_ACCESS_DENIED', spawn: 'ERR_ACCESS_DENIED', worker: 'ERR_ACCESS_DENIED', sqlite: 'TypeError' });
   assert.equal(sqlite, 'undefined');
-  assert.deepEqual(env, ['CANOPY_CODE_RUNNER', 'ELECTRON_RUN_AS_NODE'], 'none of the host environment is inherited');
+  // Windows: libuv puts back the variables a Windows program cannot start without (the system folder, the user's
+  // profile, PATH, TEMP), whatever environment it is given. They name places, never a secret, and Node's permission
+  // model keeps the script from reading or running anything there.
+  const windowsRequired = process.platform === 'win32' ? ['HOMEDRIVE', 'HOMEPATH', 'LOGONSERVER', 'PATH', 'SYSTEMDRIVE', 'SYSTEMROOT', 'TEMP', 'USERDOMAIN', 'USERNAME', 'USERPROFILE', 'WINDIR'] : [];
+  assert.deepEqual(env.filter((k) => !windowsRequired.includes(k.toUpperCase())), ['CANOPY_CODE_RUNNER', 'ELECTRON_RUN_AS_NODE'], 'none of the host environment is inherited');
 });
 
 // The kernel's own wall, tried without Node's: a program with every Node permission still reads nothing of the user's.
@@ -200,6 +206,41 @@ test('the sandbox has no network and cannot signal other processes', { skip: noS
   assert.deepEqual(JSON.parse(r.out), { fetch: 'fetch failed', kill: 'EPERM' });
 });
 
+// Off a Mac there is no seatbelt: a script runs only where Node's own permission model closes the network (Node 25+).
+const nodeWallOnly = missing || onlyOn('win32') || (M.codeSandbox?.() === 'node' ? false : 'only on a Node whose permission model closes the network');
+test('off a Mac, Node\'s permission model alone keeps the script off the network', { skip: nodeWallOnly }, async () => {
+  const r = await run(`
+    const tries = {};
+    try { await fetch('https://example.com'); tries.fetch = 'ALLOWED'; } catch (e) { tries.fetch = e.cause?.code || e.message; }
+    try { await new Promise((ok, no) => { const s = globalThis.process.getBuiltinModule('node:net').connect(443, 'example.com'); s.on('connect', () => { s.destroy(); ok(); }); s.on('error', no); }); tries.tcp = 'ALLOWED'; } catch (e) { tries.tcp = e.code; }
+    return tries;`);
+  assert.equal(r.ok, true, r.error);
+  assert.deepEqual(JSON.parse(r.out), { fetch: 'ERR_ACCESS_DENIED', tcp: 'ERR_ACCESS_DENIED' });
+});
+
+test('which walls a script runs in, by system; with none that close the network it does not run, and Code Mode says why', { skip: missing }, async () => {
+  assert.equal(M.permissionCoversNet('24.22.2'), false, 'Electron 45\'s Node');
+  assert.equal(M.permissionCoversNet('25.0.0'), true);
+  assert.equal(M.permissionCoversNet('26.13.0'), true);
+  assert.equal(M.codeSandbox({ platform: 'darwin', sandboxExec: true, node: '24.22.2' }), 'seatbelt');
+  assert.equal(M.codeSandbox({ platform: 'darwin', sandboxExec: false, node: '24.22.2' }), 'node', 'a Mac keeps what it always had');
+  assert.equal(M.codeSandbox({ platform: 'win32', sandboxExec: false, node: '24.22.2' }), null, 'Windows in Canopy today: no wall closes the network');
+  assert.equal(M.codeSandbox({ platform: 'win32', sandboxExec: false, node: '25.1.0' }), 'node');
+  assert.equal(M.codeSandbox({ platform: 'linux', sandboxExec: false, node: '24.0.0' }), null);
+
+  const windows = M.codeUnavailable({ platform: 'win32', sandbox: null });
+  assert.equal(windows, 'Code Mode isn’t available on Windows yet: Canopy can’t keep its scripts off the network there.');
+  assert.equal(M.codeUnavailable({ platform: 'win32', sandbox: 'node' }), null);
+  assert.equal(M.codeUnavailable({ platform: 'darwin', sandbox: 'seatbelt' }), null);
+  assert.equal(M.codeBlocked(new Set(M.CODE_CAPS), { unavailable: windows }), windows, 'the toggle says why, whatever Claude Code can do');
+  assert.equal(M.codeBlocked(null, { unavailable: windows }), windows);
+  assert.equal(M.codeBlocked(new Set(M.CODE_CAPS), { unavailable: null }), null);
+
+  // runScript refuses on its own too: nothing is started, whatever the caller did.
+  const r = await run('return 1', { platform: 'win32', sandboxExec: false, node: '24.22.2', execPath: path.join(root, 'must-not-start') });
+  assert.deepEqual([r.ok, r.reason, r.error], [false, 'crashed', windows]);
+});
+
 test('a script that never ends is stopped at the time limit, with its logs so far', { skip: missing }, async () => {
   // The limit runs from the call, the sandbox's start included: a busy Mac needs room to reach the script's first line.
   const started = Date.now();
@@ -215,7 +256,10 @@ test('a script that never ends is stopped at the time limit, with its logs so fa
 });
 
 // The host's timer dies with the host. This limit is the kernel's, so a spinning script cannot outlive a crashed Canopy.
-test('the kernel ends a script that burns more processor time than a run may', { skip: missing || !fs.existsSync('/bin/sh') }, async () => {
+// It is set through /bin/sh's ulimit, so it is the Mac's: on Windows, Node starts every child in a job object that
+// Windows closes when Canopy exits, so the script ends with it there.
+test('the kernel ends a script that burns more processor time than a run may', { skip: missing || onlyOn('darwin') }, async () => {
+  const started = Date.now();
   const r = await run('while (true) {}', { cpuSeconds: 1 });
   assert.deepEqual([r.ok, r.reason], [false, 'timeout']);
   assert.match(r.error, /more processor time than a run is allowed/);
@@ -457,7 +501,7 @@ test('read() goes through Claude Code\'s Read rules and stays inside the project
   assert.match(out.link, /is outside this project/, 'a symlink out of the project is not followed');
   assert.equal(out.missing, 'ERR No such file or folder: nope.txt');
   assert.match(out.denied, /^ERR Could not read denied\.txt: .*not allowed/);
-  assert.deepEqual(reads.map(([p]) => path.relative(root, p)), ['work/notes.txt', 'other/extra.md', 'work/denied.txt'], 'nothing outside reached Claude Code');
+  assert.deepEqual(reads.map(([p]) => path.relative(root, p)), [path.join('work', 'notes.txt'), path.join('other', 'extra.md'), path.join('work', 'denied.txt')], 'nothing outside reached Claude Code');
   assert.deepEqual(reads[0][1], { maxBytes: 1024 * 1024 });
   assert.deepEqual(rows().map((row) => [row.name, row.input.file_path, row.status]).slice(0, 3), [['Read', 'notes.txt', 'ok'], ['Read', path.join(other, 'extra.md'), 'ok'], ['Read', path.join(outside, 'secret.txt'), 'error']]);
 });
@@ -480,7 +524,7 @@ test('glob() and grep() see the project, skip node_modules and .git, and show as
   assert.deepEqual(out.ts, ['src/a.ts', 'src/deep/b.ts']);
   assert.deepEqual(out.any, ['src/a.ts', 'src/deep/b.ts'], 'a bare pattern matches at any depth');
   assert.deepEqual(out.inSrc, ['src/deep/b.ts'], 'paths come back ready for read()');
-  assert.deepEqual(out.added, [path.join(other, 'extra.md')]);
+  assert.deepEqual(out.added, [path.join(other, 'extra.md').split(path.sep).join('/')], 'another folder\'s files by their whole path, with / between folders');
   assert.deepEqual(out.all, ['denied.txt', 'notes.txt', 'src/a.ts', 'src/deep/b.ts'], 'no node_modules, no .git, no symlinks');
   assert.deepEqual(out.hits, [{ file: 'notes.txt', line: 2, text: 'the needle is here' }, { file: 'src/a.ts', line: 1, text: 'export const needle = 1;' }]);
   assert.deepEqual(out.onlyTs, [{ file: 'src/a.ts', line: 1, text: 'export const needle = 1;' }]);
@@ -847,4 +891,32 @@ test('without Code Mode a tool that happens to be named like its tool still asks
   const p = await w.waitFor('permission', { ms: 2000 });
   s.respond(p.id, { action: 'deny' });
   assert.equal((await pending).behavior, 'deny');
+});
+
+// ---------- paths on another computer ----------
+
+// On Windows realpath of \\host\share\x connects to that server and offers it the user's sign-in, so a script's path
+// is judged as written first. `platform` makes a Mac read //host/share as Windows does.
+test('inside: a path outside the folders, or on another computer, is refused before the disk is asked', { skip: missing }, async () => {
+  const touched = [];
+  const real = fs.promises.realpath;
+  fs.promises.realpath = async (p, ...rest) => { touched.push(String(p)); return real(p, ...rest); };
+  try {
+    const runs = new M.CodeRuns({ channel: {}, readFile: async () => null, roots: () => [work, other], emit: () => {}, platform: 'win32' });
+    touched.length = 0;
+    await assert.rejects(runs.inside('//attacker/share/x.md'), /is outside this project/);
+    await assert.rejects(runs.inside('\\\\attacker\\share\\x.md'), /is outside this project/);
+    await assert.rejects(runs.inside(path.join(outside, 'missing.txt')), /is outside this project/, 'outside, even when it does not exist');
+    assert.ok(!touched.some((p) => p.includes('attacker') || p.startsWith(outside)), `realpath saw only the roots: ${touched.join(', ')}`);
+    const ok = new M.CodeRuns({ channel: {}, readFile: async () => null, roots: () => [work, other], emit: () => {} });
+    assert.equal((await ok.inside('notes.txt')).first, true, 'a file in the project is still found');
+  } finally { fs.promises.realpath = real; }
+});
+
+test('inside: a real UNC path is refused without a network lookup', { skip: missing || onlyOn('win32') }, async () => {
+  const runs = new M.CodeRuns({ channel: {}, readFile: async () => null, roots: () => [work], emit: () => {} });
+  const t = Date.now();
+  await assert.rejects(runs.inside('\\\\canopy-test.invalid\\share\\x.md'), /is outside this project/);
+  await assert.rejects(runs.inside('\\\\?\\UNC\\canopy-test.invalid\\share\\x.md'), /is outside this project/);
+  assert.ok(Date.now() - t < 1000, 'answered at once');
 });

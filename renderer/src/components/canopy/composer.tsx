@@ -13,7 +13,8 @@ import { api, type ImageAttachment } from '@/lib/api';
 import { runCommand } from '@/lib/commands';
 import { ENGINES } from '@/lib/engine-registry';
 import { openForkChat } from '@/lib/fork-chat';
-import { drafts, draftFiles } from '@/lib/composer-drafts';
+import { DRAFT_RETURNED, drafts, draftFiles, takeReturnedImages, type DraftReturnedDetail } from '@/lib/composer-drafts';
+import type { MovePrefill } from '@/lib/move';
 import { draftAttachments } from '@/lib/draft-attachments';
 import { splitFiles, withFiles } from '@/lib/file-mentions';
 import { FileCard } from './file-card';
@@ -24,6 +25,7 @@ import { usePane } from '@/lib/pane';
 import { useHeld } from '@/lib/held';
 import { isPlan, keepPlanning } from '@/lib/plan';
 import { useChatTrouble } from '@/lib/signin';
+import { askSetup, useNeedsSetup } from '@/lib/setup';
 import { cn } from '@/lib/utils';
 import { AccountBlocker } from './account-prompt';
 import { ContextRing, Controls, MODES, setMode } from './controls';
@@ -495,6 +497,8 @@ export function Composer({ files, hero = false, placeholder, cwd }: { files: str
   const pane = usePane();
   const focusedRef = useRef(pane.focused);
   focusedRef.current = pane.focused;
+  const paneRef = useRef(pane);
+  paneRef.current = pane;
   // Each chat keeps its own draft (and it survives restarts): switching chats swaps what's in the box.
   const draftId = meta.fork?.draftId ?? meta.sessionId;
   const draftKey = draftId ? `s:${draftId}` : `new:${pane.draftCwd ?? cwd ?? ''}`;
@@ -514,6 +518,8 @@ export function Composer({ files, hero = false, placeholder, cwd }: { files: str
   useEffect(() => { draftFiles.set(keyRef.current, fileCards); }, [fileCards]); // eslint-disable-line react-hooks/exhaustive-deps
   const attachFiles = (paths: string[]) => { if (paths.length) setFileCards((cur) => [...cur, ...paths.filter((p) => !cur.includes(p))]); };
   const keyRef = useRef(draftKey);
+  // The store sends from this box: a message that can't be sent comes back to this draft (lib/composer-drafts returnDraft).
+  useLayoutEffect(() => { store.draftKey = draftKey; }, [store, draftKey]);
   const prevShown = useRef(store.shown);
   // Attached images are part of the draft too, kept in IndexedDB (they can be megabytes). They load async, so a
   // key's images are only saved once its load has landed (loadedKey): saving the empty box first would wipe them.
@@ -532,7 +538,13 @@ export function Composer({ files, hero = false, placeholder, cwd }: { files: str
       setImages((cur) => [...saved, ...cur]); // always a new list, so the save below runs for the merged result
     });
   }, []);
-  useEffect(() => { loadImages(keyRef.current, keyRef.current); }, [loadImages]);
+  // Images that came back to this draft while its box was not on screen (a stopped chat's queue, a send that failed).
+  const takeBackImages = useCallback((key: string) => {
+    const back = takeReturnedImages(key);
+    if (!back.length) return;
+    setImages((cur) => [...back, ...cur.filter((im) => !back.some((b) => b.data === im.data))]);
+  }, []);
+  useEffect(() => { loadImages(keyRef.current, keyRef.current); takeBackImages(keyRef.current); }, [loadImages, takeBackImages]);
   useEffect(() => {
     const prev = keyRef.current;
     const wasShown = prevShown.current;
@@ -567,6 +579,7 @@ export function Composer({ files, hero = false, placeholder, cwd }: { files: str
       setImages([]);
       loadedKey.current = null;
       loadImages(draftKey, draftKey);
+      takeBackImages(draftKey);
     }
   }, [draftKey, store.shown]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { drafts.set(keyRef.current, text); }, [text]);
@@ -639,11 +652,19 @@ export function Composer({ files, hero = false, placeholder, cwd }: { files: str
   }, [pane.multi, pane.focused]);
   useEffect(() => {
     const onFocus = () => { if (focusedRef.current) ta.current?.focus(); };
-    const onPrefill = (e: Event) => { if (!focusedRef.current) return; const t = (e as CustomEvent<string>).detail; setText(t); updateAcRef.current(t, t.length); ta.current?.focus(); };
-    // A queued message taken back to edit: it goes first, and anything already typed or attached stays after it.
-    const onEditQueued = (e: Event) => {
-      if (!focusedRef.current) return;
-      const q = (e as CustomEvent<QueuedMessage>).detail;
+    // A move's prefill names its box (lib/move.ts): this pane's, or the main view's (no pane). Any other is for the
+    // box that has focus.
+    const onPrefill = (e: Event) => {
+      const d = (e as CustomEvent<string | MovePrefill>).detail;
+      const forMe = typeof d === 'string' ? focusedRef.current : !!d && typeof d.text === 'string' && (d.pane ?? null) === (paneRef.current.multi ? paneRef.current.paneKey ?? null : null);
+      if (!forMe) return;
+      const t = typeof d === 'string' ? d : d.text;
+      setText(t); updateAcRef.current(t, t.length);
+      if (focusedRef.current) ta.current?.focus();
+    };
+    // A message back in the box (a queued one taken back to edit, one that could not be sent, the queue of a reply
+    // you stopped): it goes first, and anything already typed or attached stays after it.
+    const putBack = (q: { text: string; images: ImageAttachment[] }) => {
       const back = splitFiles(q.text);
       const end = back.text.length;
       hist.current = null;
@@ -651,14 +672,24 @@ export function Composer({ files, hero = false, placeholder, cwd }: { files: str
       attachFiles(back.files);
       if (q.images.length) setImages((cur) => [...q.images, ...cur]);
       setAc(null);
-      requestAnimationFrame(() => { ta.current?.focus(); ta.current?.setSelectionRange(end, end); });
+      requestAnimationFrame(() => { if (focusedRef.current) { ta.current?.focus(); ta.current?.setSelectionRange(end, end); } });
+    };
+    const onEditQueued = (e: Event) => { if (focusedRef.current) putBack((e as CustomEvent<QueuedMessage>).detail); };
+    // Only the box showing that chat's draft takes it (one box per draft: the first to answer).
+    const onReturned = (e: Event) => {
+      const d = (e as CustomEvent<DraftReturnedDetail>).detail;
+      if (!d || d.taken || d.key !== keyRef.current) return;
+      d.taken = true;
+      putBack(d);
     };
     window.addEventListener('canopy:focus-composer', onFocus);
     window.addEventListener('canopy:prefill', onPrefill);
     window.addEventListener('canopy:edit-queued', onEditQueued);
+    window.addEventListener(DRAFT_RETURNED, onReturned);
     return () => {
       window.removeEventListener('canopy:focus-composer', onFocus); window.removeEventListener('canopy:prefill', onPrefill);
       window.removeEventListener('canopy:edit-queued', onEditQueued);
+      window.removeEventListener(DRAFT_RETURNED, onReturned);
     };
   }, []);
 
@@ -674,7 +705,9 @@ export function Composer({ files, hero = false, placeholder, cwd }: { files: str
   const hasContent = text.trim().length > 0 || images.length > 0 || pastes.length > 0 || fileCards.length > 0;
   const stopMode = meta.busy && !hasContent;
   // This chat's account needs you (signed out, say): the row above the box says so, and nothing is sent meanwhile.
-  const blocked = !!useChatTrouble().trouble;
+  // Or nothing can answer at all yet (no AI installed or signed in): sending brings back the setup dialog.
+  const setupNeeded = useNeedsSetup();
+  const blocked = !!useChatTrouble().trouble || setupNeeded;
   const held = blocked && !text.trim().startsWith('/'); // a command of Canopy's own (/login, /model…) still runs
   // Another app has this chat open (lib/held): it can be read here, and one line stands where the box would be.
   const elsewhere = useHeld(meta.engine === 'codex' ? meta.sessionId : null);
@@ -687,7 +720,7 @@ export function Composer({ files, hero = false, placeholder, cwd }: { files: str
   /** Enter sends (queued while Claude works). ⌘Enter while Claude works steers: it goes in right now, mid-turn. */
   function send(steer = false) {
     if (!hasContent) return;
-    if (held) return; // what you typed stays, and goes once the account works again
+    if (held) { if (setupNeeded) askSetup(); return; } // what you typed stays, and goes once the account works again
     const btw = /^\/btw(?:\s+([\s\S]*))?$/i.exec(text.trim());
     if (btw) {
       const question = btw[1]?.trim();
@@ -706,7 +739,7 @@ export function Composer({ files, hero = false, placeholder, cwd }: { files: str
       setText(''); setAc(null);
       return;
     }
-    if (blocked) return; // not one of Canopy's own after all: it would go to Claude Code, so it waits too
+    if (blocked) { if (setupNeeded) askSetup(); return; } // not one of Canopy's own after all: it would go to Claude Code, so it waits too
     if (cmd) feature('slash_command');
     const typed = /^\/plan\s+/i.test(text.trim()) ? text.trim().replace(/^\/plan\s+/i, '') : text;
     // Long pastes go in full, after what you typed (what you typed usually introduces them: "fix this:").
@@ -972,7 +1005,7 @@ export function Composer({ files, hero = false, placeholder, cwd }: { files: str
           <button
             type="button"
             data-slot="composer-submit"
-            className={cn('press ml-1 flex size-8 shrink-0 items-center justify-center rounded-full',
+            className={cn('press ml-1 flex size-8 shrink-0 items-center justify-center rounded-full @max-[260px]/toolbar:ml-0',
               stopMode ? 'bg-foreground text-background hover:bg-foreground/85'
                 : hasContent && !held ? 'bg-primary text-primary-foreground hover:bg-primary/90' : 'bg-foreground/[0.06] text-faint')}
             disabled={stopMode ? false : !hasContent || held}
@@ -989,7 +1022,7 @@ export function Composer({ files, hero = false, placeholder, cwd }: { files: str
   );
   // Centre on the reading column, with the box extending 16px past the transcript on either side.
   return (
-    <div data-pad className={cn('mx-auto w-full max-w-[calc(var(--col)+80px)] shrink-0 px-6', compact ? 'pb-4' : !hero && 'pb-6')}>
+    <div data-pad className={cn('mx-auto w-full max-w-[calc(var(--col)+80px)] shrink-0 px-6', compact ? 'pb-4' : '@max-[320px]/main:px-3', !compact && !hero && 'pb-6')}>
       {meta.fork && <button type="button" onClick={() => openForkChat(meta.fork!.cwd, meta.fork!.from, pane.paneKey)}
         className="mb-1.5 block max-w-full truncate px-1 text-small text-muted-foreground hover:text-foreground hover:underline">Forked from {meta.fork.title}</button>}
       {/* Approvals first, so the queue always sits directly on the composer it is docked to. */}
@@ -1004,7 +1037,7 @@ export function Composer({ files, hero = false, placeholder, cwd }: { files: str
       <div
         ref={box}
         data-drag={drag || undefined}
-        className={cn('composer-box relative z-[1] cursor-text rounded-[22px] border border-black/[0.06] bg-card shadow-[0_6px_28px_-6px_rgb(0_0_0/0.10)] has-[textarea:focus]:shadow-[0_8px_32px_-6px_rgb(0_0_0/0.14)]',
+        className={cn('composer-box @container/toolbar relative z-[1] cursor-text rounded-[22px] border border-black/[0.06] bg-card shadow-[0_6px_28px_-6px_rgb(0_0_0/0.10)] has-[textarea:focus]:shadow-[0_8px_32px_-6px_rgb(0_0_0/0.14)]',
           'dark:border-white/[0.07] dark:bg-[oklch(0.27_0_0)] dark:shadow-[0_8px_30px_-8px_rgb(0_0_0/0.5)]')}
         onMouseDown={(e) => { if (e.target === e.currentTarget) { e.preventDefault(); ta.current?.focus(); } }}
       >
@@ -1027,7 +1060,7 @@ export function Composer({ files, hero = false, placeholder, cwd }: { files: str
           <div className="@container/box flex cursor-default items-end gap-1 px-2">
             <div className="flex h-12 shrink-0 items-center">{addButton}</div>
             {field}
-            <div className="flex h-12 shrink-0 items-center gap-1">
+            <div className="flex h-12 min-w-0 items-center gap-1">
               <Controls part="mode" />
               <ContextRing pct={meta.ctx} used={meta.ctxTokens} max={meta.ctxMax} />
               <Controls part="model" />
@@ -1037,10 +1070,10 @@ export function Composer({ files, hero = false, placeholder, cwd }: { files: str
         ) : (
           <>
             {field}
-            <div className="flex h-13 cursor-default items-center gap-1 px-3 pb-3">
+            <div className="composer-toolbar flex h-13 cursor-default items-center gap-1 px-3 pb-3 @max-[260px]/toolbar:gap-0.5 @max-[260px]/toolbar:px-1">
               {addButton}
               <Controls part="mode" />
-              <div className="flex-1" />
+              <div aria-hidden className="flex-1 @max-[200px]/toolbar:hidden" />
               {/* A chat that has not started has no context worth reading yet. */}
               {!hero && <ContextRing pct={meta.ctx} used={meta.ctxTokens} max={meta.ctxMax} />}
               <Controls part="model" />

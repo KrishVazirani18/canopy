@@ -10,7 +10,8 @@ import { after, test } from 'node:test';
 import { Accounts } from '../../accounts.mjs';
 import { claudeAccounts } from '../../accounts-claude.mjs';
 import { codexAccounts } from '../../accounts-codex.mjs';
-import { registerSignIn } from '../../../signin-ipc.mjs';
+import { registerSignIn, sweepSignInScripts } from '../../../signin-ipc.mjs';
+import { assertMode } from '../modes.mjs';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'canopy-unit-signin-ipc-'));
 after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -69,11 +70,12 @@ function wire({ state = saved(), answer = IN, codex = null, tool: where, ...host
     send: (channel, ...args) => sent.push([channel, ...args]),
     sessions: () => chats,
     recheck: async () => { box.envChecks += 1; },
-    openFile: async (file) => { opened.push({ file, text: fs.readFileSync(file, 'utf8'), mode: fs.statSync(file).mode & 0o777, dirMode: fs.statSync(path.dirname(file)).mode & 0o777 }); return host.openError ?? ''; },
+    openFile: async (file) => { opened.push({ file, text: fs.readFileSync(file, 'utf8') }); return host.openError ?? ''; },
     tmp: () => root,
     onFocus: (fn) => { host.hooks && (host.hooks.focus = fn); }, onPageGone: (fn) => { host.hooks && (host.hooks.gone = fn); },
     log: (m) => logs.push(m), now: () => clock.t,
     ask: async () => { box.asked += 1; return typeof box.answer === 'function' ? box.answer() : box.answer; },
+    platform: 'darwin', // the Mac's Terminal script on any computer; the Windows one is tested on its own
     ...host.extra,
   });
   const call = (channel, ...args) => channels.get(channel)(...args);
@@ -314,10 +316,12 @@ test('Open in Terminal instead: a script only this user can read, with no token 
   assert.deepEqual(await call('signin:terminal', r.id), { ok: true });
   assert.deepEqual(term.last.kills, ['SIGHUP']);
   assert.equal(opened.length, 1);
-  const { file, text, mode, dirMode } = opened[0];
-  assert.equal(path.basename(file), 'Sign in to Claude Code.command');
+  const { file, text } = opened[0];
   assert.ok(path.dirname(file).startsWith(path.join(root, 'canopy-signin-')));
-  assert.deepEqual([mode, dirMode], [0o700, 0o700]);
+  // Only this user can read it (../modes.mjs: Windows has no modes, and %TEMP% is under the user's own profile).
+  assertMode(file, 0o700);
+  assertMode(path.dirname(file), 0o700);
+  assert.equal(path.basename(file), 'Sign in to Claude Code.command');
   assert.ok(text.startsWith('#!/bin/sh\n') && text.includes("exec '/opt/fake/claude' 'auth' 'login' '--email' 'me@example.com'"));
   assert.ok(!text.includes('sk-shell-key-0001') && !text.includes('shell-oauth-token-0003'));
   assert.equal(states().at(-1).phase, 'terminal');
@@ -336,11 +340,80 @@ test('Open in Terminal instead: a script only this user can read, with no token 
   const r2 = await b.call('signin:begin', { engine: 'claude', accountId: 'claude-default' });
   await b.call('signin:attach', r2.id, 80, 24);
   assert.deepEqual(await b.call('signin:terminal', r2.id), { ok: false, message: 'Terminal couldn’t be opened.' });
+  assert.ok(b.logs.some((m) => m.startsWith('Terminal did not open: No application knows')), 'the log names Terminal');
   assert.equal(b.states().at(-1).phase, 'running');
   assert.deepEqual(b.term.last.kills, []);
   b.signIn.stop();
   await until(() => !fs.existsSync(path.dirname(b.opened[0].file)), 'the unused script to be deleted');
   assert.deepEqual(b.term.last.kills, ['SIGHUP'], 'quitting stops a sign-in that is still running');
+});
+
+test('on Windows the batch file is never deleted from under the console: no timer, not on quitting; it deletes itself', async () => {
+  // cmd reopens a batch file for every line, and a browser sign-in can take minutes: deleting it after a minute
+  // would end the console with "The batch file cannot be found." before a failure could be read.
+  const delays = [];
+  const real = globalThis.setTimeout;
+  globalThis.setTimeout = (fn, ms, ...rest) => { delays.push(ms); return real(fn, ms, ...rest); };
+  let a;
+  try {
+    a = wire({ state: saved('signed-out'), answer: OUT, extra: { platform: 'win32' } });
+    const r = await a.call('signin:begin', { engine: 'claude', accountId: 'claude-default' });
+    await a.call('signin:attach', r.id, 80, 24);
+    delays.length = 0;
+    assert.deepEqual(await a.call('signin:terminal', r.id), { ok: true });
+  } finally { globalThis.setTimeout = real; }
+  assert.ok(!delays.some((ms) => ms >= 60_000), `a deletion was scheduled: ${delays}`);
+  const { file, text } = a.opened[0];
+  assert.equal(path.basename(file), 'Sign in to Claude Code.cmd');
+  assert.ok(text.startsWith('@echo off\r\nchcp 65001 >nul\r\n'), 'read as UTF-8');
+  const lines = text.split('\r\n');
+  assert.ok(lines.includes('set "ANTHROPIC_API_KEY="') && lines.includes('set "CLAUDE_CODE_OAUTH_TOKEN="'), 'the login variables are cleared');
+  assert.ok(lines.includes('"/opt/fake/claude" "auth" "login" "--email" "me@example.com"'));
+  assert.ok(!text.includes('sk-shell-key-0001') && !text.includes('shell-oauth-token-0003'), 'no token in it');
+  assert.equal(text.split('\r\n').at(-2), 'cd /d "%~dp0.." & (goto) 2>nul & del "%~f0" & rmdir "%~dp0" 2>nul', 'its own last line deletes it');
+  a.signIn.stop();
+  await tick(20);
+  assert.ok(fs.existsSync(file), 'quitting Canopy leaves it to the console still reading it');
+  fs.rmSync(path.dirname(file), { recursive: true, force: true });
+
+  // It never opened: nothing reads it, so it goes at once, and the message names a command window.
+  const b = wire({ state: saved('signed-out'), openError: 'no', extra: { platform: 'win32' } });
+  const r2 = await b.call('signin:begin', { engine: 'claude', accountId: 'claude-default' });
+  await b.call('signin:attach', r2.id, 80, 24);
+  assert.deepEqual(await b.call('signin:terminal', r2.id), { ok: false, message: 'A command window couldn’t be opened.' });
+  assert.ok(b.logs.some((m) => m.startsWith('A command window did not open: no')), 'the log names a command window, not Terminal');
+  await until(() => !fs.existsSync(path.dirname(b.opened[0].file)), 'the unused script to be deleted');
+  b.signIn.stop();
+});
+
+test('on Windows each start removes sign-in folders a closed console left over a day ago; a Mac sweeps nothing', async () => {
+  const day = 24 * 3600_000;
+  const lay = () => {
+    const tmp = dir();
+    const made = (name, ageMs, file = 'Sign in to Claude Code.cmd') => {
+      const d = path.join(tmp, name); fs.mkdirSync(d); if (file) fs.writeFileSync(path.join(d, file), '@echo off\r\n');
+      const t = new Date(Date.now() - ageMs); fs.utimesSync(d, t, t); return d;
+    };
+    return { tmp, old: made('canopy-signin-old1', 2 * day), fresh: made('canopy-signin-new1', 60_000), other: made('someone-else', 3 * day) };
+  };
+  const a = lay();
+  assert.deepEqual(await sweepSignInScripts(a.tmp), [a.old]);
+  assert.ok(!fs.existsSync(a.old), 'a day old: removed');
+  assert.ok(fs.existsSync(a.fresh), 'a console may still be reading a recent one');
+  assert.ok(fs.existsSync(a.other), 'only Canopy\'s own folders');
+  assert.deepEqual(await sweepSignInScripts(path.join(root, 'not-there')), [], 'a missing folder is nothing to do');
+  assert.deepEqual(await sweepSignInScripts(undefined), []);
+
+  const w = lay();
+  const win = wire({ extra: { platform: 'win32', tmp: () => w.tmp, now: () => Date.now() } });
+  await until(() => !fs.existsSync(w.old), 'the old sign-in folder to be removed on start');
+  assert.ok(fs.existsSync(w.fresh) && fs.existsSync(w.other));
+  win.signIn.stop();
+  const m = lay();
+  const mac = wire({ extra: { tmp: () => m.tmp, now: () => Date.now() } });
+  await tick(30);
+  assert.ok(fs.existsSync(m.old), 'a Mac deletes its script a minute after Terminal opens it: nothing to sweep');
+  mac.signIn.stop();
 });
 
 test('the main process can sign in to a folder that is not listed yet, and is told how it ended', async () => {

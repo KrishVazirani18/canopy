@@ -13,6 +13,8 @@ import { ContextMeter, chatFacts, useChatTotals } from './chat-vitals';
 import { structuredPatch } from 'diff';
 import { EDIT_TOOLS, editStats } from './tool-details';
 import { ENGINES } from '@/lib/engine-registry';
+import { useChatTrouble } from '@/lib/signin';
+import type { Account } from '@/lib/api';
 import { diffRows } from '@/lib/engine-rules';
 
 /** Edits that landed, at any depth (subagents included). Running, waiting-for-approval and failed
@@ -51,7 +53,15 @@ function structureRev(items: Item[]) {
   return n;
 }
 
-/** Stats: the chat menu's view, given room. How full the chat is, then what it has done, in plain lines. */
+const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+/** How the chat's account is paid for, in a few quiet words: a key is billed per use, a plan says which. */
+function accountDetail(a: Account): string {
+  if (a.kind === 'key') return a.label.startsWith('API key') ? 'Billed per use' : `API key${a.keyHint ? ` ••••${a.keyHint}` : ''} · billed per use`;
+  const plan = a.plan && !a.label.toLowerCase().includes(a.plan.toLowerCase()) ? `${cap(a.plan)} plan` : null;
+  return [plan, a.email && a.email !== a.label ? a.email : null].filter(Boolean).join(' · ');
+}
+
+/** Stats: the chat menu's view, given room. How full the chat is, the account it runs on, then what it has done. */
 function Stats() {
   const { meta, items } = useStore();
   const rev = structureRev(items);
@@ -60,7 +70,16 @@ function Stats() {
   let add = 0, del = 0;
   for (const [, f] of files) { add += f.add; del += f.del; }
   const totals = useChatTotals();
+  // The account this chat runs on: a chat keeps the one it started on, whatever new chats use now.
+  const { account } = useChatTrouble();
   const facts = chatFacts(totals, items.filter((i) => i.t === 'user').length, { n: files.length, add, del });
+  if (account) {
+    const detail = accountDetail(account);
+    facts.unshift({ key: 'a', text: <span className="flex min-w-0 flex-col" title={[account.label, detail].filter(Boolean).join(' · ')}>
+      <span className="truncate">Using <b>{account.label}</b></span>
+      {detail && <span className="truncate text-small text-faint">{detail}</span>}
+    </span> });
+  }
   const hasCtx = meta.ctxTokens != null && !!meta.ctxMax;
   return (
     <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">

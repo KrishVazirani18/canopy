@@ -2,7 +2,7 @@
 // toast when an update just went in. The words are in app-update-words.ts.
 import { useSyncExternalStore } from 'react';
 import { toast } from 'sonner';
-import { api, type AppUpdateStatus } from './api';
+import { api, type AppUpdateStatus, type PendingWork } from './api';
 import { updateToast } from './app-update-words';
 import { hasPendingReleaseWelcome, rememberReleaseWelcome, startReleaseWelcome, WHATS_NEW_VERSION, whatsNewSeen } from './new-look';
 
@@ -48,18 +48,35 @@ export function useAppUpdate(): AppUpdateStatus | null {
   return useSyncExternalStore((cb) => { subs.add(cb); return () => { subs.delete(cb); }; }, () => status);
 }
 
+// What a restart would cut off, as main counts it (working, waiting on you, helpers, queued follow-ups): the Update
+// ready card and "Update required" show this, and main alone decides when a restart may go.
+const NOTHING: PendingWork = { chats: [], working: 0, waiting: 0, queued: 0, helpers: 0, count: 0 };
+let pending: PendingWork = NOTHING;
+const pendingSubs = new Set<() => void>();
+function setPending(next: PendingWork | { error: string } | null | undefined) {
+  if (!next || !('chats' in next) || !Array.isArray(next.chats)) return;
+  pending = next;
+  for (const f of pendingSubs) f();
+}
+export function usePendingWork(): PendingWork {
+  return useSyncExternalStore((cb) => { pendingSubs.add(cb); return () => { pendingSubs.delete(cb); }; }, () => pending);
+}
+
 /** Load the status and follow its changes. */
 export function startAppUpdate(): () => void {
+  api.pendingWork?.().then(setPending).catch(() => {});
+  const offPending = api.onPendingWork?.(setPending) ?? (() => {});
   // Tolerates a bridge without the updater (an older main, or the UI harness): nothing to follow then.
-  if (typeof api.appUpdate?.status !== 'function') return () => {};
+  if (typeof api.appUpdate?.status !== 'function') return offPending;
   api.appUpdate.status().then(set).catch(() => {});
-  return typeof api.appUpdate.onStatus === 'function' ? api.appUpdate.onStatus(set) : () => {};
+  const off = typeof api.appUpdate.onStatus === 'function' ? api.appUpdate.onStatus(set) : () => {};
+  return () => { off(); offPending(); };
 }
 
 export const appUpdate = {
   check: () => api.appUpdate?.check?.().then(set).catch(() => {}) ?? Promise.resolve(),
   download: () => api.appUpdate?.download?.().then(set).catch(() => {}) ?? Promise.resolve(),
   setAuto: (on: boolean) => api.appUpdate?.setAuto?.(on).then(set).catch(() => {}) ?? Promise.resolve(),
-  installRequired: () => api.appUpdate?.installRequired?.().then(set).catch(() => {}) ?? Promise.resolve(),
+  installRequired: (opts?: { retry?: boolean }) => api.appUpdate?.installRequired?.(opts).then(set).catch(() => {}) ?? Promise.resolve(),
   cancelRequired: () => api.appUpdate?.cancelRequired?.().then(set).catch(() => {}) ?? Promise.resolve(),
 };

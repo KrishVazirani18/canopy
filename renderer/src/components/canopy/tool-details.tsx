@@ -15,7 +15,7 @@ import { diffStats } from '@/lib/engine-rules';
 import { computerUseAction, isComputerUse } from '@/lib/computer-use';
 import { api } from '@/lib/api';
 import { ImageViewer, type Thumb } from './message-images';
-import { SEND_TOOL, chatName } from './chat-text';
+import { MESSAGE_CHAT_TOOL, SEND_TOOL, chatName } from './chat-text';
 
 const MAX = 12000;
 export const clip = (s: string, n = MAX) => (s.length > n ? `${s.slice(0, n)}\n… ${(s.length - n).toLocaleString()} more characters not shown` : s);
@@ -147,6 +147,7 @@ export function toolSummary(name: string, i: Record<string, unknown>): string {
     case RECALL_TOOL: return str(i.query).trim();
     case FORGET_TOOL: return str(i.note).trim();
     case SEND_TOOL: return str(i.summary).trim();
+    case MESSAGE_CHAT_TOOL: return str(i.chat).trim();
     case SHOW_FILE_TOOL: return [shownName(i), typeof i.page === 'number' ? `page ${i.page}` : ''].filter(Boolean).join('  ');
     case LOOK_TOOL: return [lookAt(i), !i.window && typeof i.width === 'number' ? `${i.width} wide` : '', i.fullPage === true ? 'full page' : ''].filter(Boolean).join('  ');
     default: {
@@ -193,6 +194,7 @@ export function toolTitle(name: string, i: Record<string, unknown>): string {
     case RECALL_TOOL: return 'Check memory';
     case FORGET_TOOL: return 'Remove from memory';
     case SEND_TOOL: return str(i.message).trim() ? `Message ${chatName(i.to)}` : `Wait for ${chatName(i.to)}`;
+    case MESSAGE_CHAT_TOOL: return 'Message another chat';
     default: {
       if (name.startsWith('mcp__')) { const m = mcpInfo(name, i); return `${m.app} · ${m.action}`; }
       return sentence(name);
@@ -229,6 +231,7 @@ export function toolActivity(name: string, i: Record<string, unknown>): string {
     case RECALL_TOOL: return 'Checking memory';
     case FORGET_TOOL: return 'Removing from memory';
     case SEND_TOOL: return `Messaging ${chatName(i.to)}`;
+    case MESSAGE_CHAT_TOOL: return 'Messaging another chat';
     default: {
       if (name.startsWith('mcp__')) { const m = mcpInfo(name, i); return `${m.app} · ${m.action}`; }
       return 'Working';

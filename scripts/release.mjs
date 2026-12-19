@@ -26,13 +26,18 @@
 //
 // Other options: --arch arm64 (Apple silicon only), --out <folder>, --skip-tests, --previous-feed <file or address>
 // (where to read the release before from; the default is the published feed).
+//
+// Windows is a second step, on a Windows machine: once this release is published, the release-windows workflow
+// (.github/workflows/release-windows.yml, scripts/release-windows.mjs) builds the Windows app and installer, adds them
+// to the same release, and puts their entry into its latest.json (withWindows). Until then the feed keeps the Windows
+// entry of the release before (makeFeed's `windows`), so Windows PCs stay on the version they have.
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DMG_NAME, FEED_NAME, PRODUCT_NAME, RELEASE_REPO, UPDATE_ARCHES, downloadUrl, feedUrl, zipName, zipUrl } from '../src/app-info.mjs';
+import { DMG_NAME, FEED_NAME, PRODUCT_NAME, RELEASE_REPO, UPDATE_ARCHES, WINDOWS_ARCHES, downloadUrl, feedUrl, winZipUrl, zipName, zipUrl } from '../src/app-info.mjs';
 import { parseFeed } from '../src/core/app-update.mjs';
 import { compareVersions } from '../src/core/upkeep.mjs';
 import { readBuildFile } from '../src/build-config.mjs';
@@ -75,8 +80,11 @@ export function draftNotes(subjects) {
   return parts.join('\n\n') || 'Small fixes and improvements.';
 }
 
-/** The feed for a release. `previous`: the feed of the release before (or null), whose floor is carried over. */
-export function makeFeed({ version, notes, zip, zips, required, previous, repo }) {
+/**
+ * The feed for a release. `previous`: the feed of the release before (or null), whose floor is carried over.
+ * `windows`: the Windows entry to keep (the release before's, until this release's Windows app is added).
+ */
+export function makeFeed({ version, notes, zip, zips, required, previous, repo, windows }) {
   const floor = required ? { minVersion: version, minMessage: required }
     : previous?.minVersion ? { minVersion: previous.minVersion, minMessage: previous.minMessage || null }
     : { minVersion: null, minMessage: null };
@@ -84,7 +92,48 @@ export function makeFeed({ version, notes, zip, zips, required, previous, repo }
   const perMac = zips && Object.keys(zips).length
     ? { zips: Object.fromEntries(Object.entries(zips).map(([arch, z]) => [arch, { url: zipUrl(version, repo, arch), sha256: z.sha256, size: z.size }])) }
     : {};
-  return { version, notes: notes.slice(0, 4000), zipUrl: zipUrl(version, repo), zipSha256: zip.sha256, zipSize: zip.size, ...perMac, ...floor, publishedAt: new Date().toISOString() };
+  return { version, notes: notes.slice(0, 4000), zipUrl: zipUrl(version, repo), zipSha256: zip.sha256, zipSize: zip.size, ...perMac, ...floor, ...(windows && { windows }), publishedAt: new Date().toISOString() };
+}
+
+/**
+ * A feed's Windows entry, checked: { version, minVersion?, minMessage?, x64?: { url, sha256, size }, arm64? }, or null
+ * when there is none or it is not whole. It is a key of its own: the Canopy for Mac already in the field reads zipUrl
+ * and zips[arch] and never looks at it. Its floor (minVersion, minMessage) is its own, set when a Windows app was added
+ * (withWindows), and kept as it is when a Mac release carries the entry over: a Mac release's "required" asks nothing
+ * of Windows until that release's Windows app is there to take.
+ */
+export function windowsEntry(feed) {
+  const w = feed && typeof feed === 'object' ? feed.windows : null;
+  if (!w || typeof w !== 'object' || typeof w.version !== 'string' || !VERSION.test(w.version)) return null;
+  const builds = {};
+  for (const arch of WINDOWS_ARCHES) {
+    const b = w[arch];
+    if (b && typeof b.url === 'string' && /^https:\/\//.test(b.url) && /^[0-9a-f]{64}$/.test(String(b.sha256)) && Number.isSafeInteger(b.size) && b.size > 0) builds[arch] = { url: b.url, sha256: b.sha256, size: b.size };
+  }
+  if (!Object.keys(builds).length) return null;
+  const floor = typeof w.minVersion === 'string' && VERSION.test(w.minVersion) ? { minVersion: w.minVersion, minMessage: typeof w.minMessage === 'string' ? w.minMessage : null } : {};
+  return { version: w.version, ...floor, ...builds };
+}
+
+/**
+ * The feed with this release's Windows app in it: `builds` is { x64: { sha256, size }, arm64 }, the zips made by
+ * scripts/release-windows.mjs. The Windows app can be the feed's version or older (a Mac release went out and its
+ * Windows build is still to come), never newer: there would be no release for it.
+ *
+ * The entry's floor: when the Windows app is the feed's own version, the release's floor (its "required", or the one
+ * it carried over), since this is that release on Windows. When it is older, the floor the Windows entry already had,
+ * unchanged: the newer release's floor and words are about a version Windows cannot download.
+ */
+export function withWindows(feed, { version, builds, repo }) {
+  if (!VERSION.test(String(version))) throw new Error(`"${version}" is not a version like 0.1.0.`);
+  if (compareVersions(version, feed.version) === 1) throw new Error(`The feed is for ${feed.version}: it cannot offer Windows ${version}, which has no release yet.`);
+  const before = windowsEntry(feed);
+  const own = version === feed.version ? feed : before;
+  const entry = { version };
+  if (own?.minVersion && VERSION.test(own.minVersion)) Object.assign(entry, { minVersion: own.minVersion, minMessage: own.minMessage || null });
+  for (const arch of WINDOWS_ARCHES) if (builds[arch]) entry[arch] = { url: winZipUrl(version, repo, arch), sha256: builds[arch].sha256, size: builds[arch].size };
+  if (!windowsEntry({ windows: entry })) throw new Error('There is no whole Windows build to add to the feed.');
+  return { ...feed, windows: entry };
 }
 
 const sha256 = (file) => new Promise((resolve, reject) => {
@@ -103,9 +152,12 @@ async function previousFeed(from, { dryRun }) {
       if (!res.ok) throw new Error(`${where} answered ${res.status}`);
       text = await res.text();
     } else text = fs.readFileSync(path.resolve(where), 'utf8');
-    const feed = parseFeed(text, { feedUrl: /^https?:/.test(where) ? where : 'https://localhost/', sameFolder: !/^https:/.test(where) });
+    const feed = parseFeed(text, { feedUrl: /^https?:/.test(where) ? where : 'https://localhost/', sameFolder: !/^https:/.test(where), platform: 'darwin' });
     if (!feed) throw new Error(`${where} is not a feed`);
-    return feed;
+    // Its Windows entry is kept as it is, so Windows PCs stay on their version until this release's Windows app is added.
+    let windows = null;
+    try { windows = windowsEntry(JSON.parse(text)); } catch { /* none */ }
+    return { ...feed, windows };
   } catch (err) {
     // Not knowing the release before could drop a required update's floor: only a dry run goes on without it.
     if (!dryRun) throw new Error(`The feed of the release before could not be read (${err?.message ?? err}). Try again, or name it with --previous-feed.`);
@@ -287,8 +339,8 @@ async function main(argv) {
   const subjects = sh('git', ['log', '--no-merges', '--pretty=%s', ...(lastTag.ok ? [`${lastTag.out}..HEAD`] : ['-n', '200'])]).split('\n').filter(Boolean);
   const notesFile = option('--notes-file');
   const notes = notesFile ? fs.readFileSync(path.resolve(notesFile), 'utf8').trim() : lastTag.ok ? draftNotes(subjects) : 'The first release of Canopy.';
-  const feed = makeFeed({ version, notes, zip, zips, required, previous });
-  if (!parseFeed(JSON.stringify(feed))) throw new Error('The feed this would publish is not one Canopy accepts. Nothing was published.');
+  const feed = makeFeed({ version, notes, zip, zips, required, previous, windows: previous?.windows ?? null });
+  if (!parseFeed(JSON.stringify(feed), { platform: 'darwin' })) throw new Error('The feed this would publish is not one Canopy accepts. Nothing was published.');
   const feedFile = path.join(outDir, FEED_NAME);
   fs.writeFileSync(feedFile, `${JSON.stringify(feed, null, 2)}\n`);
   // Until Canopy is signed with a Developer ID, the release says how to open it the first time.
@@ -327,6 +379,7 @@ async function main(argv) {
   }
   log(`  published: https://github.com/${RELEASE_REPO}/releases/tag/${tag}`);
   log(`  download:  ${downloadUrl()}`);
+  log(`  Windows:   run the release-windows workflow for ${version} to add the Windows app (docs/RELEASING.md, "Windows")`);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

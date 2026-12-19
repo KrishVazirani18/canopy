@@ -1,7 +1,7 @@
 // The cards above your name in the sidebar: every one Canopy shows there ("Update ready", "GPT-6.2 is out", any later
 // one) is a SidebarCard, and SidebarCards stacks them.
 //
-//   One card    a big, plain, floating card: an icon on a small tile, a title, two lines that say what it is about,
+//   One card    a big, plain, floating card: an icon on a small tile, a title (up to two lines), two lines that say what it is about,
 //               and one full-width button. Its own rounded border and a soft shadow; nothing tinted. A card that can
 //               be put away has × in its corner, shown under the pointer.
 //   Several     a deck. The newest is in front; up to two more peek out above it, each a little narrower and dimmer,
@@ -34,7 +34,8 @@ export type SidebarCardSpec = {
   compact?: boolean;
 };
 
-const CARD_H = 152;
+// Room for a title on two lines and the two lines under it: a long title wraps instead of being cut off.
+const CARD_H = 160;
 const COMPACT_H = 44;
 const heightOf = (card: SidebarCardSpec) => (card.compact ? COMPACT_H : CARD_H);
 const PEEK = 10;        // how much of each card behind shows above the one in front
@@ -60,7 +61,7 @@ export function SidebarCard({ card, quiet = false }: { card: SidebarCardSpec; qu
       <div inert={quiet} className={cn('flex min-h-0 flex-1 flex-col transition-opacity duration-200', quiet && 'opacity-0')}>
         <div className="flex items-center gap-2.5">
           <span aria-hidden className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-foreground/[0.06] text-foreground/80">{card.icon}</span>
-          <div className="min-w-0 flex-1 truncate text-[15px] leading-5 font-medium text-foreground">{card.title}</div>
+          <div className="line-clamp-2 min-w-0 flex-1 text-[15px] leading-5 font-medium text-foreground">{card.title}</div>
           {card.link && (
             <button type="button" onClick={card.link.run} className="shrink-0 rounded text-small text-muted-foreground hover:text-foreground">{card.link.label}</button>
           )}

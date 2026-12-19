@@ -27,6 +27,7 @@ import { api, type AgyCloud } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { ProviderLogo } from './provider-logo';
 import { SheetTop, SignInTerminal, Step, sheetBox, sheetLink, sheetPrimary, sheetSecondary, sheetWell, type TermIO } from './signin-sheet';
+import { systemWords } from '@/lib/platform';
 
 const RUNS_HERE = 'Antigravity runs its own sign-in here. Canopy never sees your password.';
 
@@ -132,7 +133,7 @@ function CloudBody({ cloud }: { cloud: AgyCloud }) {
             <button type="button" disabled={!link} className={sheetLink} onClick={() => { if (link) window.open(link); }}>Open Page</button>
           </span>
         </Step>
-        <Step n={2} title="Pick your project below">Choose “Use a Google Cloud project”, then the project and Pay as you go. Arrow keys and Return.</Step>
+        <Step n={2} title="Pick your project below">Choose “Use a Google Cloud project”, then the project and Pay as you go. Arrow keys and {systemWords().enter}.</Step>
       </ol>
       <div className="mt-3.5 flex min-h-0 flex-col">
         <SignInTerminal key={cloud.id} id={cloud.id} live={phase !== 'checking'} onReady={() => {}} onLink={setLink}
@@ -211,7 +212,7 @@ function LoginBody({ sheet }: { sheet: AgySheet }) {
               <button type="button" disabled={!sheet.reopen} className={sheetLink} onClick={() => reopenAgySignIn()}>Open Page</button>
             </span>
           </Step>
-          <Step n={2} title="Paste the code here">Google shows a code once you approve. Click the box, paste it, and press Return.</Step>
+          <Step n={2} title="Paste the code here">Google shows a code once you approve. Click the box, paste it, and press {systemWords().enter}.</Step>
         </ol>
         <div className="mt-3.5 flex min-h-0 flex-col"><AgyPrompt asks={sheet.asks} /></div>
         <div className="mt-3 flex min-h-8 shrink-0 items-center gap-3.5 text-muted-foreground">
@@ -319,7 +320,7 @@ export function AgySignOutConfirm({ open, onClose, returnTo }: { open: boolean; 
           <DialogTitle className="min-w-0 flex-1 text-ui font-semibold">Sign out of Antigravity?</DialogTitle>
         </div>
         <DialogDescription className="mt-3.5 text-small text-muted-foreground">
-          Antigravity has one login for this Mac, so this signs it out in the terminal too. Its models stop working in Canopy until you sign in again.
+          Antigravity has one login for this {systemWords().computer}, so this signs it out in the terminal too. Its models stop working in Canopy until you sign in again.
         </DialogDescription>
         <div className="mt-5 flex items-center gap-2">
           <button autoFocus disabled={busy} className={cn(quiet, '-ml-3.5')} onClick={onClose}>Cancel</button>

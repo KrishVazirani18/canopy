@@ -11,18 +11,20 @@ import { CheckIcon, CopyIcon, PlayIcon, SquareIcon } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useStore } from '@/lib/store';
 import { canRun, runKey, resizeRun, startRun, stopRun, typeInto, useRun, watchOutput } from '@/lib/runs';
+import { isMac } from '@/lib/platform';
+import { promptOf, runFamily, runLangFor } from '@/lib/run-langs';
 import { termTheme } from './terminal-view';
 
-/** Shell blocks have Run only where a chat's replies are drawn (not in a preview, not in a handoff line). */
+/** Shell blocks have Run only where a chat's replies are drawn (not in a preview, not in a handoff line). Which
+ *  languages have it on which computer is lib/run-langs.ts. */
 export const RunnableReplies = createContext(false);
-export const SHELL_LANGS = new Set(['bash', 'sh', 'shell', 'zsh']);
 
 const ROWS = 10;
 const INTERACTIVE_ROWS = 28;
 
 /** A command block: the command as a terminal line ("$ …"), with Copy and a Run button in the block itself. Run opens
  *  a terminal under the command, in the same card. `command` is what runs (a plain block's "$ " prompts taken off). */
-export function RunnableCode({ command }: { code?: string; command: string; language?: string; startLine?: number }) {
+export function RunnableCode({ command, language = '' }: { code?: string; command: string; language?: string; startLine?: number }) {
   const store = useStore();
   const { stopScroll } = useStickToBottomContext();
   const incomplete = useIsCodeFenceIncomplete();
@@ -36,7 +38,7 @@ export function RunnableCode({ command }: { code?: string; command: string; lang
   return (
     <div data-run-block className="my-4 overflow-hidden rounded-xl border border-hairline bg-[var(--code-bg)]">
       <div className="flex items-start gap-3 py-2 pr-2 pl-4">
-        <CommandLines command={command} />
+        <CommandLines command={command} language={language} />
         <div className="flex shrink-0 items-center gap-1">
           <CopyCommand text={command} />
           {runnable && (
@@ -55,22 +57,24 @@ export function RunnableCode({ command }: { code?: string; command: string; lang
           )}
         </div>
       </div>
-      {open && <RunPanel runKey={key} code={command} nonce={nonce} onHide={() => setOpen(false)} />}
+      {open && <RunPanel runKey={key} code={command} language={language} nonce={nonce} onHide={() => setOpen(false)} />}
     </div>
   );
 }
 
 /** The command as you would see it typed at a prompt: "$ " before each command, a continued line indented under it,
- *  a comment faint. Wraps rather than scrolls sideways. */
-function CommandLines({ command }: { command: string }) {
+ *  a comment faint. Wraps rather than scrolls sideways. A PowerShell or Command Prompt block (Windows only) is drawn
+ *  at its own prompt, with its own way of going on to the next line (lib/run-langs.ts). */
+function CommandLines({ command, language }: { command: string; language: string }) {
+  const { prompt, continues, comment: isComment } = promptOf(runFamily(language));
   let continued = false;
   const lines = command.split('\n').map((line, i) => {
     const part = continued;
-    continued = /\\\s*$/.test(line);
-    const comment = !part && line.trim().startsWith('#');
+    continued = continues.test(line);
+    const comment = !part && isComment.test(line);
     return (
       <div key={i} className="flex min-w-0">
-        <span aria-hidden className="w-[2ch] shrink-0 select-none text-faint">{part || comment || !line.trim() ? '' : '$'}</span>
+        <span aria-hidden className="w-[2ch] shrink-0 select-none text-faint">{part || comment || !line.trim() ? '' : prompt}</span>
         <span className={cn('min-w-0 break-words whitespace-pre-wrap', comment && 'text-faint')}>{line || '\u200b'}</span>
       </div>
     );
@@ -89,7 +93,7 @@ function CopyCommand({ text }: { text: string }) {
   );
 }
 
-function RunPanel({ runKey: key, code, nonce, onHide }: { runKey: string; code: string; nonce: number; onHide: () => void }) {
+function RunPanel({ runKey: key, code, language, nonce, onHide }: { runKey: string; code: string; language: string; nonce: number; onHide: () => void }) {
   const store = useStore();
   const { scrollRef, stopScroll } = useStickToBottomContext();
   const run = useRun(key);
@@ -175,7 +179,7 @@ function RunPanel({ runKey: key, code, nonce, onHide }: { runKey: string; code: 
     if (!t || nonce === started.current) return;
     started.current = nonce;
     t.term.reset();
-    void startRun(store, code, { cols: t.term.cols, rows: t.term.rows }).then(() => {
+    void startRun(store, code, { cols: t.term.cols, rows: t.term.rows }, runLangFor(language), runFamily(language)).then(() => {
       if (termRef.current !== t) return;
       t.term.focus();
       t.reveal();
@@ -192,7 +196,8 @@ function RunPanel({ runKey: key, code, nonce, onHide }: { runKey: string; code: 
     t.write(live ? '\x1b[?25h' : '\x1b[?25l');
   }, [live, run?.id]);
 
-  const folder = store.cwd?.split('/').pop() ?? '';
+  // A Windows path is written with backslashes (and may have forward ones too); a Mac's only ever with slashes.
+  const folder = (isMac() ? store.cwd?.split('/') : store.cwd?.split(/[\\/]/))?.pop() ?? '';
   const status = !run ? '' : run.status === 'running' ? `Running${folder ? ` in ${folder}` : ''}`
     : run.status === 'error' ? run.error ?? 'It could not start.'
     : run.status === 'stopped' ? 'Stopped'

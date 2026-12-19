@@ -2,7 +2,7 @@
 // real thing on a Mac. No process is looked at, nothing under ~/.codex is touched, and no lock is ever asked for.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { sleep } from '../helpers.mjs';
+import { sleep, onlyOn } from '../helpers.mjs';
 import { CodexHeld, appOf, heldFrom, heldLine, heldText, parseLsof, parsePs } from '../../../codex-held.mjs';
 
 const DIR = '/Users/test/.codex/thread-writer-locks';
@@ -219,4 +219,144 @@ test('fresh: a read just done is not done again, and a slow one is not waited fo
   assert.ok(Date.now() - at < 500);
   assert.equal(slow.h.by(A), null);
   slow.h.stop(); h.stop();
+});
+
+// ---- Windows: Restart Manager for lsof, the process list for ps ----
+
+const WDIR = 'C:\\Users\\test\\.codex\\thread-writer-locks';
+// What WINDOWS_READ prints: lsof-style holders, the mark, then id, parent, program, window (1/0) and description.
+const winOut = (holders, rows) => `${holders.map(([pid, id]) => `p${pid}\nn${WDIR}\\${id}.lock`).join('\n')}\n--canopy-processes--\n${rows.map((r) => r.join('\t')).join('\r\n')}\n`;
+const WIN_CANOPY = 4100;
+const WIN_PS = [
+  [4, 0, 'System', 0, ''],
+  [900, 4, 'explorer.exe', 1, 'Windows Explorer'],
+  // The Codex app, and the Codex it runs.
+  [2000, 900, 'ChatGPT.exe', 1, 'ChatGPT'],
+  [2010, 2000, 'codex.exe', 0, ''],
+  // Canopy and the Codex it started for a chat of its own (through npm's shim: cmd, then node).
+  [WIN_CANOPY, 900, 'Canopy.exe', 1, 'Canopy'],
+  [4110, WIN_CANOPY, 'cmd.exe', 0, ''],
+  [4111, 4110, 'node.exe', 0, ''],
+  [4112, 4111, 'codex.exe', 0, ''],
+  // `codex` typed into Windows Terminal; the console's window can look as if the holder owns it.
+  [3000, 900, 'WindowsTerminal.exe', 1, 'Windows Terminal'],
+  [3001, 3000, 'pwsh.exe', 0, ''],
+  [3002, 3001, 'codex.exe', 1, ''],
+  // An editor's extension.
+  [5000, 900, 'Code.exe', 1, 'Visual Studio Code'],
+  [5001, 5000, 'Code.exe', 0, 'Visual Studio Code'],
+  [5002, 5001, 'codex.exe', 0, ''],
+  // A Codex whose parent is gone.
+  [6000, 77777, 'codex.exe', 0, ''],
+];
+
+test('Windows: the process list is read as it is printed, and a holder is named after the first app with a window above it', async () => {
+  const { appOfWin, parseWinPs } = await import('../../../codex-held.mjs');
+  const procs = parseWinPs(WIN_PS.map((r) => r.join('\t')).join('\r\n') + '\r\nnot a row\n');
+  assert.deepEqual(procs.get(2000), { ppid: 900, comm: 'ChatGPT.exe', window: true, app: 'ChatGPT' });
+  assert.deepEqual(procs.get(2010), { ppid: 2000, comm: 'codex.exe', window: false, app: null });
+  assert.equal(procs.size, WIN_PS.length);
+  assert.deepEqual(appOfWin(2010, procs, { ownPid: WIN_CANOPY }), { own: false, app: 'the Codex app' });
+  assert.deepEqual(appOfWin(4112, procs, { ownPid: WIN_CANOPY }), { own: true, app: null }, 'past the shim, Canopy\'s own');
+  assert.deepEqual(appOfWin(3002, procs, { ownPid: WIN_CANOPY }), { own: false, app: 'a terminal' }, 'the holder\'s console window is not an app');
+  assert.deepEqual(appOfWin(5002, procs, { ownPid: WIN_CANOPY }), { own: false, app: 'Visual Studio Code' });
+  assert.deepEqual(appOfWin(6000, procs, { ownPid: WIN_CANOPY }), { own: false, app: 'another app' });
+});
+
+test('Windows: one PowerShell run a read, and what it says is who has what', async () => {
+  const { splitWindowsRead, windowsRead } = await import('../../../codex-held.mjs');
+  const world = { out: winOut([[2010, A], [4112, C], [3002, B]], WIN_PS) };
+  const calls = [];
+  const changes = [];
+  const h = new CodexHeld({
+    dir: WDIR, ownPid: WIN_CANOPY, platform: 'win32', installed: () => true,
+    list: async () => lockFiles(A, B, C, D),
+    run: async (cmd, args, timeout) => { calls.push([cmd, args, timeout]); return world.out; },
+    watch: () => ({ close() {}, on() {} }), onChange: (held) => changes.push(held),
+    timings: { debounce: 5, tick: 10, recheckEvery: 1000 },
+  });
+  assert.equal(await h.refresh(), true);
+  assert.equal(calls.length, 1);
+  assert.match(calls[0][0], /WindowsPowerShell\\v1\.0\\powershell\.exe$/i, 'Windows PowerShell from the system folder, never one on PATH');
+  assert.ok(calls[0][1].includes('-EncodedCommand'));
+  assert.equal(calls[0][2], 15000);
+  const script = Buffer.from(calls[0][1].at(-1), 'base64').toString('utf16le');
+  assert.ok(script.includes(`-LiteralPath '${WDIR}'`), 'the folder, as a literal');
+  assert.match(script, /RmGetList/);
+  assert.deepEqual(h.by(A), { app: 'the Codex app', pid: 2010 });
+  assert.deepEqual(h.by(B), { app: 'a terminal', pid: 3002 });
+  assert.equal(h.by(C), null, 'Canopy\'s own chat');
+  assert.equal(h.by(D), null, 'a lock file nobody has open');
+  assert.deepEqual(Object.keys(changes[0]).sort(), [A, B].sort());
+
+  // PowerShell gave no answer, or an answer cut short: what was known stands.
+  for (const out of [null, 'p2010\n']) {
+    world.out = out;
+    assert.equal(await h.refresh(), false);
+    assert.equal(h.by(A).app, 'the Codex app');
+  }
+  h.stop();
+
+  assert.match(script, /Add-Type -TypeDefinition \$cs \}/, 'with no folder to keep it in, compiled for the read');
+  assert.doesNotMatch(script, /-OutputAssembly/);
+
+  // A quote in the folder's name cannot end the literal.
+  assert.ok(windowsRead("C:\\Users\\o'brien\\.codex\\thread-writer-locks").includes("-LiteralPath 'C:\\Users\\o''brien\\.codex\\thread-writer-locks'"));
+  assert.equal(splitWindowsRead('nothing like it'), null);
+});
+
+test('Windows: the helper is compiled once into the folder Canopy keeps, and loaded from there after', async () => {
+  const { holdersAssembly, windowsRead } = await import('../../../codex-held.mjs');
+  const dll = holdersAssembly("C:\\Users\\o'brien\\AppData\\Roaming\\Canopy");
+  assert.match(dll, /^C:\\Users\\o'brien\\AppData\\Roaming\\Canopy\\canopy-holders-[0-9a-f]{12}\.dll$/);
+  assert.equal(holdersAssembly(null), null);
+  const script = windowsRead(WDIR, { assembly: dll });
+  assert.ok(script.includes(`$dll = 'C:\\Users\\o''brien\\AppData\\Roaming\\Canopy\\${dll.split('\\').pop()}'`), 'the path, as a literal');
+  const load = script.indexOf('Add-Type -Path $dll'), build = script.indexOf('-OutputAssembly $dll');
+  assert.ok(load > 0 && build > load, 'loaded when it is there; built only when it is not');
+  const calls = [], logs = [];
+  const h = new CodexHeld({
+    dir: WDIR, ownPid: WIN_CANOPY, platform: 'win32', installed: () => true, keep: () => 'D:\\Canopy',
+    list: async () => lockFiles(A), run: async (cmd, args) => { calls.push(args); return winOut([[2010, A]], WIN_PS); },
+    watch: () => ({ close() {}, on() {} }), log: (m) => logs.push(m), timings: { debounce: 5, tick: 10, recheckEvery: 1000 },
+  });
+  await h.refresh(); await h.refresh();
+  h.stop();
+  const sent = Buffer.from(calls[0].at(-1), 'base64').toString('utf16le');
+  assert.ok(sent.includes("$dll = 'D:\\Canopy\\canopy-holders-"));
+  assert.equal(logs.filter((m) => /first Windows read took \d+ ms/.test(m)).length, 1, 'how long the first read took, logged once');
+});
+
+// The real thing, on Windows only: a process that has a chat's lock file open is found through Restart Manager.
+test('Windows, for real: a process holding a lock file is found, and one that lets go is not', { skip: onlyOn('win32'), timeout: 60_000 }, async (t) => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { spawn } = await import('node:child_process');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'canopy-held-'));
+  const dir = path.join(root, 'thread-writer-locks');
+  fs.mkdirSync(dir);
+  const file = path.join(dir, `${A}.lock`);
+  fs.writeFileSync(file, '');
+  fs.writeFileSync(path.join(dir, `${B}.lock`), '');
+  const holder = spawn(process.execPath, ['-e', `require('fs').openSync(${JSON.stringify(file)}, 'r+'); console.log('open'); setInterval(() => {}, 1000);`], { stdio: ['ignore', 'pipe', 'inherit'] });
+  t.after(() => { try { holder.kill(); } catch {} fs.rmSync(root, { recursive: true, force: true }); });
+  await new Promise((r) => holder.stdout.once('data', r));
+  const keep = path.join(root, 'keep');
+  fs.mkdirSync(keep);
+  const logs = [];
+  const h = new CodexHeld({ dir, ownPid: 1, platform: 'win32', installed: () => true, keep, log: (m) => { logs.push(m); console.log(m); } });
+  t.after(() => h.stop());
+  await h.refresh();
+  assert.ok(fs.readdirSync(keep).some((f) => /^canopy-holders-[0-9a-f]{12}\.dll$/.test(f)), 'the helper was compiled into the folder');
+  const again = Date.now();
+  await h.refresh();
+  console.log(`codex-held: a read with the helper already built took ${Date.now() - again} ms`);
+  assert.equal(h.by(A)?.pid, holder.pid, 'the holder is found');
+  assert.equal(h.by(B), null, 'nobody has the other one open');
+  holder.kill();
+  await new Promise((r) => holder.once('exit', r));
+  await sleep(200);
+  await h.refresh();
+  assert.equal(h.by(A), null, 'once it lets go, the chat is free');
 });

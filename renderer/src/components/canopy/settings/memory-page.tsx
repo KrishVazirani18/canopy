@@ -11,9 +11,11 @@
 // chats are shown the other's. That sends one maker's notes about you to the other maker, and the page says so.
 import { useCallback, useEffect, useState } from 'react';
 import { BookmarkIcon, PencilIcon, Trash2Icon } from 'lucide-react';
+import { toast } from 'sonner';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { api, type MemoryNote } from '@/lib/api';
 import { cn } from '@/lib/utils';
+import { modKey, systemWords } from '@/lib/platform';
 import { Button, IconButton, Page, Row, Section, Switch } from './kit';
 
 const LIMIT = 600; // characters of one note (MEMORY_LIMITS.text in memory-store.mjs)
@@ -53,7 +55,7 @@ function EditNote({ note, onDone }: { note: MemoryNote | null; onDone: (saved: M
         <DialogTitle className="text-ui font-medium">Edit note</DialogTitle>
         <DialogDescription className="mt-1 text-small text-muted-foreground">Chats use this note when it applies.</DialogDescription>
         <textarea value={text} onChange={(e) => setText(e.target.value)} aria-label="Note" rows={5} maxLength={LIMIT} autoFocus
-          onKeyDown={(e) => { if (e.key === 'Enter' && e.metaKey) void save(); }}
+          onKeyDown={(e) => { if (e.key === 'Enter' && modKey(e)) void save(); }}
           className="mt-4 block w-full resize-none rounded-lg border border-hairline bg-background px-3 py-2 text-ui leading-relaxed outline-none placeholder:text-faint focus:border-foreground/30" />
         {note?.replaced && <p className="mt-2 truncate text-small text-faint" title={note.replaced}>Before: {note.replaced}</p>}
         <div className="mt-4 flex items-center gap-2">
@@ -94,8 +96,10 @@ export function MemoryPage() {
     if (l && 'notes' in l) { setNotes(l.notes); setFolder(l.folder); } else setNotes([]);
   }, []);
   useEffect(() => { void load(); }, [load]);
-  const flip = (v: boolean) => { setOn(v); void api?.memory?.set(v).then((r) => { if (r && 'on' in r) setOn(r.on); }); };
-  const flipBridge = (v: boolean) => { setBridge(v); void api?.memory?.bridge?.(v).then((r) => { if (r && 'on' in r) setBridge(r.bridge === true); }); };
+  // Each switch shows what main went by once the choice is on disk; one that could not be saved says so.
+  const unsaved = (r: { error?: string } | undefined) => { if (r?.error) toast.error('Setting not saved', { id: 'memory-switch', description: r.error }); };
+  const flip = (v: boolean) => { setOn(v); void api?.memory?.set(v).then((r) => { if (r && 'on' in r) setOn(r.on); else void load(); unsaved(r); }).catch(() => { void load(); unsaved({ error: 'Canopy couldn’t save this setting.' }); }); };
+  const flipBridge = (v: boolean) => { setBridge(v); void api?.memory?.bridge?.(v).then((r) => { if (r && 'on' in r) setBridge(r.bridge === true); else void load(); unsaved(r); }).catch(() => { void load(); unsaved({ error: 'Canopy couldn’t save this setting.' }); }); };
   const remove = async (n: MemoryNote) => {
     const r = await api?.memory?.remove(n.id);
     if (r && 'ok' in r && r.ok) setRemoved((was) => new Set(was).add(n.id));
@@ -146,7 +150,7 @@ export function MemoryPage() {
         <div className="flex items-baseline justify-between gap-3">
           <h3 className="text-[15px] font-medium text-foreground">{count} {count === 1 ? 'memory' : 'memories'}</h3>
           {folder && <button type="button" onClick={() => void api.reveal(folder)} title={folder.replace(/^\/Users\/[^/]+/, '~')}
-            className="text-small text-muted-foreground hover:text-foreground">Show in Finder</button>}
+            className="text-small text-muted-foreground hover:text-foreground">{systemWords().showInFiles}</button>}
         </div>
       )}
       {me.length > 0 && <Section title="About you" count={me.length}>{me.map(row)}</Section>}

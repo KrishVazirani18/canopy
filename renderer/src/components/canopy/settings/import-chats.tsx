@@ -7,6 +7,7 @@ import { useAgyPresent } from '@/lib/antigravity';
 import { Logo } from '../logo';
 import { MakerLogo } from '../maker-logo';
 import { Button, control, Page, plural, Row, Section } from './kit';
+import { systemWords } from '@/lib/platform';
 
 type Preview = Awaited<ReturnType<typeof api.previewChatImport>>;
 // The engines whose past chats Canopy can read (Claude Code, Codex, Antigravity), in the registry's order.
@@ -65,7 +66,7 @@ export function ImportChats({ back, close }: { back: () => void; close: () => vo
   const retry = () => { setSaveError(''); setAttempt(n => n + 1); };
   return (
     <Page title="Import past chats" back={{ label: 'Chats', onClick: back }}>
-      <p className="text-ui text-muted-foreground">Add conversations from this Mac to Recents.</p>
+      <p className="text-ui text-muted-foreground">Add conversations from this {systemWords().computer} to Recents.</p>
       <Section>
         <Row label={<label htmlFor="chat-import-date">Active since</label>}>
           <input id="chat-import-date" type="date" value={day} max={today} disabled={saving} className={control}

@@ -19,20 +19,37 @@
 //  - `lsof` is asked about processes called codex only (a tenth of the cost of asking about every process). When
 //    Codex itself refuses a chat nobody was seen to hold, every process is asked about, from then on.
 //  - A chat one of Canopy's own Codex processes has open is not "elsewhere".
+//
+// Windows has no lsof or ps. There the same two questions are put to Windows itself, in one PowerShell run
+// (WINDOWS_READ): which processes have each lock file open is what Windows' Restart Manager answers (the API behind
+// "this file is open in another program"; it lists the holders and takes nothing, no lock and no handle of its
+// own that would stay), printed as lsof would print it; and every process with its parent, its program and, if it
+// has one, its main window, which is what "an app you can see" means there (parseWinPs, appOfWin). Restart Manager
+// sees every process, so there is no narrow and wide ask on Windows.
 import { execFile } from 'node:child_process';
 import { watch as fsWatch } from 'node:fs';
 import { readdir } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import path from 'node:path';
+import { powershellArgs, powershellExe } from './core/powershell.mjs';
 
 const LSOF = '/usr/sbin/lsof';
 const PS = '/bin/ps';
-const LOCK_RE = /\/thread-writer-locks\/([^/.][^/]*)\.lock$/;
+const LOCK_RE = /[\\/]thread-writer-locks[\\/]([^\\/.][^\\/]*)\.lock$/;
 const SHELL_RE = /^-?(zsh|bash|sh|fish|nu|login|tmux|screen|sshd)\b/;
 const TIMINGS = Object.freeze({
   debounce: 150,     // ms: several changes in the lock folder are one read
   tick: 5000,        // ms between looks while a chat is held
   recheckEvery: 6,   // ticks, not ms: a full read every half minute
   tool: 4000,        // ms lsof or ps may take
+  winTool: 15000,    // ms the Windows process list may take
 });
+// Windows: programs that are the terminal a holder runs in, not an app of their own (Windows Terminal included: the
+// chat is then "open in a terminal"), and programs that may own a window without being where the chat is open.
+const WIN_SHELL_RE = /^(cmd|powershell|pwsh|bash|sh|zsh|fish|nu|wsl|conhost|openconsole|windowsterminal|wt|mintty|alacritty|wezterm-gui)$/i;
+const WIN_PASS_RE = /^(explorer|node|svchost|services|wininit|winlogon|userinit|sihost|runtimebroker|dllhost)$/i;
+const WIN_MARK = '--canopy-processes--';
+const MAX_LOCKS = 200;
 
 const NOBODY = 'another app';
 
@@ -109,16 +126,133 @@ export function appOf(pid, procs, { ownPid } = {}) {
 }
 
 /**
- * The chats another app has open: Map(chat id -> { app, pid }). A lock file no running process has open is not a
- * chat that is held, and neither is one that a process of Canopy's own has.
- * @param {{ lsof: string, ps: string, ownPid?: number }} o
+ * Windows: the process list WINDOWS_READ prints, one process a line, tab-separated: id, parent's id, program
+ * ("codex.exe"), 1 when it has a main window, and the program's own description ("ChatGPT"). -> Map(pid -> { ppid,
+ * comm, window, app }).
  */
-export function heldFrom({ lsof, ps, ownPid } = {}) {
+export function parseWinPs(text) {
+  const out = new Map();
+  for (const line of String(text ?? '').split(/\r?\n/)) {
+    const [pid, ppid, comm, win, desc] = line.split('\t');
+    const n = Number(pid), pp = Number(ppid);
+    if (!Number.isInteger(n) || n <= 0 || !Number.isInteger(pp) || !comm) continue;
+    out.set(n, { ppid: pp, comm: comm.trim(), window: win === '1', app: (desc ?? '').trim() || null });
+  }
+  return out;
+}
+
+/**
+ * Windows' appOf: the holder's parents are followed up to the first one with a main window of its own, past
+ * terminals and shells (then it is "a terminal") and past the programs in WIN_PASS_RE. The holder itself is never
+ * the app: it is Codex, and a console program can look as if it owns the console's window.
+ */
+export function appOfWin(pid, procs, { ownPid } = {}) {
+  let shell = false;
+  const seen = new Set();
+  for (let p = pid, first = true; Number.isInteger(p) && p > 4 && !seen.has(p); first = false) {
+    seen.add(p);
+    if (p === ownPid) return { own: true, app: null };
+    const row = procs.get(p);
+    if (!row) break;
+    const exe = row.comm.split(/[\\/]/).pop().replace(/\.exe$/i, '');
+    if (WIN_SHELL_RE.test(exe)) shell = true;
+    else if (!first && row.window && !WIN_PASS_RE.test(exe)) return { own: false, app: inWords(row.app || exe) };
+    p = row.ppid;
+  }
+  return { own: false, app: shell ? 'a terminal' : NOBODY };
+}
+
+// Restart Manager, through C# that PowerShell compiles. Compiling starts the C# compiler, which costs a second or
+// more, so it is done once: into a DLL named by this code's hash in the folder Canopy keeps (`assembly`), loaded from
+// there by every read after. A DLL that will not load is thrown away and built again; with no folder, or when that
+// fails too, it is compiled in memory for the one read.
+const HOLDERS_CS = `using System;
+using System.Runtime.InteropServices;
+public static class CanopyHolders {
+  [StructLayout(LayoutKind.Sequential)] struct RM_UNIQUE_PROCESS { public int dwProcessId; public System.Runtime.InteropServices.ComTypes.FILETIME ProcessStartTime; }
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct RM_PROCESS_INFO {
+    public RM_UNIQUE_PROCESS Process;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string strAppName;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)] public string strServiceShortName;
+    public int ApplicationType; public uint AppStatus; public uint TSSessionId; [MarshalAs(UnmanagedType.Bool)] public bool bRestartable;
+  }
+  [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)] static extern int RmStartSession(out uint session, int flags, string key);
+  [DllImport("rstrtmgr.dll")] static extern int RmEndSession(uint session);
+  [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)] static extern int RmRegisterResources(uint session, uint nFiles, string[] files, uint nApps, RM_UNIQUE_PROCESS[] apps, uint nServices, string[] services);
+  [DllImport("rstrtmgr.dll")] static extern int RmGetList(uint session, out uint needed, ref uint count, [In, Out] RM_PROCESS_INFO[] info, ref uint reasons);
+  public static int[] Of(string file) {
+    uint session;
+    if (RmStartSession(out session, 0, Guid.NewGuid().ToString()) != 0) return new int[0];
+    try {
+      if (RmRegisterResources(session, 1, new string[] { file }, 0, null, 0, null) != 0) return new int[0];
+      uint needed = 0, count = 0, reasons = 0;
+      int r = RmGetList(session, out needed, ref count, null, ref reasons);
+      if (r == 0) return new int[0];
+      if (r != 234) return null;
+      RM_PROCESS_INFO[] info = new RM_PROCESS_INFO[needed];
+      count = needed;
+      if (RmGetList(session, out needed, ref count, info, ref reasons) != 0) return null;
+      int[] ids = new int[count];
+      for (int i = 0; i < count; i++) ids[i] = info[i].Process.dwProcessId;
+      return ids;
+    } finally { RmEndSession(session); }
+  }
+}
+`;
+const psLiteral = (s) => `'${String(s).replace(/'/g, "''")}'`;
+/** Where the compiled helper is kept in `folder`: its name changes whenever its code does. */
+export const holdersAssembly = (folder) => (folder ? path.win32.join(String(folder), `canopy-holders-${createHash('sha256').update(HOLDERS_CS).digest('hex').slice(0, 12)}.dll`) : null);
+
+// The Windows read, for one lock folder: the holders of each chat's lock file as lsof's `p` and `n` lines, then
+// WIN_MARK, then the process list. The folder goes in as a PowerShell literal ('' is how a quote is written there).
+export function windowsRead(dir, { assembly = null } = {}) {
+  const literal = psLiteral(dir);
+  const load = assembly ? `$dll = ${psLiteral(assembly)}
+if (Test-Path -LiteralPath $dll) { Add-Type -Path $dll }
+if (-not ('CanopyHolders' -as [type])) {
+  Remove-Item -LiteralPath $dll -Force
+  Add-Type -TypeDefinition $cs -OutputAssembly $dll -OutputType Library
+  if (Test-Path -LiteralPath $dll) { Add-Type -Path $dll }
+}
+` : '';
+  return `$cs = @'
+${HOLDERS_CS}'@
+${load}if (-not ('CanopyHolders' -as [type])) { Add-Type -TypeDefinition $cs }
+$lines = New-Object System.Collections.Generic.List[string]
+foreach ($f in @(Get-ChildItem -LiteralPath ${literal} -Filter '*.lock' -File | Where-Object { -not $_.Name.StartsWith('.') } | Select-Object -First ${MAX_LOCKS})) {
+  $ids = [CanopyHolders]::Of($f.FullName)
+  if ($ids -eq $null) { exit 3 }
+  foreach ($id in $ids) { $lines.Add("p$id"); $lines.Add("n$($f.FullName)") }
+}
+$lines.Add('${WIN_MARK}')
+$windows = @{}
+foreach ($p in Get-Process) { if ($p.MainWindowHandle -ne 0) { $windows[$p.Id] = [string]$p.Description } }
+foreach ($p in Get-CimInstance Win32_Process) {
+  $w = if ($windows.ContainsKey([int]$p.ProcessId)) { "1\`t$($windows[[int]$p.ProcessId])" } else { "0\`t" }
+  $lines.Add("$($p.ProcessId)\`t$($p.ParentProcessId)\`t$($p.Name)\`t$w")
+}
+[Console]::Out.Write(($lines -join "\`n") + "\`n")`;
+}
+
+/** What windowsRead printed, as lsof's and ps's halves; null when it is not that. */
+export function splitWindowsRead(text) {
+  const s = String(text ?? '');
+  const at = s.indexOf(`${WIN_MARK}`);
+  return at < 0 ? null : { lsof: s.slice(0, at), ps: s.slice(at + WIN_MARK.length) };
+}
+
+/**
+ * The chats another app has open: Map(chat id -> { app, pid }). A lock file no running process has open is not a
+ * chat that is held, and neither is one that a process of Canopy's own has. `windows`: `ps` is parseWinPs's kind.
+ * @param {{ lsof: string, ps: string, ownPid?: number, windows?: boolean }} o
+ */
+export function heldFrom({ lsof, ps, ownPid, windows = false } = {}) {
   const out = new Map();
   try {
-    const procs = parsePs(ps);
+    const procs = windows ? parseWinPs(ps) : parsePs(ps);
+    const whoseApp = windows ? appOfWin : appOf;
     for (const [id, pids] of parseLsof(lsof)) {
-      const whose = pids.filter((pid) => procs.has(pid)).map((pid) => ({ pid, ...appOf(pid, procs, { ownPid }) }));
+      const whose = pids.filter((pid) => procs.has(pid)).map((pid) => ({ pid, ...whoseApp(pid, procs, { ownPid }) }));
       if (!whose.length || whose.some((w) => w.own)) continue;
       const one = whose.find((w) => w.app !== NOBODY) ?? whose[0];
       out.set(id, { app: one.app, pid: one.pid });
@@ -151,7 +285,8 @@ export class CodexHeld {
    *   run?, list?, watch?, alive?, platform?, timings?   (tests) the tools, the folder, the clock
    * }} opts
    */
-  constructor({ dir, installed, ownPid = process.pid, onChange, log, run, list, watch, alive, platform = process.platform, timings } = {}) {
+  constructor({ dir, installed, ownPid = process.pid, onChange, log, run, list, watch, alive, platform = process.platform, timings, keep = null } = {}) {
+    this.keep = typeof keep === 'function' ? keep : () => keep; // Windows: the folder the compiled helper is kept in
     this.dirOf = typeof dir === 'function' ? dir : () => dir;
     this.installedFn = typeof installed === 'function' ? installed : () => true;
     this.ownPid = ownPid;
@@ -162,6 +297,7 @@ export class CodexHeld {
     this.watchFn = typeof watch === 'function' ? watch : fsWatch;
     this.alive = typeof alive === 'function' ? alive : (pid) => { try { process.kill(pid, 0); return true; } catch (err) { return err?.code === 'EPERM'; } };
     this.mac = platform === 'darwin';
+    this.win = platform === 'win32';
     this.t = { ...TIMINGS, ...(timings && typeof timings === 'object' ? timings : {}) };
     this.held = new Map();     // chat id -> { app, pid }
     this.readAt = 0;           // when the last read finished
@@ -232,12 +368,23 @@ export class CodexHeld {
   }
 
   async #read() {
-    const dir = this.mac && this.#installed() ? this.#dir() : null;
+    const dir = (this.mac || this.win) && this.#installed() ? this.#dir() : null;
     let next = new Map();
     if (dir) {
       this.#watch(dir);
       const names = await Promise.resolve().then(() => this.list(dir)).catch(() => []);
-      if ((Array.isArray(names) ? names : []).some((n) => typeof n === 'string' && n.endsWith('.lock') && !n.startsWith('.'))) {
+      const locks = (Array.isArray(names) ? names : []).some((n) => typeof n === 'string' && n.endsWith('.lock') && !n.startsWith('.'));
+      if (locks && this.win) {
+        // One PowerShell run answers both questions (see windowsRead). No answer is not "nobody has it".
+        const started = Date.now();
+        let keepDir = null;
+        try { keepDir = this.keep(); } catch { /* compiled in memory instead */ }
+        const out = await this.run(powershellExe(), powershellArgs(windowsRead(dir, { assembly: holdersAssembly(typeof keepDir === 'string' ? keepDir : null) })), this.t.winTool);
+        if (!this.winTimed) { this.winTimed = true; this.log(`codex-held: the first Windows read took ${Date.now() - started} ms`); }
+        const halves = typeof out === 'string' ? splitWindowsRead(out) : null;
+        if (!halves) return false;
+        next = heldFrom({ ...halves, ownPid: this.ownPid, windows: true });
+      } else if (locks) {
         const lsof = await this.run(LSOF, ['-F', 'pn', ...(this.wide ? [] : ['-c', 'codex', '-a']), '+D', dir], this.t.tool);
         const ps = typeof lsof === 'string' && parseLsof(lsof).size ? await this.run(PS, ['-axo', 'pid=,ppid=,comm='], this.t.tool) : '';
         if (typeof lsof !== 'string' || typeof ps !== 'string') return false; // a tool did not answer: what was known stands

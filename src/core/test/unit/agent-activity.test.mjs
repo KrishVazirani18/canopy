@@ -10,7 +10,8 @@ import * as adapter from '../../codex-adapter.mjs';
 test('Claude sends only the selected step, joining parallel calls to their results by id', async t => {
   const configDir = await mkdtemp(path.join(os.tmpdir(), 'canopy-agent-steps-'));
   t.after(() => rm(configDir, { recursive: true, force: true }));
-  const dir = path.join(configDir, 'projects', '-project', 'session', 'subagents');
+  // The folder Claude Code keeps /project's chats in: -project, and D--project on Windows (the drive is part of it).
+  const dir = path.join(configDir, 'projects', path.resolve('/project').replace(/[^a-zA-Z0-9]/g, '-'), 'session', 'subagents');
   await mkdir(dir, { recursive: true });
   const call = (id, name, input) => ({ type: 'tool_use', name, id, input });
   const rows = [

@@ -11,7 +11,8 @@ import { core } from '../helpers.mjs';
 const [N, S] = await Promise.all(['memory.mjs', 'memory-store.mjs'].map((f) => core(f)));
 const missing = [N, S].find((m) => m.__missing)?.__missing ?? false;
 
-const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'canopy-memory-note-')));
+// .native spells out a Windows short name (RUNNER~1): the tests below count ~ characters, and none may be in a path.
+const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'canopy-memory-note-')));
 after(() => fs.rmSync(root, { recursive: true, force: true }));
 const home = path.join(root, 'home');
 const repo = path.join(root, 'Notes and Code', 'site'); // a folder with " and " in its name, as real ones have
@@ -101,6 +102,23 @@ test('a Claude chat is shown Codex\'s summary: all of what it says about the use
   // Where Codex lives can be said outright (an account with a folder of its own).
   assert.equal(N.codexMemoryNote(repo, { codexHome }), N.codexMemoryNote(repo, { home }));
   assert.deepEqual(tree(codexHome), before, 'Codex\'s files are read, never written');
+});
+
+test('on Windows a Codex heading names a folder by its drive and in any case; on the Mac only as /... spelled', { skip: missing }, () => {
+  const h = path.join(root, 'home-win');
+  fs.mkdirSync(path.join(h, '.codex', 'memories'), { recursive: true });
+  fs.writeFileSync(path.join(h, '.codex', 'memories', 'memory_summary.md'), [
+    'v1', '', '## User preferences', '', '- Prefers concise answers.', '', '## What\'s in Memory', '',
+    `### ${repo.toUpperCase()}`, '', '- Noted under the folder in capitals.', '',
+    `### ${repo.replaceAll('\\', '/')}`, '', '- Noted under the folder with forward slashes.', '',
+    '### Older Memory Topics', '', `#### D:\\Old\\thing and ${repo}`, '', '- Noted under a drive letter first.', '',
+  ].join('\n'));
+  const win = N.codexMemoryNote(repo, { home: h, platform: 'win32' });
+  assert.ok(win.includes('- Noted under the folder in capitals.'), 'Windows ignores case in a folder');
+  assert.ok(win.includes('- Noted under a drive letter first.'), 'a heading that starts with a drive is a folder heading');
+  assert.ok(win.includes('- Noted under the folder with forward slashes.'), 'C:/... is the same folder as C:\\...');
+  const mac = N.codexMemoryNote(repo, { home: h, platform: 'darwin' });
+  assert.ok(!mac.includes('in capitals') && !mac.includes('drive letter'), 'the Mac compares as spelled, as before');
 });
 
 test('Codex\'s summary is capped, however long it has grown', { skip: missing }, () => {

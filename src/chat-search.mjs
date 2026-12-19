@@ -3,7 +3,12 @@
 // LRU + byte-budgeted cache of plain text by modified time (evicted after idle), and returns the best matches with snippets.
 // Read-only. Tool calls, thinking and bookkeeping rows are skipped: only the conversation itself is searched.
 // So are messages that an edit took out of a conversation: they stay in the file, but nothing shows them any more.
-import { readdir, readFile, stat } from 'node:fs/promises';
+// A transcript is read a piece at a time, line by line, however large: what is held at once is one piece, the line
+// being put together and the messages kept, never the whole file and its lines beside it.
+// A chat moved between makers is one row in the sidebar (src/handoffs.mjs): its Claude parts are searched, and a hit
+// in any of them is the chat as it is listed (`route`: an earlier part's id -> the id the chat is listed by).
+import { createReadStream } from 'node:fs';
+import { readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { engineFrom } from './core/engines.mjs';
@@ -12,7 +17,6 @@ import { liveUuids } from './core/transcript.mjs';
 import { stripLeads } from './core/notes.mjs';
 
 const slug = (dir) => path.resolve(dir).replace(/[^a-zA-Z0-9]/g, '-');
-const MAX_FILE = 40 * 1024 * 1024; // skip anything enormous
 export const MAX_CACHE_FILES = 200;
 export const MAX_CACHE_BYTES = 24 * 1024 * 1024; // ~24 MB of stored message text + lowercased copies
 export const IDLE_EVICT_MS = 3 * 60_000;         // drop cached transcripts after 3 minutes without searches
@@ -48,10 +52,30 @@ function snippet(text, at, len, lower = text.toLowerCase()) {
 }
 
 const yieldImmediate = () => new Promise((resolve) => setImmediate(resolve));
+const READ_PIECE = 256 * 1024;
+const CHECK_EVERY = 2000; // lines between looks at whether the search is still wanted
+
+/** A file's lines, read a piece at a time (no line ending; a last line without one is still a line). */
+export async function* readLines(file) {
+  const stream = createReadStream(file, { encoding: 'utf8', highWaterMark: READ_PIECE });
+  let rest = '';
+  try {
+    for await (const piece of stream) {
+      let from = 0;
+      for (let i = piece.indexOf('\n'); i >= 0; i = piece.indexOf('\n', from)) {
+        yield rest + piece.slice(from, i);
+        rest = '';
+        from = i + 1;
+      }
+      rest += piece.slice(from);
+    }
+    if (rest) yield rest;
+  } finally { stream.destroy(); }
+}
 
 export function createChatSearch({
   readdirFn = readdir,
-  readFileFn = readFile,
+  readLinesFn = readLines,
   statFn = stat,
   maxEntries = MAX_CACHE_FILES,
   maxBytes = MAX_CACHE_BYTES,
@@ -133,24 +157,30 @@ export function createChatSearch({
     return files;
   }
 
-  async function parseMessages(file, st) {
-    let raw = '';
-    try { raw = await readFileFn(file, 'utf8'); } catch { return []; }
+  // The messages of one transcript, kept in the cache. Null when the search stopped wanting them midway.
+  async function parseMessages(file, st, cancelled = () => false) {
     const messages = [];
     const links = []; // every row's place in the conversation, to tell what an edit cut away
-    for (const line of raw.split('\n')) {
-      if (!line || !line.includes('"uuid"')) continue;
-      let r; try { r = JSON.parse(line); } catch { continue; }
+    const take = (line) => {
+      if (!line || !line.includes('"uuid"')) return;
+      let r; try { r = JSON.parse(line); } catch { return; }
       if (typeof r.uuid === 'string') links.push({ uuid: r.uuid, parentUuid: r.parentUuid ?? null, logicalParentUuid: r.logicalParentUuid ?? null, isSidechain: !!r.isSidechain });
-      if (r.isSidechain || r.isMeta) continue;
+      if (r.isSidechain || r.isMeta) return;
       const role = r.type === 'user' ? 'you' : r.type === 'assistant' ? 'canopy' : null;
-      if (!role) continue;
+      if (!role) return;
       // What Canopy put first in a message for the model only (a note, a moved chat's digest) is not what was said.
       const text = stripLeads(textOf(r.message?.content)).trim();
       // Skip machine text that rides in user rows (tool results, reminders, command output).
-      if (!text || text.startsWith('<') || text.startsWith('[Request interrupted')) continue;
+      if (!text || text.startsWith('<') || text.startsWith('[Request interrupted')) return;
       messages.push({ role, text, at: Date.parse(r.timestamp ?? '') || 0, uuid: r.uuid ?? null });
-    }
+    };
+    let n = 0;
+    try {
+      for await (const line of readLinesFn(file)) {
+        if (++n % CHECK_EVERY === 0 && cancelled()) return null;
+        take(line);
+      }
+    } catch { return []; }
     // Only what the conversation consists of now: a message you edited, and the replies to it, are no longer part of it.
     const live = liveUuids(links);
     const filtered = live ? messages.filter((m) => !m.uuid || live.has(m.uuid)) : messages;
@@ -159,7 +189,7 @@ export function createChatSearch({
     return kept;
   }
 
-  async function searchChats(query, dirs, { limit = 30, skip, imported = [], configDir = configHome(), signal } = {}) {
+  async function searchChats(query, dirs, { limit = 30, skip, route, imported = [], configDir = configHome(), signal } = {}) {
     const gen = ++generation;
     touchIdle();
     const q = String(query ?? '').trim();
@@ -184,7 +214,8 @@ export function createChatSearch({
       for (const f of files) {
         const sessionId = f.slice(0, -6);
         if (skip?.has(sessionId)) continue; // a conversation an edit replaced (see main.mjs `superseded`)
-        candidates.push({ filePath: path.join(folder, f), sessionId, cwd: dir });
+        // An earlier part of a moved chat: its hits are the chat as it is listed.
+        candidates.push({ filePath: path.join(folder, f), sessionId: route?.get(sessionId) ?? sessionId, cwd: dir });
       }
     }
 
@@ -203,13 +234,12 @@ export function createChatSearch({
       for (const entry of statted) {
         if (!entry) continue;
         const { item, st } = entry;
-        if (st.size > MAX_FILE) continue;
         let msgs = getCachedMessages(item.filePath, st);
         if (!msgs) {
           if (cancelled()) return [];
-          msgs = await parseMessages(item.filePath, st);
+          msgs = await parseMessages(item.filePath, st, cancelled);
           coldSinceYield++;
-          if (cancelled()) return [];
+          if (!msgs || cancelled()) return [];
           if (coldSinceYield >= yieldEvery || performance.now() - lastYield >= 8) {
             coldSinceYield = 0;
             await yieldImmediate();

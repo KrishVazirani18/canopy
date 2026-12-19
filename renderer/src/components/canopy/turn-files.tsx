@@ -6,7 +6,7 @@ import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { api, type PreviewFile } from '@/lib/api';
 import { usePane } from '@/lib/pane';
-import { OPENS_ITSELF, extOf, preview, showCalls, turnCandidates, usePreview } from '@/lib/preview';
+import { OPENS_ITSELF, extOf, preview, showCalls, showedWidget, turnCandidates, usePreview } from '@/lib/preview';
 import type { Item } from '@/lib/store';
 import { cn } from '@/lib/utils';
 import { FileArt } from './file-art';
@@ -57,7 +57,7 @@ export const TurnFiles = memo(function TurnFiles({ items, startedAt, endedAt, li
       setFiles(r);
       if (!wasLive.current) return;
       wasLive.current = false;
-      if (multi || !focused || showCalls(items).length) return; // show_file already chose what to show
+      if (multi || !focused || showCalls(items).length || showedWidget(items)) return; // show_file chose already; a widget is what to look at
       const opens = r.filter((f) => f.fresh && OPENS_ITSELF.has(f.kind)).sort((a, b) => b.mtime - a.mtime)[0];
       if (opens) preview.show(chat, opens.path, { auto: true });
     });

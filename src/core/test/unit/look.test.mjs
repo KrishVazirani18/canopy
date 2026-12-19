@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, afterEach, test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { createFake, CAPABILITIES } from '../fake-query.mjs';
 import { core, watch, within } from '../helpers.mjs';
 import { createLookCapture, joinWindows, parseWindowList } from '../../../look-capture.mjs';
@@ -59,11 +60,15 @@ const win = (app, title, o = {}) => ({ app, title, capture: async () => (o.image
 
 test('the tool keeps the name and the description that were benchmarked', { skip: missing }, () => {
   assert.equal(L.LOOK_TOOL, 'mcp__canopy_look__look');
-  assert.equal(L.LOOK_DESCRIPTION, [
+  const benchmarked = [
     'See what a web page or a Mac app window looks like right now, as a screenshot.',
     'Use it after you change anything visual (CSS, layout, a component, an app\'s UI), before you tell the user it is fixed, and to see a visual bug the user describes. Check the size the user mentioned (width 390 for a phone).',
     'Pass url for a page (localhost works) or window for an app window (app name or window title). Not for reading text, data or APIs: use files, curl or tests for those.',
-  ].join('\n'));
+  ].join('\n');
+  assert.equal(L.lookDescription('darwin'), benchmarked);
+  // Windows: the one word that is not true there goes, and nothing else changes.
+  assert.equal(L.lookDescription('win32'), benchmarked.replace('a Mac app window', 'an app window'));
+  assert.equal(L.LOOK_DESCRIPTION, L.lookDescription(process.platform));
 });
 
 test('exactly one of url or window', { skip: missing }, async () => {
@@ -80,11 +85,23 @@ test('an address is read the way people type it, and only pages are opened', { s
   assert.equal(url('http://localhost:3000/settings'), 'http://localhost:3000/settings');
   assert.equal(url(' localhost:5173 '), 'http://localhost:5173/');
   assert.equal(url('example.com/pricing'), 'http://example.com/pricing');
-  assert.equal(url('/Users/me/my site/index.html'), 'file:///Users/me/my%20site/index.html');
+  // A path from the root is a file; on Windows that root is the current drive's.
+  assert.equal(url('/Users/me/my site/index.html'), process.platform === 'win32' ? pathToFileURL('/Users/me/my site/index.html').href : 'file:///Users/me/my%20site/index.html');
   assert.equal(url('file:///tmp/a.html'), 'file:///tmp/a.html');
   for (const bad of ['javascript:alert(1)', 'about:blank', 'chrome://settings', 'data:text/html,<p>x', 'ftp://example.com/', 'http://']) {
     assert.throws(() => L.readInput({ url: bad }), (err) => err instanceof L.LookError && err.message.includes('is not a page look can open') && err.message.includes('http://localhost:3000/'), bad);
   }
+});
+
+test('on Windows a file is written with its drive or as a share, and opened as a file; on the Mac that is not a path', { skip: missing }, () => {
+  const url = (u, platform) => L.readInput({ url: u }, { platform }).url;
+  assert.equal(url('C:\\Users\\me\\my site\\index.html', 'win32'), 'file:///C:/Users/me/my%20site/index.html');
+  assert.equal(url('d:/work/site/index.html', 'win32'), 'file:///d:/work/site/index.html', 'either slash');
+  assert.equal(url('\\\\server\\share\\page.html', 'win32'), 'file://server/share/page.html', 'a page on another computer');
+  assert.equal(url('localhost:5173', 'win32'), 'http://localhost:5173/', 'an address is still an address');
+  assert.equal(url('file:///C:/a.html', 'win32'), 'file:///C:/a.html');
+  // The Mac reads it as it always has: not a path there, so an address.
+  assert.ok(url('C:\\Users\\me\\index.html', 'darwin').startsWith('http:'));
 });
 
 test('a size is brought inside what a screen can be; the rest has plain defaults', { skip: missing }, () => {
@@ -207,7 +224,7 @@ test('a page that cannot be shown says why, and what to do next', { skip: missin
   const load = (reason) => Object.assign(new Error(`${reason} (-1) loading`), { code: 'load', reason });
   assert.equal(await failed(load('ERR_CONNECTION_REFUSED')), 'Could not open http://localhost:3000/: nothing is listening at that address. Start the dev server (or check the port), then look again.');
   assert.ok((await failed(load('ERR_NAME_NOT_RESOLVED'), 'http://nope.invalid/')).endsWith('that host name does not exist. Check the address, then look again.'));
-  assert.ok((await failed(load('ERR_FILE_NOT_FOUND'), '/tmp/nope.html')).startsWith('Could not open file:///tmp/nope.html: there is no file at that path.'));
+  assert.ok((await failed(load('ERR_FILE_NOT_FOUND'), '/tmp/nope.html')).startsWith(`Could not open ${pathToFileURL('/tmp/nope.html').href}: there is no file at that path.`));
   assert.equal(await failed(load('ERR_SOMETHING_NEW')), 'Could not open http://localhost:3000/: the browser said ERR_SOMETHING_NEW. Check the address and that the server is running, then look again.');
   assert.equal(await failed(Object.assign(new Error('x'), { code: 'timeout' })), 'http://localhost:3000/ did not load in time, so there is no screenshot. Check that the server answers (curl -I http://localhost:3000/), then look again.');
   assert.equal(await failed(Object.assign(new Error('x'), { code: 'download' })), 'http://localhost:3000/ is a download, not a page look can show. Pass the address of a page.');
@@ -588,6 +605,47 @@ test('without the permission, or when the window list fails, the capturer\'s own
   assert.deepEqual((await linux.otherWindows()).map((w) => w.title), ['Apple']);
   assert.equal(ran.length, 0);
   assert.equal(createLookCapture({ electron: electron({ accessThrows: true }).electron, platform: 'darwin' }).screenAccess(), 'unknown');
+});
+
+test('Windows: the capturer\'s own list, front to back, each window with the app PowerShell says owns it; no permission, no osascript', async () => {
+  const sources = [
+    { id: 'window:5112:0', name: 'Inbox - Outlook', thumbnail: 'picture of 5112' },
+    { id: 'window:7:0', name: 'Canopy', thumbnail: 'picture of 7' },
+    { id: 'window:9001:0', name: 'Find', thumbnail: 'picture of 9001' },        // a dialog: not a main window
+    { id: 'window:2048:0', name: 'Pricing - Google Chrome', thumbnail: 'picture of 2048' },
+  ];
+  const e = electron({ windows: [appWindow(7, 'Canopy')], sources, access: 'denied' });
+  const scripts = [];
+  // What PowerShell prints, sorted its own way (by process name): the order is the capturer's, not this.
+  const powershell = async (script, opts) => { scripts.push([script, opts]); return '\uFEFF[{"id":2048,"app":"Google Chrome","title":"Pricing - Google Chrome"},{"id":5112,"app":"Microsoft Outlook","title":"Inbox - Outlook"},{"id":7,"app":"Canopy","title":"Canopy"}]'; };
+  const ran = [];
+  const capture = createLookCapture({ electron: e.electron, platform: 'win32', exec: (...a) => ran.push(a), powershell });
+  assert.equal(capture.screenAccess(), 'granted', 'Windows asks for no permission to capture');
+  assert.equal(capture.platform, 'win32');
+  const list = await capture.otherWindows();
+  assert.deepEqual(list.map((w) => [w.app, w.title]), [['Microsoft Outlook', 'Inbox - Outlook'], ['', 'Find'], ['Google Chrome', 'Pricing - Google Chrome']]);
+  assert.equal(await list[2].capture(), 'picture of 2048');
+  assert.equal(ran.length, 0, 'no osascript');
+  assert.equal(scripts.length, 1);
+  assert.match(scripts[0][0], /TreeScope\]::Children/, 'every top-level window, not only main ones');
+  assert.match(scripts[0][0], /Windows\.UI\.Core\.CoreWindow[\s\S]*ApplicationFrameWindow/, 'a Store app is named by the program inside its frame');
+
+  // PowerShell failing costs the app names only.
+  const lost = createLookCapture({ electron: electron({ sources }).electron, platform: 'win32', powershell: async () => null });
+  assert.deepEqual((await lost.otherWindows()).map((w) => [w.app, w.title]), sources.map((s) => ['', s.name]));
+  // One process with a main window: PowerShell still prints a list.
+  assert.deepEqual(parseWindowList('[{"id":2048,"app":"Google Chrome","title":"x"}]'), [{ id: 2048, app: 'Google Chrome', title: 'x' }]);
+  // A Store app's frame whose app was not found goes by its title; one with no title keeps the frame's name.
+  assert.deepEqual(parseWindowList('[{"id":3010,"app":"Application Frame Host","title":"Calculator"},{"id":3011,"app":"Calculator","title":"Calculator"},{"id":3012,"app":"Application Frame Host","title":""}]'), [
+    { id: 3010, app: 'Calculator', title: 'Calculator' }, { id: 3011, app: 'Calculator', title: 'Calculator' }, { id: 3012, app: 'Application Frame Host', title: '' },
+  ]);
+});
+
+test('Windows: with no window to be seen, look says to open the app, and names no permission', { skip: missing }, async () => {
+  const backendNone = { appName: 'Canopy', platform: 'win32', ownWindows: async () => [], otherWindows: async () => [], screenAccess: async () => 'granted' };
+  const r = await L.look({ window: 'Excel' }, backendNone);
+  assert.equal(r.isError, true);
+  assert.equal(text(r), 'No open window matches "Excel", and no windows could be seen at all. Open the app first (a minimized window cannot be seen), then look again.');
 });
 
 // ---- Session's side ----

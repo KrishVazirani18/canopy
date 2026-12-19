@@ -1,10 +1,11 @@
 // Canopy's tools as one definition for every engine (tool-registry.mjs, canopy-tools.mjs): what a definition must
 // be, that a Claude chat and a Codex chat are handed the same tool from it, and what the tool is called where.
 import assert from 'node:assert/strict';
+import path from 'node:path';
 import { test } from 'node:test';
 import { core } from '../helpers.mjs';
 
-const [T, C, L, R, M, K, S] = await Promise.all(['tool-registry.mjs', 'canopy-tools.mjs', 'look.mjs', 'read-chat.mjs', 'memory-tools.mjs', 'task-tool.mjs', 'show-file.mjs'].map((f) => core(f)));
+const [T, C, L, R, M, K, S, X] = await Promise.all(['tool-registry.mjs', 'canopy-tools.mjs', 'look.mjs', 'read-chat.mjs', 'memory-tools.mjs', 'task-tool.mjs', 'show-file.mjs', 'message-chat.mjs'].map((f) => core(f)));
 const missing = [T, C, L, R, M, K].find((m) => m.__missing)?.__missing ?? false;
 const noSdk = missing || (L.LOOK_MISSING || R.READ_CHAT_MISSING || M.MEMORY_MISSING ? 'the Agent SDK cannot load in this build' : false);
 
@@ -117,14 +118,15 @@ test('the Agent SDK is handed the name, the full description, the zod shape and 
 
 // ---- the tools there are ----
 
-test('the list: look, read_chat, the widgets, then memory\'s three, then task and show_file, each defined once in its own file', { skip: missing }, () => {
-  assert.deepEqual(C.CANOPY_TOOLS.map((t) => t.name), ['look', 'read_chat', 'show_widget', 'read_me', 'remember', 'recall', 'forget', 'task', 'show_file']);
+test('the list: look, read_chat, the widgets, then memory\'s three, then task, show_file and message_chat, each defined once in its own file', { skip: missing }, () => {
+  assert.deepEqual(C.CANOPY_TOOLS.map((t) => t.name), ['look', 'read_chat', 'show_widget', 'read_me', 'remember', 'recall', 'forget', 'task', 'show_file', 'message_chat']);
   assert.equal(C.CANOPY_TOOLS[0], L.LOOK);
   assert.equal(C.CANOPY_TOOLS[1], R.READ_CHAT);
-  assert.deepEqual(C.CANOPY_TOOLS.slice(4), [M.REMEMBER, M.RECALL, M.FORGET, K.TASK, S.SHOW_FILE]);
-  // A chat has only the tools that can work for it: no screen, no look; a host that keeps no memory, none of memory's.
+  assert.deepEqual(C.CANOPY_TOOLS.slice(4), [M.REMEMBER, M.RECALL, M.FORGET, K.TASK, S.SHOW_FILE, X.MESSAGE_CHAT]);
+  // A chat has only the tools that can work for it: no screen, no look; a host that keeps no memory, none of memory's;
+  // a host that cannot deliver to another chat, no message_chat.
   assert.deepEqual(C.toolsFor({}).map((t) => t.name), ['read_chat', 'show_widget', 'read_me', 'task', 'show_file']);
-  assert.deepEqual(C.toolsFor({ look: {}, memory: {} }).map((t) => t.name), ['look', 'read_chat', 'show_widget', 'read_me', 'remember', 'recall', 'forget', 'task', 'show_file']);
+  assert.deepEqual(C.toolsFor({ look: {}, memory: {}, chats: { message: () => {} } }).map((t) => t.name), ['look', 'read_chat', 'show_widget', 'read_me', 'remember', 'recall', 'forget', 'task', 'show_file', 'message_chat']);
   assert.ok(Object.isFrozen(C.CANOPY_TOOLS));
   assert.equal(new Set(C.CANOPY_TOOLS.map((t) => t.name)).size, C.CANOPY_TOOLS.length, 'no two tools share a name');
 });
@@ -134,7 +136,8 @@ test('a tool goes by its Claude name in the window, whichever engine called it',
   assert.equal(T.claudeName(L.LOOK), L.LOOK_TOOL);
   assert.equal(T.claudeName(R.READ_CHAT), R.READ_CHAT_TOOL);
   assert.deepEqual([T.claudeName(M.REMEMBER), T.claudeName(M.RECALL), T.claudeName(M.FORGET)], [M.REMEMBER_TOOL, M.RECALL_TOOL, M.FORGET_TOOL]);
-  assert.deepEqual(C.CANOPY_TOOLS.map(T.relayedName), ['mcp__canopy__look', 'mcp__canopy__read_chat', 'mcp__canopy__show_widget', 'mcp__canopy__read_me', 'mcp__canopy__remember', 'mcp__canopy__recall', 'mcp__canopy__forget', 'mcp__canopy__task', 'mcp__canopy__show_file'], 'what a Codex model calls them');
+  assert.deepEqual(C.CANOPY_TOOLS.map(T.relayedName), ['mcp__canopy__look', 'mcp__canopy__read_chat', 'mcp__canopy__show_widget', 'mcp__canopy__read_me', 'mcp__canopy__remember', 'mcp__canopy__recall', 'mcp__canopy__forget', 'mcp__canopy__task', 'mcp__canopy__show_file', 'mcp__canopy__message_chat'], 'what a Codex model calls them');
+  assert.equal(T.claudeName(X.MESSAGE_CHAT), X.MESSAGE_CHAT_TOOL);
   for (const t of C.CANOPY_TOOLS) assert.equal(T.shownName(T.CANOPY_SERVER, t.name), T.claudeName(t), `${t.name} is drawn as a Claude chat's is`);
   assert.equal(T.shownName('canopy', 'something_new'), null, 'a tool with no home keeps the name it was called by');
   assert.equal(T.shownName('github', 'look'), null, 'another server\'s tool of the same name is not Canopy\'s');
@@ -216,7 +219,8 @@ test('which calls ask, and what a yes for the chat then covers', { skip: missing
   assert.equal(L.lookScope({ url: 'https://example.com:8443/' }), 'web:https://example.com:8443');
   assert.equal(L.lookScope({ url: 'http://example.com/' }), 'web:http://example.com');
   assert.notEqual(L.lookScope({ url: 'https://example.org/' }), L.lookScope({ url: 'https://example.com/' }));
-  assert.equal(L.lookScope({ url: '/Users/me/site/index.html' }), 'file:/Users/me/site/index.html');
+  assert.equal(L.lookScope({ url: '/Users/me/site/index.html' }), `file:${path.resolve('/Users/me/site/index.html')}`, 'the file as this computer names it: D:\\Users\\... on Windows');
+  if (process.platform === 'win32') assert.equal(L.lookScope({ url: 'C:\\Users\\me\\site\\index.html' }), 'file:C:\\Users\\me\\site\\index.html');
   assert.equal(L.lookScope({ window: '  Safari ' }), 'window:safari');
   assert.equal(L.lookScope({}), 'look', 'a call that captures nothing has nothing to cover');
   assert.equal(L.LOOK.scope, L.lookScope);
@@ -300,4 +304,20 @@ test('show_widget waits a moment for the window\'s report on a widget with a scr
   assert.equal(late.content[0].text, W.showResult(args).content[0].text);
   const guide = await W.READ_ME.run({ modules: ['chart'] }, {});
   assert.ok(guide.content[0].text.includes('## <canopy-chart>'));
+});
+
+// ---- show_file: the path a call names ----
+
+test('show_file reads a path the way each computer writes one: file URLs, ~ and the project folder', { skip: missing || (S.__missing ? 'show-file.mjs cannot load' : false) }, () => {
+  const mac = (raw) => S.showPath(raw, '/Users/sam/app', { platform: 'darwin', home: '/Users/sam' });
+  assert.equal(mac('file:///Users/sam/app/a.pdf'), '/Users/sam/app/a.pdf');
+  assert.equal(mac('~/Desktop/b.png'), '/Users/sam/Desktop/b.png');
+  assert.equal(mac('docs/c.md'), path.resolve('/Users/sam/app', 'docs/c.md'));
+  const win = (raw) => S.showPath(raw, 'C:\\Users\\Sam\\app', { platform: 'win32', home: 'C:\\Users\\Sam' });
+  assert.equal(win('file:///C:/Users/Sam/app/my%20deck.pdf'), 'C:\\Users\\Sam\\app\\my deck.pdf', 'a file URL is made a path the proper way');
+  assert.equal(win('~\\Desktop\\b.png'), 'C:\\Users\\Sam\\Desktop\\b.png', '~ with either slash is the home folder');
+  assert.equal(win('~/Desktop/b.png'), 'C:\\Users\\Sam\\Desktop\\b.png');
+  assert.equal(win('docs/c.md'), 'C:\\Users\\Sam\\app\\docs\\c.md', 'from the project folder');
+  assert.equal(win('D:\\shared\\d.xlsx'), 'D:\\shared\\d.xlsx', 'a path with its drive is already whole');
+  assert.equal(win('\\\\server\\share\\e.docx'), '\\\\server\\share\\e.docx', 'and so is one on another computer');
 });

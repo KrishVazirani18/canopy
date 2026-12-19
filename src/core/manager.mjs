@@ -5,13 +5,16 @@
 // is disposed (its conversation stays on disk and reopens with `resume`). A session that is busy,
 // has background work or is waiting on a permission prompt is never evicted, and neither is one the
 // host keeps on screen (`onScreen`, Multi mode's panes), nor one with a prompt scheduled to wake it
-// later (a reminder, a loop): those live in its process and would never fire once it is gone.
+// later (a reminder, a loop): those live in its process and would never fire once it is gone. Nor one
+// the host still holds work for (`keep`: messages queued behind its turn that have not gone out yet).
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { Session } from './session.mjs';
+import { samePath } from './path-keys.mjs';
 
-const sameDir = (a, b) => typeof a === 'string' && typeof b === 'string' && path.resolve(a) === path.resolve(b);
+// One folder however it is spelled: on Windows in any case too (path-keys.mjs).
+const sameDir = (a, b) => samePath(a, b);
 
 function isWorking(session) {
   const working = session.working;
@@ -26,13 +29,15 @@ const hasScheduled = (session) => (session.scheduledCount ?? 0) > 0;
 
 export class SessionManager extends EventEmitter {
   /**
-   * @param {{maxIdle?: number, create?: (opts: object) => import('./session.mjs').Session}} [opts]
+   * @param {{maxIdle?: number, create?: (opts: object) => import('./session.mjs').Session, keep?: (sid: string) => boolean}} [opts]
    *   `create` builds a session from the options given to `open` (the test seam, and where a host adds defaults).
+   *   `keep`: the host still has work for this session that only it can do (a queued message): never evicted.
    */
-  constructor({ maxIdle = 2, create } = {}) {
+  constructor({ maxIdle = 2, create, keep } = {}) {
     super();
     this.maxIdle = Number.isInteger(maxIdle) && maxIdle >= 0 ? maxIdle : 2;
     this.create = typeof create === 'function' ? create : (opts) => new Session(opts);
+    this.keep = typeof keep === 'function' ? keep : () => false;
     this.entries = new Map();       // sid -> { sid, session, cwd, lastUsed, onEvent }
     this.closing = new Map();       // sid -> { sessionId, done: Promise }
     this.onScreen = new Set();      // sids the host shows besides the active one (Multi mode panes): never evicted
@@ -145,10 +150,12 @@ export class SessionManager extends EventEmitter {
     catch (err) { queueMicrotask(() => { throw err; }); }
   }
 
+  #kept(sid) { try { return !!this.keep(sid); } catch { return true; } } // unsure: keep it, never lose its work
+
   #evict(keep) {
     for (const e of [...this.entries.values()]) if (e.session.closed) this.#dispose(e, 'gone');
     const idle = [...this.entries.values()]
-      .filter((e) => e.sid !== this.activeSid && e.sid !== keep && !this.onScreen.has(e.sid) && !isWorking(e.session) && !hasScheduled(e.session))
+      .filter((e) => e.sid !== this.activeSid && e.sid !== keep && !this.onScreen.has(e.sid) && !isWorking(e.session) && !hasScheduled(e.session) && !this.#kept(e.sid))
       .sort((a, b) => a.lastUsed - b.lastUsed);
     while (idle.length > this.maxIdle) this.#dispose(idle.shift(), 'evicted');
   }

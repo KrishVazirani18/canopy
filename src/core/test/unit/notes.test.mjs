@@ -3,7 +3,7 @@
 // starts), the block each engine is handed, and telling a block from the user's own words. Pure: no session here.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { NOTE_OPEN, NOTES_MAX, NoteQueue, escapeNoteTag, isNoteText, noteForClaude, noteForCodex, noteLine, stripLeads, stripNote } from '../../notes.mjs';
+import { NOTE_OPEN, NOTES_MAX, NoteQueue, escapeNoteTag, fromFolder, isNoteText, noteForClaude, noteForCodex, noteLine, stripLeads, stripNote } from '../../notes.mjs';
 import { buildDigest, forClaude, forCodex } from '../../handoff.mjs';
 
 const CWD = '/work/app';
@@ -11,6 +11,17 @@ const block = (...lines) => `<canopy_note>\n${lines.join('\n')}\n</canopy_note>`
 const UNDO_A = 'The user undid your changes to src/a.ts. Don\'t redo them unless the user asks.';
 
 // ---- the words ----
+
+test('on Windows a file in the chat\'s folder is named from there whatever its slashes and case; on the Mac only as written', () => {
+  const win = (files, cwd = 'C:\\Users\\Sam\\app') => noteLine({ kind: 'undo', files }, { cwd, platform: 'win32' });
+  assert.equal(win(['C:\\Users\\Sam\\app\\src\\a.ts']), UNDO_A, 'named with forward slashes, as on the Mac');
+  assert.equal(win(['c:\\users\\sam\\APP\\src\\a.ts']), UNDO_A, 'the file system ignores case, so the note does');
+  assert.equal(win(['C:/Users/Sam/app/src/a.ts'], 'C:\\Users\\Sam\\app\\'), UNDO_A, 'either slash, and a folder written with a slash at its end');
+  assert.equal(fromFolder('C:\\Users\\Sam\\app2\\a.ts', 'C:\\Users\\Sam\\app', 'win32'), 'C:\\Users\\Sam\\app2\\a.ts', 'a folder that only starts the same is another folder, named whole');
+  assert.equal(fromFolder('D:\\app\\a.ts', 'C:\\app', 'win32'), 'D:\\app\\a.ts');
+  assert.equal(fromFolder('/work/App/src/a.ts', CWD, 'darwin'), '/work/App/src/a.ts', 'on the Mac the folder is compared as written, as before');
+  assert.equal(fromFolder('/work/app/src/a.ts', CWD, 'darwin'), 'src/a.ts');
+});
 
 test('undo: the files by name from the chat\'s folder, and what follows from it', () => {
   const line = (files) => noteLine({ kind: 'undo', files }, { cwd: CWD });

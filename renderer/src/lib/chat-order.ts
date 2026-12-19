@@ -1,16 +1,17 @@
 // Where you place chats in the sidebar and the order you give each list. A list sorts by last message until you
 // drag a chat in it, then new chats show up above the ones you placed. A placement never changes a chat's folder.
 import { useSyncExternalStore } from 'react';
+import { isRecord, readStored } from './stored.ts';
 
 const KEY = 'canopy.chatOrder';
 type Layout = { orders: Record<string, string[]>; locations: Record<string, string> };
-let layout: Layout = (() => {
-  try {
-    const saved = JSON.parse(localStorage.getItem(KEY) ?? '{}') ?? {};
-    // Older versions saved just the lists and their order.
-    return { orders: saved.orders ?? saved, locations: saved.locations ?? {} };
-  } catch { return { orders: {}, locations: {} }; }
-})();
+let layout: Layout = readStored(KEY, (saved) => {
+  if (!isRecord(saved)) return undefined;
+  // Older versions saved just the lists and their order.
+  const orders = saved.orders ?? saved;
+  const locations = saved.locations ?? {};
+  return isRecord(orders) && isRecord(locations) ? { orders: orders as Layout['orders'], locations: locations as Layout['locations'] } : undefined;
+}, () => ({ orders: {}, locations: {} }));
 const subs = new Set<() => void>();
 const save = (next: Layout) => {
   layout = next;

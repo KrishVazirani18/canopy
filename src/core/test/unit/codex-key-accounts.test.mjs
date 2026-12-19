@@ -26,6 +26,7 @@ import { Secrets } from '../../../secrets.mjs';
 import { ACCOUNT_CALLS, CodexService } from '../../codex-host.mjs';
 import { KEY_VAR, chatAccount, isPastedKey } from '../../accounts-codex.mjs';
 import { CodexSession } from '../../codex-session.mjs';
+import { assertMode } from '../modes.mjs';
 
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'canopy-unit-codex-key-accounts-')));
 after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -242,7 +243,7 @@ test('a key pasted for Codex: added beside Codex’s login, used for new chats, 
   assert.ok(w.logs.some((l) => l.includes(id)), 'the log names the account by its id');
   for (const secret of [KEY, 'sk-proj', 'NOT-A-REAL-KEY', 'T3BlbkFJ']) assert.ok(!w.everything().includes(secret), `${secret.slice(0, 12)}… is written or sent somewhere`);
   assert.deepEqual(fs.readdirSync(w.userData), ['secrets.json']);
-  assert.equal(fs.statSync(path.join(w.userData, 'secrets.json')).mode & 0o777, 0o600);
+  assertMode(path.join(w.userData, 'secrets.json'), 0o600);
   assert.deepEqual(Object.keys(w.state).sort(), ['accounts', 'chatAccount', 'codexChats']);
   assert.deepEqual(w.state.accounts.list.map((a) => [a.id, a.keyHint]), [['codex-default', null], [id, '7Hq2']], 'the saved state names the account and its last four characters');
 });

@@ -30,6 +30,7 @@
 import { randomUUID } from 'node:crypto';
 import { agyEnv, scratchDir } from './core/agy-host.mjs';
 import { DEFAULT_ID, readStatus } from './core/accounts-agy.mjs';
+import { machineWord } from './core/machine.mjs';
 
 /**
  * idle: no sheet. starting: agy is being asked who is signed in. confirm: someone is, and the sheet asks before
@@ -201,7 +202,7 @@ export class AgyCloudSignIn {
       if (this.phase === 'running') return { ok: true };
       if (this.phase !== 'ready') return { ok: false, code: 'not-ready' };
       const agyPath = this.#path();
-      if (!agyPath) { this.#fail('not-installed', 'Antigravity is not on this Mac.'); return { ok: false, code: 'not-installed' }; }
+      if (!agyPath) { this.#fail('not-installed', `Antigravity is not on this ${machineWord()}.`); return { ok: false, code: 'not-installed' }; }
       const run = this.run;
       clearTimeout(this.timer);
       let pty;

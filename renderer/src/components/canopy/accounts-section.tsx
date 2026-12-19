@@ -28,6 +28,7 @@ import { AddAccount, RenameField, ROW, ROW_BTN, RowActions, RowMark, useAccountR
 import { RowSignIn } from './account-prompt';
 import { AgySignOutConfirm } from './agy-signin';
 import { PageFrame, Section } from './settings/kit';
+import { systemWords } from '@/lib/platform';
 
 /** The section. Its card holds one list, named for the tool so a screen reader says whose accounts these are. */
 function Accounts({ tool, id, footer, children }: { tool: string; id?: string; footer?: string; children: React.ReactNode }) {
@@ -167,7 +168,7 @@ export function CodexAccounts({ installed, id }: { installed: boolean; id?: stri
     <Accounts tool="Codex" id={id}>
       {waiting && <Checking />}
       {signedOut && (
-        <Standing engine="codex" title="Not signed in" detail="Codex is on this Mac, with nobody signed in">
+        <Standing engine="codex" title="Not signed in" detail={`Codex is on this ${systemWords().computer}, with nobody signed in`}>
           <button type="button" onClick={() => { signInToCodex(); }} disabled={!login?.canSignIn} className={ROW_BTN}><LogInIcon className="size-3.5" />{SIGN_IN}</button>
         </Standing>
       )}
@@ -206,7 +207,7 @@ export function AgyAccounts({ installed, id }: { installed: boolean; id?: string
     <Accounts tool="Antigravity" id={id}>
       {waiting && <Checking />}
       {signedOut && (
-        <Standing engine="antigravity" title="Not signed in" detail="Antigravity is on this Mac, with nobody signed in">
+        <Standing engine="antigravity" title="Not signed in" detail={`Antigravity is on this ${systemWords().computer}, with nobody signed in`}>
           <button type="button" onClick={() => { signInToAntigravity(); }} disabled={!canSignIn} className={ROW_BTN}><LogInIcon className="size-3.5" />Sign in…</button>
         </Standing>
       )}

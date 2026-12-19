@@ -193,7 +193,7 @@ test('updateClaude judges by the version before and after, not by the wording', 
 // ---- the Upkeep loop ----
 
 function harness({ version = '2.1.322', busy = false, saved = null, update, probe, engineVersion = '2.1.322', env = {} } = {}) {
-  const h = { version, busy, saved, emits: [], notes: [], logs: [], timers: [], updates: 0, probes: 0, clock: 1_000_000 };
+  const h = { version, busy, saved, emits: [], notes: [], logs: [], timers: [], updates: 0, probes: 0, clock: 1_000_000, online: true, sleeps: 0 };
   h.upkeep = new U.Upkeep({
     claude: () => ({ path: '/c/claude', env: h.env ?? env, version: h.version }),
     refreshVersion: async () => h.version,
@@ -207,6 +207,8 @@ function harness({ version = '2.1.322', busy = false, saved = null, update, prob
     log: (m) => h.logs.push(m),
     now: () => h.clock,
     timers: { set: (fn, ms) => { const t = { fn, ms, cleared: false }; h.timers.push(t); return t; }, clear: (t) => { if (t) t.cleared = true; } },
+    online: () => h.online,
+    sleeps: () => h.sleeps,
   });
   h.pending = () => h.timers.filter((t) => !t.cleared);
   h.fire = async () => { const t = h.pending().at(-1); t.cleared = true; await t.fn(); };
@@ -431,4 +433,61 @@ test('another tool\'s own "do not update me" replaces Claude Code\'s switches fo
   assert.equal(make(() => true).status().blockedBy, null, 'only a sentence counts');
   assert.equal(make(() => { throw new Error('x'); }).status().blockedBy, null, 'a broken check never blocks, and never throws');
   assert.equal(make('not a function').status().blockedBy, 'DISABLE_AUTOUPDATER is set in your environment or Claude Code settings.', 'none given: Claude Code\'s own');
+});
+
+// ---- the network and sleep (Dec 13–18: every scheduled check ran while the Mac was asleep or not yet online) ----
+
+test('Claude Code\'s "claude doctor" hint is never the reason shown; a server out of reach says so in plain words', { skip: missing }, () => {
+  const offline = 'Current version: 2.1.352\nChecking for updates to latest version…\nCouldn\'t check for updates\nCheck your internet connection\nTry running "claude doctor" for diagnostics\n';
+  assert.equal(U.failureReason(offline, ''), U.UNREACHABLE_WORDS);
+  assert.equal(U.failureReason('Current version: 2.1.352\nNo permission to install the update\nTry running "claude doctor" for diagnostics\n', ''), 'No permission to install the update');
+  assert.equal(U.failureReason('Try running "claude doctor" for diagnostics', ''), null, 'nothing but the hint: no reason');
+  assert.equal(U.failureReason('', 'getaddrinfo ENOTFOUND downloads.claude.ai'), U.UNREACHABLE_WORDS);
+  assert.equal(U.outputForLog('a\n\nb\n', 'c'), 'a ⏎ b ⏎ c');
+});
+
+test('offline: a scheduled check is put off, not failed; waking runs it a minute later', { skip: missing }, async () => {
+  const h = harness();
+  h.online = false;
+  h.upkeep.start();
+  await h.fire();
+  assert.equal(h.updates, 0, 'nothing run offline');
+  assert.equal(h.upkeep.status().lastCheck, null, 'no failure shown');
+  assert.equal(h.pending().at(-1).ms, 10 * 60_000, 'a fallback retry in case no wake comes');
+  assert.equal(h.logs.filter((l) => /offline/.test(l)).length, 1);
+  await h.fire(); // still offline: put off again, logged once
+  assert.equal(h.logs.filter((l) => /offline/.test(l)).length, 1, 'one line per wait');
+  h.online = true;
+  h.upkeep.wake();
+  assert.equal(h.pending().length, 1);
+  assert.equal(h.pending()[0].ms, 60_000);
+  await h.fire();
+  assert.equal(h.updates, 1);
+  assert.equal(h.upkeep.status().lastCheck.result, 'current');
+  assert.equal(h.pending().at(-1).ms, 6 * 60 * 60_000, 'back to every six hours');
+  h.upkeep.wake();
+  assert.equal(h.pending().length, 1, 'waking with nothing waiting changes nothing');
+});
+
+test('a scheduled run the Mac slept through is not a failure; Check now still reports what happened', { skip: missing }, async () => {
+  const h = harness({ update: (h) => { h.sleeps += 1; return { result: 'failed', detail: U.UNREACHABLE_WORDS, output: 'Couldn\'t check for updates' }; } });
+  h.upkeep.start();
+  await h.fire();
+  assert.equal(h.upkeep.status().lastCheck, null, 'not shown as a failure');
+  assert.equal(h.upkeep.status().doing, null);
+  assert.match(h.logs.at(-1), /cut short by sleep/);
+  h.upkeep.wake();
+  assert.equal(h.pending().at(-1).ms, 60_000);
+  const r = await h.upkeep.update({ force: true, reason: 'manual' });
+  assert.equal(r.result, 'failed', 'Check now is never hidden');
+  assert.equal(h.upkeep.status().lastCheck.detail, U.UNREACHABLE_WORDS);
+});
+
+test('a real failure online is shown, its whole output logged, and tried again in an hour', { skip: missing }, async () => {
+  const h = harness({ update: () => ({ result: 'failed', detail: 'No permission to install the update', output: 'Current version: 2.1.352 ⏎ No permission to install the update' }) });
+  h.upkeep.start();
+  await h.fire();
+  assert.equal(h.upkeep.status().lastCheck.result, 'failed');
+  assert.ok(h.logs.some((l) => l === 'claude update output: Current version: 2.1.352 ⏎ No permission to install the update'));
+  assert.equal(h.pending().at(-1).ms, 60 * 60_000);
 });

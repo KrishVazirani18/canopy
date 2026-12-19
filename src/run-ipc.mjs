@@ -8,8 +8,14 @@
 // The shell is yours as Terminal opens it (login and interactive, so your PATH, aliases and exported keys are there),
 // started with `-c` on the command, so it ends when the command does.
 //
+// On Windows (see runShell): a bash block runs in Git Bash when Git for Windows is installed, since Claude Code runs
+// its own Bash tool there and so writes bash for it; without Git Bash, and for a PowerShell block, it runs in
+// PowerShell (PowerShell 7 when installed); a cmd block runs in cmd.exe, from a batch file Canopy writes for it and
+// deletes when it ends. The window may say which language the block was written in (`lang`); with none it is taken
+// as a bash block, as on a Mac.
+//
 // The window asks:
-//   run:start  (id, { sid, cwd, code, cols, rows })  → { ok: true } | { error }
+//   run:start  (id, { sid, cwd, code, cols, rows, lang? })  → { ok: true } | { error }
 //   run:input  (id, data)          typing into it
 //   run:resize (id, cols, rows)
 //   run:stop   (id)                → { ok }   ends it (the shell and whatever it started)
@@ -17,12 +23,59 @@
 //   run:data   ({ id, data })      what it printed, as it printed it
 //   run:exit   ({ id, exitCode, signal })
 
+import { randomUUID } from 'node:crypto';
+import { rmSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { envGet, gitBash, powerShell, ptyKill } from './core/processes.mjs';
+
 const MAX_RUNS = 8;          // at once, across every chat
 const MAX_CODE = 20_000;     // characters of one command
 const COLS = [20, 400];
 const ROWS = [2, 200];
 
 const clamp = (n, [lo, hi], fallback) => (Number.isFinite(n) ? Math.min(hi, Math.max(lo, Math.round(n))) : fallback);
+
+const POWERSHELL_LANGS = new Set(['powershell', 'pwsh', 'ps1', 'ps']);
+const CMD_LANGS = new Set(['cmd', 'bat', 'batch']);
+
+/** Is this block run from a batch file (a cmd block on Windows)? */
+export const runsFromScript = (lang, platform = process.platform) => platform === 'win32' && CMD_LANGS.has(String(lang ?? '').toLowerCase());
+
+/**
+ * A cmd block as a batch file. It is not handed to `cmd.exe /c` as an argument: a program's arguments are quoted for
+ * the C runtime (an inner " becomes \"), which cmd.exe does not read, and /c runs only the first line. In a file
+ * every line runs, exactly as written. The code page goes to UTF-8 first, as the file is written in UTF-8.
+ */
+export const batchFile = (code) => ['@echo off', 'chcp 65001 >nul', ...String(code).split(/\r?\n/), ''].join('\r\n');
+
+/**
+ * The program, and its arguments, that run `code` and end with it.
+ *   Mac      the user's login shell (SHELL, else zsh), login and interactive: `-ilc code`
+ *   Windows  a bash block: Git Bash (`-lc`, a login shell, so Git's own tools are on its PATH), else PowerShell;
+ *            a PowerShell block: PowerShell, the command as -EncodedCommand (PowerShell's own quoting of a plain
+ *            -Command argument loses double quotes); a cmd block: cmd.exe running `script`, the batch file the block
+ *            was written to (batchFile). Its command line is given as one string, which node-pty passes on as it is:
+ *            /s takes off only the outer quotes, so the file's path is read whole, spaces and all.
+ * `find` is the test seam for what is installed (processes.mjs gitBash and powerShell).
+ * @returns {{ file: string, args: string[] | string, name: string }}
+ */
+export function runShell(code, { env = {}, lang = '', platform = process.platform, find = { gitBash, powerShell }, script = null } = {}) {
+  if (platform !== 'win32') {
+    const shell = typeof env.SHELL === 'string' && env.SHELL.startsWith('/') ? env.SHELL : '/bin/zsh';
+    return { file: shell, args: ['-ilc', code], name: shell };
+  }
+  const l = String(lang ?? '').toLowerCase();
+  if (CMD_LANGS.has(l)) {
+    const cmd = envGet(env, 'ComSpec', 'win32') || path.win32.join(envGet(env, 'SystemRoot', 'win32') || 'C:\\Windows', 'System32', 'cmd.exe');
+    return { file: cmd, args: `/d /s /c ""${script}""`, name: 'Command Prompt' };
+  }
+  const bash = POWERSHELL_LANGS.has(l) ? null : find.gitBash(env);
+  if (bash) return { file: bash, args: ['-lc', code], name: 'Git Bash' };
+  const ps = find.powerShell(env);
+  return { file: ps, args: ['-NoLogo', '-EncodedCommand', Buffer.from(code, 'utf16le').toString('base64')], name: 'PowerShell' };
+}
 
 /**
  * @param {(channel: string, fn: Function) => void} handle main's guarded `ipcMain.handle`
@@ -36,9 +89,12 @@ const clamp = (n, [lo, hi], fallback) => (Number.isFinite(n) ? Math.min(hi, Math
  *   log?: (msg: string) => void,
  * }} host
  */
-export function registerRuns(handle, { on, send, spawn, chat, env, folder, log }) {
+export function registerRuns(handle, { on, send, spawn, chat, env, folder, log, platform = process.platform, find, tmp = () => os.tmpdir() }) {
   /** @type {Map<string, any>} id -> pty */
   const runs = new Map();
+  /** @type {Map<any, string>} pty -> the batch file it runs, deleted when it ends */
+  const scripts = new Map();
+  const drop = (file) => { if (file) try { rmSync(file, { force: true }); } catch { /* still open: it is in the temp folder */ } };
   const say = (msg) => { try { log?.(msg); } catch { /* never breaks a run */ } };
 
   handle('run:start', async (id, opts) => {
@@ -50,25 +106,34 @@ export function registerRuns(handle, { on, send, spawn, chat, env, folder, log }
     if (runs.size >= MAX_RUNS) return { error: `${MAX_RUNS} commands are already running. Stop one first.` };
     const c = typeof opts?.sid === 'string' ? chat(opts.sid) : null;
     // The chat's own folder when Canopy has it; the window's word for it otherwise (a chat that hasn't started yet).
-    const cwd = c?.cwd || (typeof opts?.cwd === 'string' && opts.cwd.startsWith('/') ? opts.cwd : null) || folder();
+    const cwd = c?.cwd || (typeof opts?.cwd === 'string' && (platform === 'win32' ? path.win32 : path.posix).isAbsolute(opts.cwd) ? opts.cwd : null) || folder();
     if (!cwd) return { error: 'Open a folder first.' };
     let base;
     try { base = env(c); } catch (err) { return { error: String(err?.message ?? err) }; }
-    const shell = typeof base.SHELL === 'string' && base.SHELL.startsWith('/') ? base.SHELL : '/bin/zsh';
+    const lang = typeof opts?.lang === 'string' ? opts.lang : '';
+    let script = null;
+    if (runsFromScript(lang, platform)) {
+      script = path.join(tmp(), `canopy-run-${randomUUID()}.cmd`);
+      try { await writeFile(script, batchFile(code)); } catch (err) { drop(script); return { error: `Could not start Command Prompt: ${String(err?.message ?? err)}` }; }
+    }
+    const { file: shell, args, name } = runShell(code, { env: base, lang, platform, script, ...(find && { find }) });
     let p;
     try {
-      p = spawn(shell, ['-ilc', code], {
+      p = spawn(shell, args, {
         name: 'xterm-256color', cwd,
         cols: clamp(opts?.cols, COLS, 100), rows: clamp(opts?.rows, ROWS, 12),
         env: { ...base, TERM: 'xterm-256color', COLORTERM: 'truecolor' },
       });
     } catch (err) {
-      return { error: `Could not start ${shell}: ${String(err?.message ?? err)}` };
+      drop(script);
+      return { error: `Could not start ${name}: ${String(err?.message ?? err)}` };
     }
     runs.set(id, p);
+    if (script) scripts.set(p, script);
     say(`run ${id}: started in ${cwd}`);
     p.onData((data) => { if (runs.get(id) === p) send('run:data', { id, data }); });
     p.onExit(({ exitCode, signal }) => {
+      drop(scripts.get(p)); scripts.delete(p);
       if (runs.get(id) !== p) return;
       runs.delete(id);
       say(`run ${id}: exit ${exitCode}${signal ? ` (signal ${signal})` : ''}`);
@@ -84,15 +149,21 @@ export function registerRuns(handle, { on, send, spawn, chat, env, folder, log }
     if (!p) return { ok: false };
     // Hang up, as closing a Terminal window does: the shell passes it on to what it started. Still there a moment
     // later, it is killed. Its exit is reported as for any run.
-    try { p.kill('SIGHUP'); } catch { /* already gone */ }
-    const t = setTimeout(() => { if (runs.get(id) === p) try { p.kill('SIGKILL'); } catch { /* gone */ } }, 1500);
+    // On Windows there are no signals: closing the console ends what runs in it (processes.mjs ptyKill).
+    try { ptyKill(p, 'SIGHUP', platform); } catch { /* already gone */ }
+    const t = setTimeout(() => { if (runs.get(id) === p) try { ptyKill(p, 'SIGKILL', platform); } catch { /* gone */ } }, 1500);
     t.unref?.();
     return { ok: true };
   });
 
   return {
     /** Ends every run (the app is quitting). */
-    stopAll() { for (const p of runs.values()) try { p.kill('SIGHUP'); } catch { /* gone */ } runs.clear(); },
+    stopAll() {
+      for (const p of runs.values()) try { ptyKill(p, 'SIGHUP', platform); } catch { /* gone */ }
+      runs.clear();
+      for (const f of scripts.values()) drop(f);
+      scripts.clear();
+    },
     get count() { return runs.size; },
   };
 }

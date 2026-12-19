@@ -53,11 +53,15 @@ test('updateAgy runs agy’s own `agy update` and judges by the version before a
 test('updateAgy: no agy, a failure, a timeout and a broken command each fail cleanly with a reason', { skip: missing }, async () => {
   assert.deepEqual(await Y.updateAgy({ agyPath: null }), { result: 'failed', version: null, detail: 'Antigravity is not installed.' });
   let f = fakeRun(['1.5.29', '1.5.29'], { ok: false, stderr: 'Error: could not reach the update server\n' });
-  assert.deepEqual(await Y.updateAgy({ agyPath: '/a', env: {}, runFn: f.runFn, cwd: '/tmp/x' }), { result: 'failed', version: '1.5.29', detail: 'Error: could not reach the update server' });
+  assert.deepEqual(await Y.updateAgy({ agyPath: '/a', env: {}, runFn: f.runFn, cwd: '/tmp/x' }), { result: 'failed', version: '1.5.29', detail: 'Couldn’t reach the update server.', output: 'Error: could not reach the update server' });
+  // What agy printed on Dec 13–18, on a network whose DNS refused its updater's name: plain words, the whole of it logged.
+  const dns = 'Error: failed to check for updates: failed to fetch manifest: Get "https://x.run.app/manifests/darwin_arm64.json": dial tcp: lookup x.run.app: no such host';
+  f = fakeRun(['1.6.0', '1.6.0'], { ok: false, stderr: `${dns}\n` });
+  assert.deepEqual(await Y.updateAgy({ agyPath: '/a', env: {}, runFn: f.runFn, cwd: '/tmp/x' }), { result: 'failed', version: '1.6.0', detail: 'Couldn’t reach the update server.', output: dns });
   f = fakeRun(['1.5.29', null], { ok: false, timedOut: true });
-  assert.deepEqual(await Y.updateAgy({ agyPath: '/a', env: {}, runFn: f.runFn, cwd: '/tmp/x' }), { result: 'failed', version: '1.5.29', detail: 'The update took too long and was stopped.' });
+  assert.deepEqual(await Y.updateAgy({ agyPath: '/a', env: {}, runFn: f.runFn, cwd: '/tmp/x' }), { result: 'failed', version: '1.5.29', detail: 'The update took too long and was stopped.', output: '' });
   f = fakeRun([], { ok: false });
-  assert.deepEqual(await Y.updateAgy({ agyPath: '/a', env: {}, runFn: f.runFn, cwd: '/tmp/x' }), { result: 'failed', version: null, detail: 'Antigravity did not say why.' });
+  assert.deepEqual(await Y.updateAgy({ agyPath: '/a', env: {}, runFn: f.runFn, cwd: '/tmp/x' }), { result: 'failed', version: null, detail: 'Antigravity did not say why.', output: '' });
   assert.equal((await Y.updateAgy({ agyPath: '/a', env: {}, runFn: async () => { throw new Error('boom'); }, cwd: '/tmp/x' })).result, 'failed');
 });
 

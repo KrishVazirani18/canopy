@@ -3,10 +3,8 @@ import { timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import net from 'node:net';
-import os from 'node:os';
-import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { chromeRequest, chromeResponse } from './background-chrome.mjs';
+import { chromePortFile, chromeRequest, chromeResponse } from './background-chrome.mjs';
 import { chromeAccess } from './background-chrome-access.mjs';
 
 const require = createRequire(import.meta.url);
@@ -42,7 +40,7 @@ const browser = {
     if (connected?.connected) await connected.disconnect().catch(() => {});
   },
 };
-const portFile = path.join(os.homedir(), 'Library', 'Application Support', 'Google', 'Chrome', 'DevToolsActivePort');
+const portFile = chromePortFile();
 const [socketPath, connectionMarker] = process.argv.slice(2);
 const allowBrowser = chromeAccess({
   connectionMarker,

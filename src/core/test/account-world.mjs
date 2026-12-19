@@ -4,6 +4,7 @@
 // builds a path from the real home folder, and nothing reads or writes a real Claude Code folder or login.
 import fs from 'node:fs';
 import path from 'node:path';
+import { fakeBin } from './fake-bin.mjs';
 
 export const put = (file, text = '') => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); return file; };
 export const json = (file, value) => put(file, JSON.stringify(value, null, 2));
@@ -11,11 +12,9 @@ export const read = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
 export const names = (dir) => fs.readdirSync(dir).sort();
 export const stamp = (file) => { const st = fs.lstatSync(file); return `${st.ino} ${st.size} ${st.mtimeMs}`; };
 export const isLinkTo = (p, to) => fs.lstatSync(p).isSymbolicLink() && fs.readlinkSync(p) === to;
-/** An executable shell script, standing in for `claude`. */
+/** An executable shell script, standing in for `claude` (fake-bin.mjs: on Windows, an .exe that runs it). */
 export function script(file, body) {
-  put(file, `#!/bin/sh\n${body}\n`);
-  fs.chmodSync(file, 0o755);
-  return file;
+  return fakeBin(file, body);
 }
 
 // What Claude Code keeps per sign-in or per Mac. None of it may ever be linked into an account folder.

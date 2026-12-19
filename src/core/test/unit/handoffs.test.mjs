@@ -8,10 +8,11 @@ import path from 'node:path';
 import { after, afterEach, test } from 'node:test';
 import { createFakeCodex } from '../fake-codex.mjs';
 import { sleep } from '../helpers.mjs';
-import { Handoffs, HANDOFF_FOLDERS_MAX, MOVE_BUSY, MOVE_EMPTY, MOVE_FAILED, readThreadCursor, sessionTitle, threadCursor } from '../../../handoffs.mjs';
+import { Handoffs, HANDOFF_FOLDERS_MAX, HISTORY_GONE, HISTORY_UNAVAILABLE, MOVE_BUSY, MOVE_EMPTY, MOVE_FAILED, MOVE_RETRY, readThreadCursor, sessionTitle, threadCursor } from '../../../handoffs.mjs';
 import { ChatHost } from '../../../chats.mjs';
 import { CodexSession } from '../../codex-session.mjs';
 import { HANDOFF_OPEN, forClaude, isHandoffText } from '../../handoff.mjs';
+import { assertMode } from '../modes.mjs';
 
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'canopy-unit-handoffs-')));
 const work = path.join(root, 'work');
@@ -49,7 +50,6 @@ function make(opts = {}) {
   return { h, dir, state };
 }
 const about = (extra = {}) => ({ cwd: work, busy: false, mode: 'acceptEdits', toEngine: 'codex', ...extra });
-const modeOf = (p) => fs.statSync(p).mode & 0o777;
 
 test('a busy chat is refused, and nothing is written', async () => {
   const { h, dir } = make();
@@ -64,9 +64,13 @@ test('a chat with nothing in it, one that cannot be read, and a move that names 
   assert.deepEqual(await make().h.prepare({ fromModel: 'x' }, about()), { ok: false, message: MOVE_FAILED });
   assert.deepEqual(await make().h.prepare(null, about()), { ok: false, message: MOVE_FAILED });
   assert.deepEqual(await make().h.prepare(MOVE, {}), { ok: false, message: MOVE_FAILED });
+  assert.deepEqual(await make({ history: [{ kind: 'notice', level: 'warn', text: 'That chat is no longer on disk.', code: HISTORY_GONE }] }).h.prepare(MOVE, about()), { ok: false, message: MOVE_FAILED });
+  // Could not be read just now: said so, to try again, and nothing is written.
   const thrower = make({ with: { historyOf: async () => { throw new Error('boom'); } } });
-  assert.deepEqual(await thrower.h.prepare(MOVE, about()), { ok: false, message: MOVE_FAILED }, 'never throws');
-  assert.match(thrower.state.logs[0], /boom/);
+  assert.deepEqual(await thrower.h.prepare(MOVE, about()), { ok: false, message: MOVE_RETRY }, 'never throws');
+  assert.deepEqual(fs.readdirSync(thrower.dir), []);
+  const down = make({ history: [{ kind: 'notice', level: 'warn', text: 'Could not load history: Codex is not available.', code: HISTORY_UNAVAILABLE }] });
+  assert.deepEqual(await down.h.prepare(MOVE, about()), { ok: false, message: MOVE_RETRY });
 });
 
 test('the two files exist with the right modes, under a key made of the time and the old chat\'s id', async () => {
@@ -76,9 +80,9 @@ test('the two files exist with the right modes, under a key made of the time and
   assert.match(r.key, /^[0-9a-z]+-11111111$/);
   assert.equal(r.key.split('-')[0], (1794800001000).toString(36));
   const folder = path.join(dir, r.key);
-  assert.equal(modeOf(folder), 0o700);
-  assert.equal(modeOf(path.join(folder, 'digest.md')), 0o600);
-  assert.equal(modeOf(path.join(folder, 'transcript.md')), 0o600);
+  assertMode(folder, 0o700);
+  assertMode(path.join(folder, 'digest.md'), 0o600);
+  assertMode(path.join(folder, 'transcript.md'), 0o600);
   const digest = fs.readFileSync(path.join(folder, 'digest.md'), 'utf8');
   assert.ok(digest.startsWith(HANDOFF_OPEN));
   assert.match(digest, /ran on Opus 5\.5/);
@@ -457,4 +461,39 @@ test('a moved chat closed before its first message leaves nothing behind but its
   await host.manager.close(r.sid, { graceMs: 50 });
   assert.equal(h.pending.size, 0);
   assert.equal(state.links, undefined);
+});
+
+test('target: where a move to each maker goes, by the saved links and each session\'s own maker, in every order', () => {
+  const ENGINES = ['claude', 'codex', 'antigravity'];
+  const ids = { claude: 'claude-a', codex: 'codex-b', antigravity: 'agy-c' };
+  const engineOf = (id) => Object.keys(ids).find((e) => ids[e] === id) ?? 'claude';
+  const link = (from, to, at, extra = {}) => ({ from: { id: ids[from], engine: from }, to: { id: ids[to], engine: to }, cwd: work, at, ...extra });
+  for (const first of ENGINES) {
+    // Never moved: the chat itself on its own maker (a pending move undone), and nowhere on any other.
+    const alone = make().h;
+    for (const to of ENGINES) assert.equal(alone.target(ids[first], to, engineOf), to === first ? ids[first] : null, `${first} alone, to ${to}`);
+    for (const second of ENGINES.filter((e) => e !== first)) {
+      const third = ENGINES.find((e) => e !== first && e !== second);
+      // first → second: back to the first maker's session; the third maker has none yet.
+      const two = make({ links: { [ids[second]]: link(first, second, 10) } }).h;
+      assert.equal(two.target(ids[second], first, engineOf), ids[first], `${first}>${second}, back to ${first}`);
+      assert.equal(two.target(ids[second], third, engineOf), null, `${first}>${second}, on to ${third}: a new session`);
+      assert.equal(two.target(ids[second], second, engineOf), ids[second], `${first}>${second}, to ${second}: itself`);
+      // A pending move from the first session (not saved yet) moved again to the third maker: never back to the first.
+      assert.equal(alone.target(ids[first], third, engineOf), null, `pending ${first}>${second}, then ${third}`);
+      // first → second → third: each maker's own session, whichever is on screen.
+      const all = make({ links: { [ids[second]]: link(first, second, 10), [ids[third]]: link(second, third, 20) } }).h;
+      for (const to of ENGINES) for (const from of ENGINES) assert.equal(all.target(ids[from], to, engineOf), ids[to], `${first}>${second}>${third} on ${from}, to ${to}`);
+    }
+  }
+});
+
+test('target: a session the links say is one maker\'s but runs on another is never gone back to', () => {
+  const { h } = make({ links: { 'codex-b': { from: { id: 'claude-a', engine: 'codex' }, to: { id: 'codex-b', engine: 'codex' }, cwd: work, at: 10 } } });
+  const engineOf = (id) => (id === 'codex-b' ? 'codex' : 'claude');
+  assert.equal(h.target('codex-b', 'antigravity', engineOf), null);
+  assert.equal(h.target('codex-b', 'claude', engineOf), 'claude-a', 'by the maker it really runs on, not the one written down');
+  assert.equal(h.target('codex-b', 'claude', () => { throw new Error('x'); }), null);
+  assert.equal(h.target('', 'claude', engineOf), null);
+  assert.equal(h.target('codex-b', 'claude'), null);
 });

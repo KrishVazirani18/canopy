@@ -161,11 +161,12 @@ export function agyEngine({ env, checkKey, cli = agyCli } = {}) {
  *   onUpkeep?: (status: object | null, note: object | null) => void,   agy's upkeep status changed
  *   loadUpkeep?: () => object | null, saveUpkeep?: (s: object) => unknown,   state.json's `agyUpkeep`
  *   schedule?: boolean,                     false: upkeep never updates on a timer (a throwaway copy)
+ *   online?: () => boolean, sleeps?: () => number,   is the Mac online, and how often it has slept (upkeep waits for the network)
  *   log?: (msg: string) => void,
  *   cli?: typeof agyCli, spawnFn?: Function, runFn?: Function, find?: typeof findAgy, version?: typeof agyVersion,   test seams
  * }} host
  */
-export function registerAgy(handle, { engine, env, patchEnv, accounts, usage, sessions, isBusy, open, send, on, ptySpawn, onModelsChanged, onUpkeep, loadUpkeep, saveUpkeep, schedule = true, log, cli = agyCli, spawnFn, runFn, find = findAgy, version = agyVersion } = {}) {
+export function registerAgy(handle, { engine, env, patchEnv, accounts, usage, sessions, isBusy, open, send, on, ptySpawn, onModelsChanged, onUpkeep, loadUpkeep, saveUpkeep, schedule = true, online, sleeps, log, cli = agyCli, spawnFn, runFn, find = findAgy, version = agyVersion } = {}) {
   const say = (m) => { try { log?.(m); } catch { /* logging never breaks a call */ } };
   const info = () => { const e = call(env); return isPlain(e) ? e : null; };
   const agyPath = () => info()?.agyPath ?? null;
@@ -276,7 +277,7 @@ export function registerAgy(handle, { engine, env, patchEnv, accounts, usage, se
       tool: () => ({ path: agyPath(), env: info()?.env ?? null, version: info()?.agyVersion ?? null }),
       refreshVersion, service: () => service, sessions,
       onUpdated: modelsChanged, isBusy: () => call(isBusy, false) === true,
-      load: loadUpkeep, save: saveUpkeep, schedule, ...(runFn && { runFn }),
+      load: loadUpkeep, save: saveUpkeep, schedule, online, sleeps, ...(runFn && { runFn }),
       onChange: (status, note) => { try { onUpkeep?.(agyPath() ? { ...status, note } : null, note); } catch { /* the next change says it again */ } },
       log: (m) => say(`antigravity upkeep: ${m}`),
     });

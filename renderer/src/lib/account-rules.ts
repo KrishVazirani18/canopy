@@ -39,6 +39,7 @@
 // account-folders-rules.test.mjs and account-trouble.test.mjs).
 import type { Account, AccountsState, Engine } from './api';
 import { ENGINES, ENGINE_IDS, toolName } from './engine-registry.ts';
+import { platform, systemWords, type Platform } from './platform.ts';
 
 // ---------- an account's row in Settings ----------
 
@@ -178,14 +179,14 @@ const KEYS: Record<Engine, { line: string; placeholder: string; home: string }> 
  * What the sheet says for a maker's key: its title, the one sentence under it, the field's hint and the quiet line
  * below. `replace`: the sheet gives an account another key.
  */
-export function keySheetWords(engine: Engine, replace?: { label: string } | null): { title: string; line: string; placeholder: string; note: string } {
+export function keySheetWords(engine: Engine, replace?: { label: string } | null, p: Platform = platform()): { title: string; line: string; placeholder: string; note: string } {
   const maker = (ENGINES[engine] ?? ENGINES.claude).company;
   const words = KEYS[engine] ?? KEYS.claude;
   return {
     title: replace ? 'Replace key' : 'Paste an API key',
     line: replace ? `Paste another ${maker} API key for ${replace.label}. The one it has now stays until the new one checks out.` : words.line,
     placeholder: words.placeholder,
-    note: `Canopy checks it with ${maker}, then keeps it in your Keychain. Only its last four characters are shown.`,
+    note: `Canopy checks it with ${maker}, then ${systemWords(p).keyKept}. Only its last four characters are shown.`,
   };
 }
 
@@ -264,12 +265,12 @@ export const takesSignIn = (a: Pick<Account, 'engine' | 'kind'>) => a.engine ===
 /** Would signing in to Claude Code again fix this account? (For Codex's login: codex-login-rules.ts `rowSignIn`.) */
 export const signsIn = (a: Pick<Account, 'engine' | 'kind' | 'state'>) => takesSignIn(a) && SIGN_IN_FIXES.has(a.state);
 
-function lineFor(a: Account): string {
+function lineFor(a: Account, p: Platform = platform()): string {
   const maker = MAKER[a.engine];
   switch (a.state) {
     case 'mismatch': return `${maker} is using a different login.`;
     case 'missing': return `The folder for ${a.label} is missing.`;
-    case 'locked': return `The key for ${a.label} couldn’t be read from the Keychain.`;
+    case 'locked': return `The key for ${a.label} couldn’t ${systemWords(p).keyRead}.`;
     case 'invalid-key': return `The key for ${a.label} no longer works.`;
     case 'blocked': return `${a.label} can’t be used: ${a.why ?? 'your settings choose the login'}.`;
     default: return `${maker} is signed out.`;
