@@ -31,8 +31,15 @@ test('what macOS would launch, install or mount is never opened: by its name, in
 });
 
 test('a file that would open in a terminal is never opened: a Unix executable, or whatever a terminal is the default app for', async () => {
-  assert.equal(await runs(file('deploy', 0o755)), true, 'no extension and the execute bit: macOS runs it in Terminal');
-  assert.equal(await runs(file('LICENSE', 0o644)), false, 'no extension, not executable: just a file');
+  // Simulate Unix mode bits even when this test runs on Windows, where chmod cannot set the execute bit.
+  const deploy = file('deploy');
+  const executable = fs.statSync(deploy);
+  executable.mode |= 0o100;
+  assert.equal(await wouldRun(deploy, executable), true, 'no extension and the execute bit: macOS runs it in Terminal');
+  const license = file('LICENSE');
+  const readable = fs.statSync(license);
+  readable.mode &= ~0o111;
+  assert.equal(await wouldRun(license, readable), false, 'no extension, not executable: just a file');
   assert.equal(await runs(file('build.sh', 0o644), () => 'Terminal'), true, 'a Mac where .sh opens in Terminal');
   assert.equal(await runs(file('build2.sh', 0o644), () => 'iTerm2'), true);
   assert.equal(await runs(file('build3.sh', 0o644), () => 'Visual Studio Code'), false, 'a Mac where .sh opens in an editor');
@@ -54,14 +61,16 @@ test('what only shows is opened: a document, a picture, a folder; and when macOS
 // ---- the path a chat wrote ----
 
 test('a path from a chat: ~ is the home folder, a relative one is inside the chat’s folder, an absolute one is itself', () => {
-  const home = '/Users/sam', cwd = '/Users/sam/app';
-  assert.equal(resolveClicked('~', cwd, home), '/Users/sam');
-  assert.equal(resolveClicked('~/notes/todo.md', cwd, home), '/Users/sam/notes/todo.md');
-  assert.equal(resolveClicked('src/main.js', cwd, home), '/Users/sam/app/src/main.js');
-  assert.equal(resolveClicked('./src/../README.md', cwd, home), '/Users/sam/app/README.md');
-  assert.equal(resolveClicked('/etc/hosts', cwd, home), '/etc/hosts');
-  assert.equal(resolveClicked('~ada/file', cwd, home), '/Users/sam/app/~ada/file', 'only a bare ~ is the home folder');
-  assert.equal(resolveClicked('notes.md', null, home), '/Users/sam/notes.md', 'no chat folder: the home folder');
+  const home = path.join(root, 'sam');
+  const cwd = path.join(home, 'app');
+  const absolute = path.join(root, 'etc', 'hosts');
+  assert.equal(resolveClicked('~', cwd, home), home);
+  assert.equal(resolveClicked('~/notes/todo.md', cwd, home), path.join(home, 'notes', 'todo.md'));
+  assert.equal(resolveClicked('src/main.js', cwd, home), path.join(cwd, 'src', 'main.js'));
+  assert.equal(resolveClicked('./src/../README.md', cwd, home), path.join(cwd, 'README.md'));
+  assert.equal(resolveClicked(absolute, cwd, home), absolute);
+  assert.equal(resolveClicked('~ada/file', cwd, home), path.join(cwd, '~ada', 'file'), 'only a bare ~ is the home folder');
+  assert.equal(resolveClicked('notes.md', null, home), path.join(home, 'notes.md'), 'no chat folder: the home folder');
   assert.equal(resolveClicked('', cwd, home), cwd);
 });
 

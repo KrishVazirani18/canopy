@@ -1,7 +1,9 @@
 // Today's activity for Home (src/day-activity.mjs): working time, cost and chats per quarter hour, from transcripts.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import fsPromises from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { dayActivity, dayKey, spendByDay, SLOT } from '../../../day-activity.mjs';
@@ -235,20 +237,29 @@ test('two reads at once take turns: neither loses its place in a file, and what 
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-// A transcript written by `sudo claude` sits in the user's folder and cannot be opened; one can also go between being listed and being read.
-test('a transcript that cannot be opened is left out: the day and the spend are counted from the rest', { skip: process.getuid?.() === 0 && 'root can open anything' }, async () => {
+// Leave the file visible to the scan and make its open fail, as with a transcript whose access changed after listing.
+test('a transcript that cannot be opened is left out: the day and the spend are counted from the rest', async (t) => {
   const { dir, proj } = setup();
   const locked = path.join(proj, 'locked.jsonl');
+  const open = fsPromises.open;
+  const unavailable = t.mock.method(fsPromises, 'open', async (file, ...args) => {
+    if (file === locked) throw Object.assign(new Error('Test transcript cannot be opened'), { code: 'EACCES' });
+    return open(file, ...args);
+  });
+  syncBuiltinESMExports();
   try {
     writeFileSync(path.join(proj, 'a.jsonl'), lines([you(540), claude(546, 'end_turn', 'm1')]));
     writeFileSync(locked, lines([you(600), claude(606, 'end_turn', 'm2')]));
-    chmodSync(locked, 0o000);
     const d = await dayActivity({ since, now: since + 700 * MIN, configDir: dir });
     assert.equal(d.busy, 6 * MIN);
     assert.equal(d.chats, 1);
     assert.ok(Math.abs(d.cost - 4) < 1e-9, `the one reply that could be read: ${d.cost}`);
     assert.deepEqual(await spendByDay({ from: since, to: since + 1440 * MIN, configDir: dir }), { [dayKey(since + 720 * MIN)]: { '': 4 } });
-  } finally { try { chmodSync(locked, 0o600); } catch {} rmSync(dir, { recursive: true, force: true }); }
+  } finally {
+    unavailable.mock.restore();
+    syncBuiltinESMExports();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('spendByDay: days that are over, each reply on the local day it landed, without disturbing today’s read', async () => {

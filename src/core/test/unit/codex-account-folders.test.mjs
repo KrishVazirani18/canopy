@@ -224,7 +224,8 @@ test('a pasted key: its folder is made and put in order at every launch, with th
   assert.ok(fs.lstatSync(path.join(dir, 'sessions')).isSymbolicLink(), 'the chats are the user’s own');
   const file = path.join(dir, 'auth.json');
   assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { auth_mode: 'apikey', OPENAI_API_KEY: OKEY, tokens: null, last_refresh: null });
-  assert.equal(fs.statSync(file).mode & 0o777, 0o600, 'readable by the user alone');
+  // Windows reports synthesized mode bits for files in the user's profile, which inherits its access controls.
+  if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600, 'readable by the user alone');
   // A replaced key is the one the next launch writes; nothing is left half-written beside it.
   t.folders.guardKey(key, OKEY2);
   assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).OPENAI_API_KEY, OKEY2);

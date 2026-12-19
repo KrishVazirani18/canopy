@@ -6,6 +6,8 @@ name: Windows app
 on:
   push:
     branches: [main, windows]
+    paths-ignore:
+      - 'src/core/test/**'
   workflow_dispatch:
 
 permissions:
@@ -13,7 +15,7 @@ permissions:
 
 concurrency:
   group: windows-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/windows' }}
 
 jobs:
   package:

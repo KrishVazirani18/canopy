@@ -1280,6 +1280,9 @@ test('shutdown is bounded: a server that never answers holds the quit for the ti
   await tel.init();
   tel.markNoticeShown();
   tel.track('app_closed', { open_min: 1 });
+  // Time the wait for an in-flight request separately from writing its event to disk.
+  void tel.flush();
+  await until(() => server.requests.length === 1);
   const t0 = Date.now();
   await tel.shutdown({ timeoutMs: 150 });
   const took = Date.now() - t0;

@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { chatCost, replyCost } from '../../../chat-cost.mjs';
+import { projectFolder } from '../../transcript.mjs';
 
 const M = 1_000_000;
 const near = (got, want, what) => assert.ok(Math.abs(got - want) < 1e-9, `${what ?? 'cost'}: ${got} is not ${want}`);
@@ -56,13 +57,13 @@ test('a Fast reply costs twice as much, one kept in the US a tenth more, and bot
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'canopy-unit-chat-cost-'));
 after(() => fs.rmSync(root, { recursive: true, force: true }));
 
-const WORK = '/Users/test/my app';
+const WORK = path.join(root, 'my app');
 let made = 0;
 /** A chat's place in a Claude Code folder of its own: { config, id, file, agents }. */
 function chat() {
   const config = path.join(root, `config-${made++}`);
   const id = `00000000-0000-4000-8000-00000000000${made}`;
-  const dir = path.join(config, 'projects', '-Users-test-my-app'); // how Claude Code names the project's folder
+  const dir = projectFolder(WORK, config);
   fs.mkdirSync(dir, { recursive: true });
   return { config, id, file: path.join(dir, `${id}.jsonl`), agents: path.join(dir, id, 'subagents') };
 }
@@ -115,7 +116,7 @@ test('no transcript, no id, or an id that is not one: null, and nothing is read'
   const c = chat();
   assert.equal(await chatCost(c.id, WORK, c.config), null, 'the chat has written nothing yet');
   fs.writeFileSync(c.file, `${reply('m1', M)}\n`);
-  assert.equal(await chatCost(c.id, '/Users/test/another', c.config), null, 'another folder');
+  assert.equal(await chatCost(c.id, path.join(root, 'another'), c.config), null, 'another folder');
   for (const bad of [null, '', '../' + c.id, `${c.id}/../x`, 'a b']) assert.equal(await chatCost(bad, WORK, c.config), null, String(bad));
   assert.equal(await chatCost(c.id, '', c.config), null);
   near((await chatCost(c.id, WORK, c.config)).total, 4);
