@@ -48,8 +48,11 @@
 //   inFlight    adaptHistory only: the last turn is still running, so leave its
 //               unfinished tool calls open instead of marking them interrupted
 //   now         clock for throttling (tests)
+//   platform    the computer Codex runs on (default: this one): only on 'win32' is a PowerShell, cmd.exe or
+//               Git Bash wrapper taken off a command to show what the model typed
 // }
 import { stripLeads } from './notes.mjs';
+import { peerEvent, unwrapPeer } from './peer-text.mjs';
 
 import { NEARING_PERCENT, limitsFromCodex, nearingText, reachedText } from './limits.mjs';
 import { shownName } from './tool-registry.mjs';
@@ -72,6 +75,10 @@ const NOT_CHANGED = 'Not approved, so nothing was changed.';
 const DATA_URL = /^data:(image\/[a-z+.-]+);base64,/i;
 // `/bin/zsh -lc '…'`: Codex wraps every command in a login shell. The user should see what the model typed.
 const SHELL_WRAP = /^(?:\S*\/)?(?:zsh|bash|sh|dash|ksh|fish)\s+-[a-z]*c\s+/;
+// On Windows Codex wraps them in PowerShell (`C:\WINDOWS\…\powershell.exe -NoProfile -Command '…'`, or pwsh), or in
+// Git Bash or cmd.exe, each named by a full path that is itself quoted when it has a space in it. Only unwrapped on
+// Windows: on a Mac a `pwsh -c '…'` or `cmd /c …` the model typed is what it ran, and is shown as it is.
+const WIN_SHELL_WRAP = /^(?:(['"])[^'"]*?|(?:[A-Za-z]:)?(?:[^\s'"]*[\\/])?)(?:(?:powershell|pwsh)(?:\.exe)?\1?\s+(?:-(?:NoProfile|NoLogo|NonInteractive)\s+|-ExecutionPolicy\s+\S+\s+)*-(?:Command|c)|(?:bash|zsh|sh)(?:\.exe)?\1?\s+-[a-z]*c|(cmd)(?:\.exe)?\1?\s+\/[cC])\s+/i;
 
 // [error code for turn-end, sentence for the transcript]. No sentence means Codex's own words are shown.
 const CODEX_ERRORS = {
@@ -215,19 +222,23 @@ function shellWord(rest) {
   return out;
 }
 
-function bareCommand(command) {
+function bareCommand(command, platform = process.platform) {
   const s = str(command);
   const m = SHELL_WRAP.exec(s);
-  if (!m) return s;
-  const word = shellWord(s.slice(m[0].length).trim());
-  return word || s;
+  if (m) return shellWord(s.slice(m[0].length).trim()) || s;
+  const w = platform === 'win32' ? WIN_SHELL_WRAP.exec(s) : null;
+  if (!w) return s;
+  const rest = s.slice(w[0].length).trim();
+  // cmd.exe takes the rest of its line as the command, quoted or not.
+  if (w[2]) return (/^"[^"]*"$/.test(rest) ? rest.slice(1, -1) : rest) || s;
+  return shellWord(rest) || s;
 }
 
 // Codex parses each command into actions. A command that is one read, one search
 // or one listing is shown as that; everything else is a command.
-function commandTool(src) {
+function commandTool(src, platform) {
   const actions = list(src?.commandActions).filter(isObj);
-  const bare = clip(bareCommand(src?.command), INPUT_CAP);
+  const bare = clip(bareCommand(src?.command, platform), INPUT_CAP);
   if (actions.length !== 1) return { name: 'Bash', input: { command: bare } };
   const a = actions[0];
   const typed = clip(str(a.command) || bare, INPUT_CAP);
@@ -315,10 +326,11 @@ function webTool(item) {
 const mcpName = (server, tool) => shownName(server, tool) ?? `mcp__${server || 'server'}__${tool || 'tool'}`;
 
 // The rows an item draws: [{ id, name, input }]. [] for a known item with no row, null for an item that is not a tool.
-function toolRows(item) {
+// `platform`: which computer Codex runs on (opts.platform, the one Canopy is on unless a test says otherwise).
+function toolRows(item, platform) {
   const id = item.id;
   switch (item.type) {
-    case 'commandExecution': return [{ id, ...commandTool(item) }];
+    case 'commandExecution': return [{ id, ...commandTool(item, platform) }];
     case 'fileChange': return list(item.changes).map((c, i) => changeRow(item, c, i));
     case 'mcpToolCall': return [{ id, name: mcpName(str(item.server), str(item.tool)), input: argsOf(item.arguments) }];
     case 'dynamicToolCall':
@@ -525,6 +537,9 @@ function userEvents(item, ctx) {
   const { text: sent, images, imageData } = inputText(item.content);
   const text = stripLeads(sent); // a moved chat's digest or a note of Canopy's, when it had to ride in the message, is not the user's words
   if (!text.trim() && !images) return [];
+  // Another chat's message, sent through Canopy (peer-text.mjs): a prompt only in form.
+  const peer = images ? null : unwrapPeer(text);
+  if (peer) return [peerEvent(peer, { uuid: item.id ?? null, at: ctx.at })];
   const ev = { kind: 'user-text', text: text || (images === 1 ? '[image]' : `[${images} images]`), images, documents: 0, uuid: item.id ?? null, at: ctx.at };
   if (imageData.length) ev.imageData = imageData;
   return [ev];
@@ -597,7 +612,7 @@ function itemStarted(p, ctx) {
     default: {
       if (SILENT_ITEMS.has(item.type)) return [];
       if (LATE_ITEMS.has(item.type)) return [];
-      const rows = toolRows(item);
+      const rows = toolRows(item, ctx.opts.platform);
       if (!rows || !rowable(item)) return unknownFrame(ctx.opts, `codex/item/${item.type ?? 'unknown'}`, item);
       const out = [];
       for (const row of rows) {
@@ -630,7 +645,7 @@ function itemFinished(item, ctx, opens) {
     case 'exitedReviewMode': return reviewEvents(item, ctx);
     default: {
       if (SILENT_ITEMS.has(item.type)) return [];
-      const rows = toolRows(item);
+      const rows = toolRows(item, ctx.opts.platform);
       if (!rows || !rowable(item)) return unknownFrame(ctx.opts, `codex/item/${item.type ?? 'unknown'}`, item);
       // In a saved chat an item can still be marked as running: its row is opened and left for the caller to close.
       const done = !hasStatus(item) || item.status !== 'inProgress';
@@ -1240,8 +1255,8 @@ function permissionBase(type, name, input, itemId, extra) {
   };
 }
 
-function commandRequest(p, item) {
-  const { name, input } = commandTool({ command: p.command ?? item?.command, commandActions: p.commandActions ?? item?.commandActions });
+function commandRequest(p, item, platform) {
+  const { name, input } = commandTool({ command: p.command ?? item?.command, commandActions: p.commandActions ?? item?.commandActions }, platform);
   const reason = noticeText(p.reason) || null;
   const host = str(p.networkApprovalContext?.host);
   // The model's own sentence about why it wants this. A Bash card already has a line for it.
@@ -1458,7 +1473,7 @@ export function requestOf(msg, item, opts = {}) {
     const about = isObj(item) ? item : null;
     let r;
     switch (msg.method) {
-      case 'item/commandExecution/requestApproval': r = commandRequest(p, about); break;
+      case 'item/commandExecution/requestApproval': r = commandRequest(p, about, opts.platform); break;
       case 'item/fileChange/requestApproval': r = fileRequest(p, about); break;
       case 'item/permissions/requestApproval': r = accessRequest(p); break;
       case 'item/tool/requestUserInput': r = questionRequest(p); break;

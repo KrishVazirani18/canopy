@@ -1,9 +1,10 @@
 // Chats you marked unread yourself (right-click → Mark as unread). They show the green "done" dot until you open
 // them. Kept in localStorage; the main process tracks unread for chats that finished while you were elsewhere.
 import { useSyncExternalStore } from 'react';
+import { isStrings, readStored } from './stored.ts';
 
 const KEY = 'canopy.markedUnread';
-const read = (): Set<string> => { try { return new Set(JSON.parse(localStorage.getItem(KEY) ?? '[]') as string[]); } catch { return new Set(); } };
+const read = (): Set<string> => readStored(KEY, (v) => (isStrings(v) ? new Set(v) : undefined), () => new Set());
 let ids = read();
 const subs = new Set<() => void>();
 window.addEventListener('storage', e => {

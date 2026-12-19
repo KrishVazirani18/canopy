@@ -14,6 +14,7 @@ import { useEffect, useRef, useState } from 'react';
 import { BarChart3Icon } from 'lucide-react';
 import { api } from '@/lib/api';
 import { ui } from '@/lib/ui';
+import { systemWords } from '@/lib/platform';
 
 
 /** "Turn On Notifications": Canopy posts its first notification, which is what makes macOS ask (src/main.mjs). The
@@ -41,7 +42,7 @@ const holding = (el: Element | null | undefined, words: string[]) => {
 type Stop = { find: () => Element | null; view: 'chat' | 'home'; side: 'below' | 'right' | 'inside'; title: string; line: string };
 const STOPS: Stop[] = [
   { view: 'chat', side: 'below', find: () => boxed(document.querySelector('[data-chat-view="main"] textarea, [data-chat-view="main"] [contenteditable="true"]')),
-    title: 'Ask for Anything', line: 'Type what you want done. Claude or ChatGPT works on it, right on your Mac.' },
+    title: 'Ask for Anything', line: `Type what you want done. Claude or ChatGPT works on it, right on your ${systemWords().computer}.` },
   // The chip is tagged (controls.tsx): its words vary ("Opus 5.5", or "opus-5-5" before Claude Code has listed its models).
   { view: 'chat', side: 'below', find: () => document.querySelector('[data-chat-view="main"] [data-tour="model"]')
       ?? byText('[data-chat-view="main"] button', (t) => /^(opus|sonnet|haiku|fable|gpt|o\d)/i.test(t)) ?? null,
@@ -79,7 +80,7 @@ const STUCK_MS = 4000;
 const ease = (k: number) => (k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2);
 
 /** `onFinished`: the tour is over (done or skipped). `design`: show Replay (the harness), never on a real first run. */
-export function TourOverlay({ onFinished, design = true }: { onFinished?: () => void; design?: boolean } = {}) {
+export function TourOverlay({ onFinished, onReady, design = true }: { onFinished?: () => void; onReady?: () => void; design?: boolean } = {}) {
   const [at, setAt] = useState(START);
   const [cardOn, setCardOn] = useState(false);
   const [noticeIn, setNoticeIn] = useState(false);
@@ -153,6 +154,9 @@ export function TourOverlay({ onFinished, design = true }: { onFinished?: () => 
     raf = requestAnimationFrame(frame);
     return () => cancelAnimationFrame(raf);
   }, [at]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (cardOn) onReady?.();
+  }, [cardOn, onReady]);
   useEffect(() => { const id = requestAnimationFrame(() => setShown(true)); return () => cancelAnimationFrame(id); }, []);
   useEffect(() => { if (!done) return; onFinished?.(); const id = setTimeout(() => setNoticeIn(true), 450); return () => clearTimeout(id); }, [done]); // eslint-disable-line react-hooks/exhaustive-deps
   // Keyboard: Return or → goes on, ← goes back, Esc skips.

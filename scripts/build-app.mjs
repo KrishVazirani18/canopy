@@ -4,9 +4,9 @@
 //   node scripts/build-app.mjs --version 0.1.0 --arch arm64 --skip-ui
 //
 // What goes into the app is collected first, in dist/stage/app, so it can be looked at:
-//   src/ (without tests), dist-ui/ (the built window), the icons, resources/ (Canopy's plugins), and only the
-//   node_modules the main process uses: the Claude Agent SDK with what it needs, zod, node-pty and the Chrome connector. Everything the
-//   window uses is already inside dist-ui. The SDK's own copy of Claude Code (300 MB per chip) is left out: Canopy
+//   src/ (without tests, and without src/dev: switches for runs from source), dist-ui/ (the built window), the icons,
+//   resources/ (Canopy's plugins), and only the node_modules the main process uses: the Claude Agent SDK with what it
+//   needs, zod, node-pty and the Chrome connector. Everything the window uses is already inside dist-ui. The SDK's own copy of Claude Code (300 MB per chip) is left out: Canopy
 //   runs the Claude Code that is on the Mac.
 // Then @electron/packager makes the bundle around Electron, with the app in app.asar. Two folders stay real folders
 // beside it (app.asar.unpacked), because programs other than Canopy open them: resources/ (Claude Code and Codex
@@ -19,11 +19,24 @@
 //   CANOPY_SIGN_IDENTITY="Developer ID Application: Name (TEAMID)"
 //   and for notarizing, one of:  APPLE_KEYCHAIN_PROFILE  |  APPLE_ID + APPLE_APP_SPECIFIC_PASSWORD + APPLE_TEAM_ID
 //                                |  APPLE_API_KEY + APPLE_API_KEY_ID + APPLE_API_ISSUER
+//
+// Windows (--platform win32, on a Windows PC: .github/workflows/release-windows.yml builds it):
+//   node scripts/build-app.mjs --platform win32 --arch x64      dist/app/Canopy, the folder with Canopy.exe in it
+// The same app, around Electron for Windows: Canopy.exe carries the icon (assets/Canopy.ico) and its version
+// information (what File Explorer's Properties shows, and what the updater checks), node-pty's Windows files are
+// unpacked beside app.asar as on the Mac, and the fuses are the same, with ASAR integrity on. app.asar holds build.json:
+// how the app was signed, and the SHA-256 of every file in the folder neither ASAR integrity nor a signature covers
+// (src/core/app-update.mjs, vouchedElsewhere), which the updater and the app's own check hold the folder to. Nothing
+// Mac-only (lipo, codesign, the plist's usage strings) runs. Signing is Authenticode, switched on by the environment (scripts/lib/win-sign.mjs); with
+// nothing set the app is unsigned, and Windows' SmartScreen warns once before it first opens.
+// scripts/make-installer.mjs then makes Canopy-Setup.exe from the folder.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { APP_ID, PRODUCT_NAME } from '../src/app-info.mjs';
+import { APP_ID, EXE_NAME, PRODUCT_NAME, WINDOWS_ARCHES } from '../src/app-info.mjs';
+import { BUILD_INFO, folderHashes, unlistedChanges } from '../src/core/app-update.mjs';
+import { signFiles, signableFiles, windowsSigning } from './lib/win-sign.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const run = (cmd, args, opts = {}) => execFileSync(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024, ...opts }).toString();
@@ -91,13 +104,23 @@ function copyDir(from, to, skip = () => false) {
   }
 }
 
-/** node-pty: its JavaScript, and its two native files made to run on both chips (or the one asked for). */
-function stageNodePty(to, arch) {
+/**
+ * node-pty: its JavaScript, and its two native files made to run on both chips (or the one asked for). On Windows,
+ * its files for that kind of PC as they come (pty.node and conpty.node, winpty, and the conpty folder Windows' own
+ * console host is in), in build/Release, the first place node-pty looks. Debug symbols (.pdb) stay out.
+ */
+function stageNodePty(to, arch, platform = 'darwin') {
   const from = path.join(ROOT, 'node_modules', 'node-pty');
   for (const f of ['package.json', 'LICENSE']) fs.copyFileSync(path.join(from, f), path.join(to, f));
   copyDir(path.join(from, 'lib'), path.join(to, 'lib'), (src, e) => e.isFile() && (isDeadWeight(e.name) || /\.test\.js$/.test(e.name)));
   const out = path.join(to, 'build', 'Release');
   fs.mkdirSync(out, { recursive: true });
+  if (platform === 'win32') {
+    const prebuilt = path.join(from, 'prebuilds', `win32-${arch}`);
+    if (!fs.existsSync(path.join(prebuilt, 'conpty.node'))) throw new Error(`node-pty has no prebuilt ${path.relative(from, prebuilt)}. Run npm ci.`);
+    copyDir(prebuilt, out, (src, e) => e.isFile() && /\.pdb$/i.test(e.name));
+    return;
+  }
   for (const file of ['pty.node', 'spawn-helper']) {
     const slices = (arch === 'universal' ? ['arm64', 'x64'] : [arch]).map((a) => path.join(from, 'prebuilds', `darwin-${a}`, file));
     for (const s of slices) if (!fs.existsSync(s)) throw new Error(`node-pty has no prebuilt ${path.relative(from, s)}. Run npm ci.`);
@@ -134,8 +157,36 @@ function importedPackages(dir) {
   return [...found].sort();
 }
 
+/** Folders of src/ the app never holds: the tests, and personal switches read only from source (src/dev). */
+const SOURCE_ONLY = [path.join('src', 'core', 'test'), path.join('src', 'dev')];
+/** Names of personal switches (files under ~/.canopy) that no copy of the app may read. */
+const PERSONAL_SWITCHES = ['sol-ultrafast'];
+
+/** src/ as the app holds it, copied into `stageDir`. */
+export function stageSource(stageDir) {
+  const skip = new Set(SOURCE_ONLY.map((rel) => path.join(ROOT, rel)));
+  copyDir(path.join(ROOT, 'src'), path.join(stageDir, 'src'), (src) => skip.has(src));
+}
+
+/** What in a staged app could read a personal switch: the source-only folder, or a file naming one. [] when nothing. */
+export function personalSwitches(stageDir) {
+  const found = [];
+  if (fs.existsSync(path.join(stageDir, 'src', 'dev'))) found.push('src/dev');
+  const visit = (dir) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const file = path.join(dir, e.name);
+      if (e.isDirectory()) { if (e.name !== 'node_modules') visit(file); continue; }
+      if (!e.isFile() || !/\.(?:[cm]?js|json|sh)$/.test(e.name)) continue;
+      const text = fs.readFileSync(file, 'utf8');
+      for (const name of PERSONAL_SWITCHES) if (text.includes(name)) found.push(`${path.relative(stageDir, file).split(path.sep).join('/')} (${name})`);
+    }
+  };
+  if (fs.existsSync(stageDir)) visit(stageDir);
+  return found;
+}
+
 /** dist/stage/app: exactly what the app will hold. */
-function stage(stageDir, { version, arch }) {
+function stage(stageDir, { version, arch, platform }) {
   fs.rmSync(stageDir, { recursive: true, force: true });
   fs.mkdirSync(stageDir, { recursive: true });
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
@@ -143,22 +194,29 @@ function stage(stageDir, { version, arch }) {
     name: pkg.name, productName: PRODUCT_NAME, version, description: pkg.description, main: pkg.main, type: pkg.type,
   }, null, 2)}\n`);
 
-  copyDir(path.join(ROOT, 'src'), path.join(stageDir, 'src'), (src) => src === path.join(ROOT, 'src', 'core', 'test'));
+  stageSource(stageDir);
   if (!fs.existsSync(path.join(ROOT, 'dist-ui', 'index.html'))) throw new Error('dist-ui is not built. Run npm run build:ui.');
-  copyDir(path.join(ROOT, 'dist-ui'), path.join(stageDir, 'dist-ui'));
+  copyDir(path.join(ROOT, 'dist-ui'), path.join(stageDir, 'dist-ui'), (src) => platform !== 'win32' && path.basename(src) === 'windows-welcome.mp4');
   fs.mkdirSync(path.join(stageDir, 'assets'));
   fs.copyFileSync(path.join(ROOT, 'assets', 'icon.png'), path.join(stageDir, 'assets', 'icon.png'));
+  // Windows: the window's icon (src/main.mjs). Canopy.exe, the installer and the Start menu entry take theirs from
+  // assets/Canopy.ico at build time.
+  if (platform === 'win32') fs.copyFileSync(path.join(ROOT, 'assets', 'Canopy.ico'), path.join(stageDir, 'assets', 'Canopy.ico'));
   copyDir(path.join(ROOT, 'assets', 'tray'), path.join(stageDir, 'assets', 'tray'));
   copyDir(path.join(ROOT, 'resources'), path.join(stageDir, 'resources'));
 
   for (const rel of runtimeClosure()) {
     const to = path.join(stageDir, rel);
     fs.mkdirSync(to, { recursive: true });
-    if (rel === path.join('node_modules', 'node-pty')) stageNodePty(to, arch);
+    if (rel === path.join('node_modules', 'node-pty')) stageNodePty(to, arch, platform);
     // Chrome DevTools reads Markdown issue descriptions at runtime.
     else if (rel === path.join('node_modules', 'chrome-devtools-mcp')) copyDir(path.join(ROOT, rel), to);
     else copyDir(path.join(ROOT, rel), to, (src, e) => (e.isDirectory() ? e.name === 'node_modules' : isDeadWeight(e.name)));
   }
+
+  // A personal switch is for runs from source: nothing in the app may read one (src/dev/).
+  const personal = personalSwitches(stageDir);
+  if (personal.length) throw new Error(`The app would hold personal switches meant only for runs from source: ${personal.join(', ')}. Keep them in src/dev/.`);
 
   // Every package src/ imports must be in the app, or it would start from source and fail once packaged.
   const missing = importedPackages(path.join(stageDir, 'src')).filter((name) => !fs.existsSync(path.join(stageDir, 'node_modules', name, 'package.json')));
@@ -180,6 +238,15 @@ export function notarize(file, log = console.log) {
   log(`Notarizing ${path.basename(file)} (Apple usually answers within a few minutes)`);
   const out = run('/usr/bin/xcrun', ['notarytool', 'submit', file, '--wait', ...who]);
   if (!/status:\s*Accepted/.test(out)) throw new Error(`Apple did not accept ${path.basename(file)}:\n${out}`);
+}
+
+/**
+ * What Canopy.exe says about itself: File Explorer shows it under Properties > Details and Task Manager by its
+ * description, and the updater checks ProductName and OriginalFilename before it installs an update
+ * (src/core/app-update.mjs). The version is packager's appVersion.
+ */
+export function windowsMetadata() {
+  return { CompanyName: 'Krish Vazirani', FileDescription: PRODUCT_NAME, ProductName: PRODUCT_NAME, InternalName: PRODUCT_NAME, OriginalFilename: EXE_NAME, 'requested-execution-level': 'asInvoker' };
 }
 
 /** Signs the finished app: with the named Developer ID (and notarized, when credentials are set), else ad hoc. */
@@ -205,22 +272,48 @@ async function signApp(app, log) {
 }
 
 /**
+ * The fuses: switches inside Electron's binary that a packaged app sets once (https://www.electronjs.org/docs/latest/tutorial/fuses).
+ * `asarIntegrity` (Windows): Canopy.exe refuses an app.asar whose hash is not the one packager wrote into its
+ * resources, so the signature on Canopy.exe vouches for the code in app.asar too (the updater checks that signature).
+ */
+export const fuseOptions = ({ FuseV1Options }, { asarIntegrity = false } = {}) => ({
+  // Stays on. Canopy runs its own program as plain Node in three places: Code Mode's sandboxed scripts
+  // (core/code-mode.mjs), the helper Codex chats call Canopy's tools through (core/tool-relay.mjs), and the daily
+  // usage summary's reader (telemetry/summary.mjs). Off, each of them would open a second Canopy instead. On
+  // Windows the updater clears old copies away with it too (core/app-update.mjs, removeTree).
+  [FuseV1Options.RunAsNode]: true,
+  [FuseV1Options.EnableNodeOptionsEnvironmentVariable]: false, // NODE_OPTIONS set for other programs must not reach into Canopy
+  [FuseV1Options.EnableNodeCliInspectArguments]: false,        // no --inspect: the released app takes no debugger
+  [FuseV1Options.OnlyLoadAppFromAsar]: true,                   // only the app that was packaged, never a folder put beside it
+  ...(asarIntegrity && { [FuseV1Options.EnableEmbeddedAsarIntegrityValidation]: true }),
+});
+
+async function setFuses(binary, o = {}) {
+  const { flipFuses, FuseVersion, FuseV1Options } = await import('@electron/fuses');
+  await flipFuses(binary, { version: FuseVersion.V1, ...fuseOptions({ FuseV1Options }, o) });
+}
+
+/**
  * Builds the app and answers where it is.
- * @param {{version?: string, arch?: 'universal'|'arm64'|'x64', outDir?: string, skipUi?: boolean, log?: (m: string) => void}} [o]
- * @returns {Promise<{app: string, version: string, arch: string, signed: 'adhoc'|'developer-id'}>}
+ * @param {{version?: string, platform?: 'darwin'|'win32', arch?: 'universal'|'arm64'|'x64', outDir?: string, skipUi?: boolean, log?: (m: string) => void}} [o]
+ * @returns {Promise<{app: string, version: string, arch: string, platform: string, exe?: string, signed: 'adhoc'|'developer-id'|'unsigned'|'azure'|'store'|'pfx'}>}
  */
 export async function buildApp(o = {}) {
-  if (process.platform !== 'darwin') throw new Error('Canopy.app is built on a Mac.');
+  const platform = o.platform ?? (process.platform === 'win32' ? 'win32' : 'darwin');
+  if (platform === 'darwin' && process.platform !== 'darwin') throw new Error('Canopy.app is built on a Mac.');
+  if (platform !== 'darwin' && platform !== 'win32') throw new Error(`There is no Canopy for ${platform}.`);
   const log = o.log ?? console.log;
   const version = o.version ?? JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
   if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`"${version}" is not a version like 0.1.0.`);
-  const arch = o.arch ?? 'universal';
+  const arch = o.arch ?? (platform === 'win32' ? (WINDOWS_ARCHES.includes(process.arch) ? process.arch : 'x64') : 'universal');
+  if (platform === 'win32' && !WINDOWS_ARCHES.includes(arch)) throw new Error(`The Windows app is built for ${WINDOWS_ARCHES.join(' or ')}, not ${arch}.`);
   const outDir = path.resolve(o.outDir ?? path.join(ROOT, 'dist'));
 
   if (!o.skipUi) { log('Building the window (vite build)'); run(process.execPath, [path.join(ROOT, 'node_modules', 'vite', 'bin', 'vite.js'), 'build', '--logLevel', 'warn'], { cwd: ROOT }); }
   const stageDir = path.join(outDir, 'stage', 'app');
   log('Collecting what goes into the app');
-  stage(stageDir, { version, arch });
+  stage(stageDir, { version, arch, platform });
+  if (platform === 'win32') return packWindows({ stageDir, outDir, version, arch, log });
 
   const { packager } = await import('@electron/packager');
   const electronVersion = JSON.parse(fs.readFileSync(path.join(ROOT, 'node_modules', 'electron', 'package.json'), 'utf8')).version;
@@ -243,18 +336,7 @@ export async function buildApp(o = {}) {
     if (fs.existsSync(path.join(made, f))) fs.copyFileSync(path.join(made, f), path.join(packed, 'Contents', 'Resources', f === 'LICENSE' ? 'LICENSE.electron.txt' : f));
   }
 
-  // Fuses: switches inside Electron's binary that a packaged app sets once (https://www.electronjs.org/docs/latest/tutorial/fuses).
-  const { flipFuses, FuseVersion, FuseV1Options } = await import('@electron/fuses');
-  await flipFuses(packed, {
-    version: FuseVersion.V1,
-    // Stays on. Canopy runs its own program as plain Node in three places: Code Mode's sandboxed scripts
-    // (core/code-mode.mjs), the helper Codex chats call Canopy's tools through (core/tool-relay.mjs), and the daily
-    // usage summary's reader (telemetry/summary.mjs). Off, each of them would open a second Canopy instead.
-    [FuseV1Options.RunAsNode]: true,
-    [FuseV1Options.EnableNodeOptionsEnvironmentVariable]: false, // NODE_OPTIONS set for other programs must not reach into Canopy
-    [FuseV1Options.EnableNodeCliInspectArguments]: false,        // no --inspect: the released app takes no debugger
-    [FuseV1Options.OnlyLoadAppFromAsar]: true,                   // only the app that was packaged, never a folder put beside it
-  });
+  await setFuses(packed);
 
   const app = path.join(outDir, 'app', `${PRODUCT_NAME}.app`);
   fs.rmSync(path.dirname(app), { recursive: true, force: true });
@@ -271,12 +353,71 @@ export async function buildApp(o = {}) {
   await signApp(app, log);
   const rel = path.relative(process.cwd(), app);
   log(`Built ${rel.startsWith('..') ? app : rel}`);
-  return { app, version, arch, signed: process.env.CANOPY_SIGN_IDENTITY ? 'developer-id' : 'adhoc' };
+  return { app, version, arch, platform: 'darwin', signed: process.env.CANOPY_SIGN_IDENTITY ? 'developer-id' : 'adhoc' };
+}
+
+/** The folders packager unpacks beside app.asar (asar.unpackDir below): real files, because other programs open them. */
+const UNPACKED = ['resources', path.join('node_modules', 'node-pty')];
+
+/**
+ * The Windows half of buildApp: packager around Electron for Windows, the fuses, then Authenticode when it is set up.
+ *
+ * build.json goes inside app.asar, and has to list files packager only makes alongside it (Electron's data files), so
+ * the app is packaged twice: once to read what those files are, then with build.json. Both come from the same staged
+ * app and the same Electron, and the finished folder is checked against build.json at the end, so a difference
+ * between the two can never ship. The native modules that end up in app.asar.unpacked are signed in the stage, before
+ * either: signing them afterwards would change them after build.json had listed them.
+ */
+async function packWindows({ stageDir, outDir, version, arch, log }) {
+  const { packager } = await import('@electron/packager');
+  const electronVersion = JSON.parse(fs.readFileSync(path.join(ROOT, 'node_modules', 'electron', 'package.json'), 'utf8')).version;
+  const signing = windowsSigning();
+  const early = UNPACKED.flatMap((d) => (fs.existsSync(path.join(stageDir, d)) ? signableFiles(path.join(stageDir, d)) : []));
+  signFiles(early, { log, onlyUnsigned: true });
+  const packDir = path.join(outDir, 'pack');
+  const pack = async () => {
+    fs.rmSync(packDir, { recursive: true, force: true });
+    const [made] = await packager({
+      dir: stageDir, out: packDir, name: PRODUCT_NAME, platform: 'win32', arch, electronVersion,
+      appVersion: version, buildVersion: version, appCopyright: `Copyright © ${new Date().getFullYear()} Krish Vazirani`,
+      icon: path.join(ROOT, 'assets', 'Canopy.ico'), win32metadata: windowsMetadata(),
+      // Real folders beside app.asar, as on the Mac: Claude Code and Codex read the plugins, and Windows loads node-pty's
+      // native files and starts its console host from there.
+      asar: { unpackDir: '{resources,node_modules/node-pty}' },
+      prune: false, overwrite: true, quiet: true, derefSymlinks: true,
+    });
+    if (!fs.existsSync(path.join(made, EXE_NAME))) throw new Error(`packager made no ${EXE_NAME} in ${made}.`);
+    // Electron's licence under a name that says whose it is; Chromium's licences are already beside it.
+    if (fs.existsSync(path.join(made, 'LICENSE'))) fs.renameSync(path.join(made, 'LICENSE'), path.join(made, 'LICENSE.electron.txt'));
+    return made;
+  };
+  log(`Packaging Canopy ${version} around Electron ${electronVersion} (Windows ${arch}), first to list its files`);
+  const files = await folderHashes(await pack());
+  fs.writeFileSync(path.join(stageDir, BUILD_INFO), `${JSON.stringify({ signed: signing?.kind ?? null, files }, null, 2)}\n`);
+  log(`Packaging it again with ${BUILD_INFO} (${Object.keys(files).length} files listed)`);
+  const made = await pack();
+  await setFuses(path.join(made, EXE_NAME), { asarIntegrity: true });
+
+  // dist/app/Canopy: the folder the installer installs and the update zip holds, under the name it is installed as.
+  const app = path.join(outDir, 'app', PRODUCT_NAME);
+  fs.rmSync(path.dirname(app), { recursive: true, force: true });
+  fs.mkdirSync(path.dirname(app), { recursive: true });
+  fs.renameSync(made, app);
+  fs.rmSync(packDir, { recursive: true, force: true });
+
+  // Signed after the fuses are set: changing the binary afterwards would break its signature.
+  const signed = signFiles(signableFiles(app), { log, onlyUnsigned: true }) ?? 'unsigned';
+  if (signed === 'unsigned') log('Not signed (nothing set up for it): Windows SmartScreen warns once before Canopy first opens');
+  const changes = await unlistedChanges(app, files);
+  if (changes.length) throw new Error(`The app is not what ${BUILD_INFO} lists, so it could never update itself: ${changes.slice(0, 10).join('; ')}`);
+  const rel = path.relative(process.cwd(), app);
+  log(`Built ${rel.startsWith('..') ? app : rel}`);
+  return { app, exe: path.join(app, EXE_NAME), version, arch, platform: 'win32', signed };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const argv = process.argv.slice(2);
   const option = (name) => { const i = argv.indexOf(name); return i === -1 ? undefined : argv[i + 1]; };
-  buildApp({ version: option('--version'), arch: option('--arch'), outDir: option('--out'), skipUi: argv.includes('--skip-ui') })
+  buildApp({ version: option('--version'), platform: option('--platform'), arch: option('--arch'), outDir: option('--out'), skipUi: argv.includes('--skip-ui') })
     .catch((err) => { console.error(`\nThe build failed: ${err?.message ?? err}`); process.exit(1); });
 }

@@ -550,7 +550,7 @@ test('accounts: the launch decides the environment, the folder and the sign-in m
   assert.deepEqual(fake.spawns[0].args, ['acp', '--gemini-dir', second]);
   assert.deepEqual(fake.sent('authenticate').map((m) => m.params.methodId), ['gemini-api-key']);
   assert.equal(w.find((e) => e.kind === 'notice' && e.code === 'api-key-billing')?.text ?? 'shown before', w.find((e) => e.kind === 'notice' && e.code === 'api-key-billing') ? 'This conversation is billed to a Gemini API key, not your Google plan.' : 'shown before');
-  assert.equal(s.moveAccount('other'), false, 'a used chat keeps its account');
+  assert.equal(s.moveAccount('other'), true, 'a used chat goes on with the account chosen too');
 });
 
 test('a chat nobody used moves to another account and restarts on it', async () => {

@@ -122,6 +122,8 @@ test('every chat is told the facts about Canopy, word for word, before the perso
     '- The user may run several chats at once. If a message seems meant for another chat, ask.',
     '- For unrelated work, you can suggest starting a new chat.',
     '- A shell command in a ```bash block of yours has a Run button: the user can run it in a terminal inside Canopy, in this folder, and what it prints comes back to you. When a step needs a terminal you can\'t use (a sign-in that opens the browser, a command that asks questions), give it that way and say to click Run, instead of asking them to open the Terminal app.',
+    // Not benchmarked: points Claude at message_chat over Claude Code's SendMessage (facts.mjs).
+    '- To message another of the user\'s chats (Claude, Codex or Antigravity, running or not), use mcp__canopy_chats__message_chat, after read_chat to find it. SendMessage only reaches Claude chats that are running.',
   ].join('\n'));
 
   // With no memory to add, and with the memory note switched off, the facts are the whole of it.

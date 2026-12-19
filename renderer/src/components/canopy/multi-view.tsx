@@ -17,7 +17,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { flushSync } from 'react-dom';
 import { Maximize2Icon, MessageSquareIcon, Minimize2Icon, PlusIcon, SearchIcon, XIcon } from 'lucide-react';
 import { api, type CanopyEvent, type LiveSession, type OpenOpts, type SessionSummary } from '@/lib/api';
-import type { Back, Move } from '@/lib/move';
+import { moveDone, type Back, type Move } from '@/lib/move';
 import { toast } from 'sonner';
 import { sessionsChanged, useChatStatus } from '@/lib/chats';
 import { choices } from '@/lib/choices';
@@ -25,6 +25,7 @@ import { applyChoices, expectedEngine } from '@/lib/engines';
 import { ChatFolderContext, PaneContext } from '@/lib/pane';
 import { carriesChat, draggedChat } from '@/lib/chat-drag';
 import { Store, StoreContext, isContent, useStore } from '@/lib/store';
+import { joinReturned, returnDraft } from '@/lib/composer-drafts';
 import { feature } from '@/lib/telemetry';
 import { cn } from '@/lib/utils';
 import { Composer } from './composer';
@@ -33,6 +34,7 @@ import { Logo } from './logo';
 import { ProjectTerminalDrawer } from './project-terminal';
 import { Transcript } from './transcript';
 import { projectName } from '@/lib/project-name';
+import { modKey, shortcut, terminalKeeps } from '@/lib/platform';
 
 export const MAX_PANES = 4;
 // cwd null: an empty pane. `replace`: the chat (sid) this pane held when the other maker's model was picked in it;
@@ -195,6 +197,7 @@ function ChatPane({ pane, focused, visible, onSid, onSession, onMoveRefused }: C
     // Events can land while the chat opens (a live one mid-reply): hold them until we know our sid, then replay ours.
     const early: CanopyEvent[] = [];
     let ready = false;
+    let moved = false; // the move this pane opened for is on screen (lib/move.ts)
     const off = api.onEvent((ev) => {
       if (!ready) { early.push(ev); if (early.length > EARLY_MAX) early.splice(0, early.length - EARLY_MAX); return; }
       if (ev.sid !== store.sid) return;
@@ -219,15 +222,18 @@ function ChatPane({ pane, focused, visible, onSid, onSession, onMoveRefused }: C
     // Gone back to the session the other maker already has in this chat's thread (lib/move.ts).
     const back = resume && pane.back?.to === resume ? pane.back : undefined;
     const permissionMode = (move ?? back)?.mode ?? choices.mode;
-    const backAsk = back && back.from !== resume ? { from: back.from, fromModel: back.fromModel, toModel: back.toModel } : undefined;
+    const backAsk = back && back.from !== resume ? { from: back.from, fromModel: back.fromModel, toModel: back.toModel, engine: back.engine } : undefined;
     const ask: OpenOpts = { ...(!resume && asked !== 'claude' && { engine: asked }), ...(replace.current && { replace: replace.current }), ...(move && { move }), ...(backAsk && { back: backAsk }), ...(permissionMode && { permissionMode }) };
     replace.current = undefined;
     (async () => {
       let r: Awaited<ReturnType<NonNullable<typeof api.pane>['open']>>;
       try { r = api.pane ? await api.pane.open(cwd, resume, Object.keys(ask).length ? ask : undefined) : { error: OPEN_FAILED }; }
       catch (err) { r = { error: String((err as Error)?.message ?? err) || OPEN_FAILED }; }
+      // Messages queued in this chat when Canopy last quit, never surely sent: back in its message box (App.tsx too).
+      const keptId = r?.live?.sessionId ?? resume;
+      if (r?.kept?.length && keptId) returnDraft(`s:${keptId}`, joinReturned(r.kept));
       if (!alive) return;
-      if (r?.error && (move || back)) { store.bind(null); ready = true; onMoveRefused(pane.key, (move ?? back)!.from, r.error); return; }
+      if (r?.error && (move || back)) { store.bind(null); ready = true; moveDone((move ?? back)!.ticket, false); onMoveRefused(pane.key, (move ?? back)!.from, r.error); return; }
       if (r?.error || !r.sid) { store.bind(null); store.setMeta({ loading: false }); store.addError(r?.error ?? OPEN_FAILED); ready = true; return; }
       store.bind(r.sid);
       onSid(pane.key, r.sid);
@@ -257,9 +263,10 @@ function ChatPane({ pane, focused, visible, onSid, onSession, onMoveRefused }: C
       ready = true;
       store.setMeta({ loading: false });
       store.fetchContext(8);
-      if (move || back) window.dispatchEvent(new Event('canopy:moved')); // what you had typed follows you (lib/move.ts)
+      if (move || back) { moved = true; moveDone((move ?? back)!.ticket, true, pane.key); } // what you had typed follows you, into this pane (lib/move.ts)
     })();
-    return () => { alive = false; off(); offClosed(); store.reload = null; onSid(pane.key, null); };
+    // Closed (or opened again) before the move came on screen: what you had typed goes nowhere.
+    return () => { alive = false; off(); offClosed(); store.reload = null; onSid(pane.key, null); if ((move || back) && !moved) moveDone((move ?? back)!.ticket, false); };
   }, [pane.cwd, reopen]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // A new chat gets its id once Claude Code has saved it: remember it, so the pane comes back to the same chat.
@@ -444,7 +451,7 @@ export function MultiView({ sessions, chatsDir, active }: MultiViewProps) {
   useEffect(() => {
     if (!active) return;
     const onKey = (e: KeyboardEvent) => {
-      if (!e.metaKey || document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
+      if (!modKey(e) || terminalKeeps(e) || document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
       const k = e.key.toLowerCase();
       const stop = () => { e.preventDefault(); e.stopPropagation(); };
       const go = (i: number) => { stop(); const p = panes[i]; if (!p) return; setFocus(p.key); if (max && max !== p.key) animate(() => setMax(p.key)); };
@@ -525,11 +532,11 @@ export function MultiView({ sessions, chatsDir, active }: MultiViewProps) {
               {p.cwd ? <PaneTitle sessionId={p.sessionId} title={title} project={project} focused={focused} /> : <span className="min-w-0 flex-1 truncate text-ui text-muted-foreground">Empty pane</span>}
               {panes.length > 1 && (
                 <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity duration-150 group-hover/pane:opacity-100 focus-within:opacity-100">
-                  <button type="button" onClick={() => toggleMax(p.key)} aria-label={max === p.key ? 'Restore' : 'Maximize'} title={max === p.key ? 'Restore (⌘⇧↩)' : 'Maximize (⌘⇧↩)'}
+                  <button type="button" onClick={() => toggleMax(p.key)} aria-label={max === p.key ? 'Restore' : 'Maximize'} title={`${max === p.key ? 'Restore' : 'Maximize'} (${shortcut('⌘⇧↩')})`}
                     className="flex size-6 items-center justify-center rounded-md text-faint hover:bg-accent hover:text-foreground">
                     {max === p.key ? <Minimize2Icon className="size-3.5" /> : <Maximize2Icon className="size-3.5" />}
                   </button>
-                  <button type="button" onClick={() => close(p.key)} aria-label="Close pane" title="Close pane (⌘⇧W) · the chat keeps running"
+                  <button type="button" onClick={() => close(p.key)} aria-label="Close pane" title={`Close pane (${shortcut('⌘⇧W')}) · the chat keeps running`}
                     className="flex size-6 items-center justify-center rounded-md text-faint hover:bg-accent hover:text-foreground"><XIcon className="size-3.5" /></button>
                 </div>
               )}

@@ -2,9 +2,9 @@
 // (src/account-spend.mjs) from what main has, and gives the window its three calls. Thin on purpose: main says
 // where the tools, the chats and the saved state are, and tells this file what chats report (`limit`, `chatEvent`).
 //
-// What is read is always the account in use, through that account's own launch environment (`accounts.envFor`):
+// What is read is the account new chats use, through that account's own launch environment (`accounts.envFor`):
 // a chat that is already running on it when there is one, else a process started only to ask, which is never
-// sent a message. Antigravity's numbers come from its one reader of `agy usage --json` (src/core/agy-quota.mjs).
+// sent a message. Another account an open chat runs on is read only through that chat. Antigravity's numbers come from its one reader of `agy usage --json` (src/core/agy-quota.mjs).
 // Nothing here opens a login, and nothing runs while the tab is not on screen.
 import { AccountSpend } from './account-spend.mjs';
 import { agyBillingFor } from './core/agy-prices.mjs';
@@ -78,8 +78,18 @@ export function registerUsage(handle, { accounts, chats, ready, claude, codex, a
     return (claude.probe ?? probeUsage)({ query: claude.query, claudePath, env, appVersion: claude.version, cwd: claude.home?.() });
   };
 
+  // The accounts the chats open right now run on, and whether each chat's process is up (a plan is read through it).
+  const openAccounts = () => {
+    const out = [];
+    for (const s of host()?.manager?.sessions?.() ?? []) {
+      try { if (s && !s.closed) out.push({ engine: engineOf(s), id: accountOf(s), live: !!s.q }); } catch { /* skipped */ }
+    }
+    return out;
+  };
+
   const usage = new Usage({
     accounts: () => accounts.view(),
+    open: openAccounts,
     sources: {
       claude: claudeSource({
         chat: (id) => running('claude', id),

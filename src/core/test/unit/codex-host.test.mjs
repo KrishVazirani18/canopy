@@ -6,7 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, afterEach, test } from 'node:test';
 import { createFakeCodex, recordedModels } from '../fake-codex.mjs';
-import { sleep, within } from '../helpers.mjs';
+import { joinPath, sleep, within, onlyOn } from '../helpers.mjs';
+import { fakeBin } from '../fake-bin.mjs';
 import {
   ACCOUNT_CALLS, CODEX_OVERRIDES, CodexProcess, CodexService, FAST_TIER, codexEnv, codexModelInfo, codexVersion, configArgs, findCodex, listModels, readTurns,
 } from '../../codex-host.mjs';
@@ -97,6 +98,14 @@ test('codexEnv drops what the host app or a parent agent put there, and keeps th
   assert.equal(env.OPENAI_API_KEY, 'sk-user');
 });
 
+test('codexEnv: on Windows a Codex session variable goes in any spelling; on a Mac only the exact name', () => {
+  const base = { Path: 'C:\\Windows', Codex_Thread_Id: 'outer', codex_sandbox: 'x', CODEX_HOME: 'C:\\Users\\x\\.codex' };
+  assert.deepEqual(codexEnv(base, 'win32'), { Path: 'C:\\Windows', CODEX_HOME: 'C:\\Users\\x\\.codex', HOME: codexEnv(base, 'win32').HOME });
+  const mac = codexEnv(base, 'darwin');
+  assert.equal(mac.Codex_Thread_Id, 'outer');
+  assert.equal(mac.codex_sandbox, 'x');
+});
+
 test('codexEnv always gives a HOME and never returns the object it was given', () => {
   const base = { PATH: '/usr/bin' };
   const env = codexEnv(base);
@@ -146,34 +155,56 @@ test('listModels follows every page', async () => {
 
 // ---- finding codex ----
 
+// A stand-in codex that answers --version: a shell script here, codex.exe on Windows (../fake-bin.mjs).
 function fakeBinary(dir, mode = 0o755) {
-  fs.mkdirSync(dir, { recursive: true });
-  const p = path.join(dir, 'codex');
-  fs.writeFileSync(p, '#!/bin/sh\necho "codex-cli 9.8.7"\n');
-  fs.chmodSync(p, mode);
+  const p = fakeBin(path.join(dir, 'codex'), 'echo "codex-cli 9.8.7"');
+  if (process.platform !== 'win32') fs.chmodSync(p, mode);
   return p;
 }
 
 test('findCodex prefers the override, then PATH in order', async () => {
   const a = fakeBinary(path.join(root, 'find-a'));
   const b = fakeBinary(path.join(root, 'find-b'));
-  assert.equal(await findCodex({ PATH: `${path.dirname(a)}:${path.dirname(b)}`, HOME: root }), a);
-  assert.equal(await findCodex({ PATH: `${path.dirname(b)}:${path.dirname(a)}`, HOME: root }), b);
+  assert.equal(await findCodex({ PATH: joinPath(path.dirname(a), path.dirname(b)), HOME: root }), a);
+  assert.equal(await findCodex({ PATH: joinPath(path.dirname(b), path.dirname(a)), HOME: root }), b);
   assert.equal(await findCodex({ PATH: path.dirname(a), HOME: root, CANOPY_CODEX_PATH: b }), b, 'the override wins');
   assert.equal(await findCodex({ PATH: path.dirname(a), HOME: root, CANOPY_CODEX_PATH: path.join(root, 'nope') }), a, 'a bad override falls through');
-  assert.equal(await findCodex({ PATH: `relative/bin::${path.dirname(a)}`, HOME: root }), a, 'relative and empty PATH entries are skipped');
+  assert.equal(await findCodex({ PATH: joinPath('relative/bin', '', path.dirname(a)), HOME: root }), a, 'relative and empty PATH entries are skipped');
 });
 
-test('findCodex skips a folder anyone can write to, and a binary anyone can write to', async () => {
+test('findCodex for Windows never looks in a Mac install place', async () => {
+  // A codex where a Mac keeps one (~/.local/bin), and nothing on PATH or where Windows' installers put it.
+  const home = path.join(root, 'win-home');
+  fakeBinary(path.join(home, '.local', 'bin'));
+  const nowhere = 'C:\\nowhere';
+  assert.equal(await findCodex({ Path: '', HOME: home, USERPROFILE: nowhere, LOCALAPPDATA: nowhere, APPDATA: nowhere }, 'win32'), null);
+});
+
+test('on Windows findCodex finds codex.exe or npm\'s codex.cmd on PATH (spelled Path), in order, then where the installers put it', { skip: onlyOn('win32') }, async () => {
+  const exe = (name, file = 'codex.exe') => { const d = path.join(root, name); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, file), ''); fs.writeFileSync(path.join(d, 'codex'), ''); return d; };
+  const a = exe('win-a'), b = exe('win-b');
+  const away = { USERPROFILE: path.join(root, 'nobody'), LOCALAPPDATA: path.join(root, 'nobody'), APPDATA: path.join(root, 'nobody') };
+  assert.equal(await findCodex({ ...away, Path: `${a};${b}` }), path.join(a, 'codex.exe'), 'Path as Windows spells it in a copied environment');
+  assert.equal(await findCodex({ ...away, PATH: `relative;;${b};${a}` }), path.join(b, 'codex.exe'), 'in PATH\'s order, relative and empty entries skipped, the file with no extension never');
+  assert.equal(await findCodex({ ...away, PATH: path.join(root, 'nothing-here') }), null, 'nothing on PATH: Codex is not installed');
+  assert.equal(await findCodex({ ...away, PATH: path.join(root, 'nothing-here'), CANOPY_CODEX_PATH: path.join(b, 'codex.exe') }), path.join(b, 'codex.exe'), 'the override still wins');
+  // npm's codex.cmd in %APPDATA%\npm, which npm does not always put on PATH.
+  const roaming = path.join(root, 'roaming');
+  const npm = exe(path.join('roaming', 'npm'), 'codex.cmd');
+  assert.equal(await findCodex({ ...away, APPDATA: roaming, PATH: path.join(root, 'nothing-here') }), path.join(npm, 'codex.cmd'));
+});
+
+// Who may write a file is a Mac check: Windows keeps it in an access list Node cannot read (processes.mjs unsafeMode).
+test('findCodex skips a folder anyone can write to, and a binary anyone can write to', { skip: onlyOn('darwin') }, async () => {
   const good = fakeBinary(path.join(root, 'find-good'));
   const open = fakeBinary(path.join(root, 'find-open'));
   fs.chmodSync(path.dirname(open), 0o777);
   const loose = fakeBinary(path.join(root, 'find-loose'), 0o757);
   const plain = fakeBinary(path.join(root, 'find-plain'), 0o644);
-  const found = await findCodex({ PATH: [open, loose, plain, good].map((p) => path.dirname(p)).join(':'), HOME: root });
+  const found = await findCodex({ PATH: [open, loose, plain, good].map((p) => path.dirname(p)).join(path.delimiter), HOME: root });
   assert.equal(found, good);
   // With nothing safe on PATH the answer is one of the usual install places, or null: never the unsafe ones.
-  const none = await findCodex({ PATH: [open, loose, plain].map((p) => path.dirname(p)).join(':'), HOME: root });
+  const none = await findCodex({ PATH: [open, loose, plain].map((p) => path.dirname(p)).join(path.delimiter), HOME: root });
   assert.ok(none === null || ![open, loose, plain].includes(none));
   assert.doesNotThrow(() => findCodex(null));
 });

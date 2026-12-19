@@ -38,7 +38,7 @@ const idle = (w, from = 0) => w.waitFor((e) => e.kind === 'busy' && e.busy === f
 
 test('your home memory is read from the folder in the chat’s environment, not this process’s', { skip: missing }, async () => {
   const config = path.join(root, 'shell-config');
-  const slug = SHELL.HOME.replace(/[^a-zA-Z0-9]/g, '-'); // the home folder is the chat's too: its HOME names it
+  const slug = path.resolve(SHELL.HOME).replace(/[^a-zA-Z0-9]/g, '-'); // the home folder is the chat's too: its HOME names it
   fs.mkdirSync(path.join(config, 'projects', slug, 'memory'), { recursive: true });
   fs.writeFileSync(path.join(config, 'projects', slug, 'memory', 'MEMORY.md'), '- prefers tabs over spaces\n');
   const saved = process.env.CLAUDE_CONFIG_DIR;

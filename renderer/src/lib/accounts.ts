@@ -6,6 +6,7 @@ import { isAddedSignIn, isBroken, refusal, type AccountChange } from './account-
 import { api, type Account, type AccountReply, type AccountsState, type Engine } from './api';
 import { toolName } from './engine-registry';
 import { invalidate } from './customize';
+import { systemWords } from './platform';
 
 let state: AccountsState | null = null;
 const subs = new Set<() => void>();
@@ -57,7 +58,7 @@ async function ask(call: Promise<AccountReply> | undefined): Promise<AccountDone
   const why = refusal(r);
   return why === null ? { ok: true, id: r?.id } : { ok: false, message: why, code: r?.code };
 }
-/** Make this the account a maker's new chats start on (null: the login the tool finds). Open chats keep theirs. */
+/** Make this the account a maker's chats run on (null: the login the tool finds). Open chats move to it too. */
 export const chooseAccount = (engine: Engine, id: string | null) => ask(api.accounts?.use?.(engine, id));
 /** Add a pasted API key as an account. It is checked first, and adding does not switch to it. */
 export const addAccountKey = (engine: Engine, key: string) => ask(api.accounts?.addKey?.(engine, key));
@@ -79,7 +80,7 @@ export function signInFolders(engine: Engine): { add(): Promise<AccountChange>; 
 }
 const PROBLEM: Partial<Record<Account['state'], string>> = {
   'signed-out': 'Signed out', expired: 'Signed out', mismatch: 'Using a different login', missing: 'Its folder is missing',
-  locked: 'Keychain is locked', 'invalid-key': 'Key no longer works',
+  'invalid-key': 'Key no longer works',
 };
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 // What in the environment can supply a Claude login without being a cloud provider.
@@ -89,7 +90,7 @@ const OWN_KEYS = ['ANTHROPIC_API_KEY', 'apiKeyHelper', 'token'];
  *  Each part starts with a capital ("Billed per use · Added in Canopy"), as the Usage tab's line does. */
 export function accountLine(a: Account): string {
   if (a.state === 'blocked') return cap(a.why ?? 'your settings choose the login');
-  if (needsAttention(a)) return PROBLEM[a.state] ?? 'Needs attention';
+  if (needsAttention(a)) return (a.state === 'locked' ? systemWords().keyLocked : PROBLEM[a.state]) ?? 'Needs attention'; // the Keychain's on a Mac only
   const tool = toolName(a.engine);
   // A sign-in added in Canopy was still made through the tool's own sign-in, and says so like the one Canopy found.
   const from = a.found ? null : isAddedSignIn(a) ? `signed in through ${tool}` : 'added in Canopy';

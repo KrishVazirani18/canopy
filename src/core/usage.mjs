@@ -1,8 +1,11 @@
-// Usage: for the account in use, how much of its plan's limits is used, or what it has spent when it is billed per
-// use. What the Usage tab in the right panel shows.
+// Usage: for the accounts your chats run on, how much of each plan's limits is used, or what it has spent when it
+// is billed per use. What the Usage popover and Settings > Usage show.
 //
-// Only the account in use per maker, ever. Nothing is asked about an account that is not the one in use, nothing is
-// kept about one once it stops being it, and two accounts are never shown side by side. And nothing runs on its
+// Per maker: the account new chats use, and any other account a chat that is open right now runs on (a chat keeps
+// the account it started on, so after a switch the two can differ, and both are being used). The account new chats
+// use is read however it can be. Another account is only ever read through a chat of its own that is running (or
+// the limit updates its chats send): a process started only to ask would come up on the login in use and answer for
+// the wrong account. Nothing is kept about an account once no chat uses it. And nothing runs on its
 // own: every read here is started by the tab being on screen (`read`), by a click (`refresh`), or by a turn ending
 // while the tab is on screen. With the tab hidden this file does nothing but fold in limit updates that chats
 // receive anyway.
@@ -461,11 +464,14 @@ function cleanReport(shape, r) {
 
 // How a limit update from a chat is folded into its engine's report. An engine with none here keeps its report as it is.
 const LIMIT_FOLDS = { claude: claudeLimit, codex: codexLimits, antigravity: agyLimitsFold };
+const MAX_OTHERS = 3;                              // other accounts shown per maker, besides the one new chats use
+const keyOf = (engine, id) => `${engine}:${id}`;
 
 export class Usage {
   /**
    * @param {{
    *   accounts: () => object,                 the registry's view(): { inUse, list, checking }
+   *   open?: () => Array<{engine, id, live}>, the accounts the chats open right now run on (`live`: its process is up)
    *   sources: Record<string, object>,        per engine: see claudeSource, codexSource and agySource
    *   load?: () => object | null | undefined, save?: (state: object) => unknown,     state.json's `usage`
    *   onChange?: (view: object) => void,      what the tab shows changed, while it is on screen
@@ -474,8 +480,9 @@ export class Usage {
    *   timers?: { set: (fn: () => void, ms: number) => unknown, clear: (t: unknown) => void },
    * }} deps
    */
-  constructor({ accounts, sources, load, save, onChange, onDrift, log, now, timers } = {}) {
+  constructor({ accounts, open, sources, load, save, onChange, onDrift, log, now, timers } = {}) {
     this.accounts = typeof accounts === 'function' ? accounts : () => null;
+    this.openFn = typeof open === 'function' ? open : () => [];
     this.sources = {};
     for (const e of ENGINES) if (isPlain(sources?.[e])) this.sources[e] = sources[e];
     this.saveFn = typeof save === 'function' ? save : () => {};
@@ -486,7 +493,7 @@ export class Usage {
     this.timers = timers ?? { set: (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t; }, clear: (t) => clearTimeout(t) };
     this.loadFn = typeof load === 'function' ? load : () => null;
     this.kept = null;    // the saved reports by engine, read from the host on first use (see `saved`)
-    this.slots = {};     // engine -> what is known for the account in use: see #slot
+    this.slots = {};     // `${engine}:${id}` -> what is known for an account shown: see #slot
     this.seen = 0;       // when the tab last asked: it is on screen for WATCH_LEASE_MS after that
     this.lastView = null;
   }
@@ -510,7 +517,9 @@ export class Usage {
    */
   read({ open = false } = {}) {
     this.seen = this.now();
-    for (const { engine, account } of this.#shown()) this.#maybe(engine, account, open === true);
+    const shown = this.#shown();
+    this.#prune(shown);
+    for (const { engine, account } of shown) this.#maybe(engine, account, open === true);
     return this.view();
   }
 
@@ -545,16 +554,16 @@ export class Usage {
   turnEnded(engine, accountId) {
     try {
       if (!this.watching) return;
-      const x = this.#shown().find((s) => s.engine === engine);
-      if (!x || x.account.id !== accountId || needsAttention(x.account)) return;
+      const x = this.#shown().find((s) => s.engine === engine && s.account.id === accountId);
+      if (!x || needsAttention(x.account)) return;
       const slot = this.#slot(engine, x.account);
       this.#untime(slot);
       slot.timer = this.timers.set(() => {
         slot.timer = null;
         if (!this.watching) return;
-        const now = this.#shown().find((s) => s.engine === engine);
+        const now = this.#shown().find((s) => s.engine === engine && s.account.id === slot.id);
         // Through the chat that just answered, never through a new process; and if it cannot say, what is shown stays.
-        if (now && now.account.id === slot.id && this.slots[engine] === slot) this.#fetch(engine, now.account, { probe: false, quiet: true });
+        if (now && this.slots[slot.key] === slot) this.#fetch(engine, now.account, { probe: false, quiet: true });
       }, AFTER_TURN_MS);
     } catch (err) { this.log(`turn end: ${err?.message ?? err}`); }
   }
@@ -562,12 +571,12 @@ export class Usage {
   /**
    * A limit update arrived in a chat on `accountId`: for Claude what Session's onRateLimit hands on, for Codex the
    * update as it came, for Antigravity the `agy usage --json` data its chat read (AgySession's onRateLimits). Folded into the report at once, tab on screen or not. An update for an account that is not
-   * the one in use is dropped: nothing is kept about it.
+   * shown (no chat runs on it, and new chats don't use it) is dropped: nothing is kept about it.
    */
   limit(engine, accountId, update) {
     try {
-      const x = this.#shown().find((s) => s.engine === engine);
-      if (!x || x.account.id !== accountId || shapeOf(x.account) !== 'plan') return;
+      const x = this.#shown().find((s) => s.engine === engine && s.account.id === accountId);
+      if (!x || shapeOf(x.account) !== 'plan') return;
       const slot = this.#slot(engine, x.account);
       if (!slot.report) return; // nothing read yet to fold it into: the first read will be newer than this
       const fold = LIMIT_FOLDS[engine];
@@ -592,12 +601,13 @@ export class Usage {
   view() {
     const v = this.#registry();
     const sections = [];
-    for (const { engine, account } of this.#shown(v)) {
+    for (const { engine, account, primary } of this.#shown(v)) {
       const a = { ...account };
-      if (needsAttention(a)) { sections.push({ engine, account: a, shape: 'attention', at: null, loading: false, error: null }); continue; }
+      const other = primary ? {} : { primary: false }; // `primary: false`: not the account new chats use, but a chat's
+      if (needsAttention(a)) { sections.push({ engine, account: a, ...other, shape: 'attention', at: null, loading: false, error: null }); continue; }
       const slot = this.#slot(engine, a);
       const shape = shapeOf(a);
-      const base = { engine, account: a, shape, at: slot.report ? slot.at : null, loading: !!slot.flying, error: slot.error };
+      const base = { engine, account: a, ...other, shape, at: slot.report ? slot.at : null, loading: !!slot.flying, error: slot.error };
       const r = slot.report;
       if (shape === 'plan') {
         const near = r ? nearLimit(r.windows, this.now()) : null;
@@ -624,30 +634,55 @@ export class Usage {
     return { inUse: isPlain(v?.inUse) ? v.inUse : {}, list: Array.isArray(v?.list) ? v.list.filter(isPlain) : [], checking: v?.checking === true };
   }
 
-  // The account in use per engine, Claude first. An engine with none has no section, and neither has one whose
-  // numbers Canopy cannot read yet (no source).
+  // Per engine, Claude first: the account new chats use (`primary`), then any other account an open chat runs on.
+  // An engine with none has no section, and neither has one whose numbers Canopy cannot read yet (no source).
   #shown(v = this.#registry()) {
+    let open = [];
+    try { open = Array.isArray(this.openFn()) ? this.openFn() : []; } catch { open = []; }
     const out = [];
     for (const engine of ENGINES) {
       if (!this.sources[engine]) continue;
-      const id = v.inUse[engine];
-      const account = typeof id === 'string' ? v.list.find((a) => a.engine === engine && a.id === id) : null;
-      if (account) out.push({ engine, account });
+      const find = (id) => (typeof id === 'string' ? v.list.find((a) => a.engine === engine && a.id === id) ?? null : null);
+      const first = find(v.inUse[engine]);
+      if (first) out.push({ engine, account: first, primary: true });
+      // A plan is read through a chat of its own that is running, so it is shown while one is; a count (spend) is
+      // Canopy's own and needs no process, so any open chat on it will do.
+      const others = new Map();
+      for (const o of open) if (isPlain(o) && o.engine === engine && typeof o.id === 'string') others.set(o.id, others.get(o.id) === true || o.live === true);
+      let n = 0;
+      for (const [id, live] of others) {
+        const a = id !== first?.id ? find(id) : null;
+        if (!a || (shapeOf(a) === 'plan' && !live && !needsAttention(a))) continue;
+        if (++n > MAX_OTHERS) break;
+        out.push({ engine, account: a, primary: false });
+      }
     }
     return out;
   }
 
+  // An account no longer shown: its numbers are let go, in memory and in what is saved.
+  #prune(shown) {
+    const keep = new Set(shown.map((x) => keyOf(x.engine, x.account.id)));
+    let gone = false;
+    for (const [key, slot] of Object.entries(this.slots)) if (!keep.has(key)) { this.#untime(slot); delete this.slots[key]; gone = true; }
+    if (gone) this.#save();
+  }
+
+  // Whether new chats use this account: only then may a process be started to ask (it comes up on that login).
+  #primary(engine, id) { return this.#registry().inUse[engine] === id; }
+
   #screen(engine, id) { try { return this.sources[engine]?.screen?.(id) ?? null; } catch { return null; } }
 
-  // What is known for the account in use. One per engine: when another account (or another person on the same
-  // login) takes its place, the old one's numbers are let go, in memory and in what is saved.
+  // What is known for one account shown. When another person signs in on the same login, the old numbers are let go.
   #slot(engine, a) {
     const who = whoOf(a);
-    let s = this.slots[engine];
-    if (s && s.id === a.id && s.who === who) return s;
+    const key = keyOf(engine, a.id);
+    let s = this.slots[key];
+    if (s && s.who === who) return s;
     if (s) this.#untime(s);
-    s = this.slots[engine] = { id: a.id, who, shape: shapeOf(a), report: null, at: null, error: null, tried: null, probed: null, hold: null, flying: null, timer: null };
-    const kept = this.saved[engine];
+    s = this.slots[key] = { key, engine, id: a.id, who, shape: shapeOf(a), report: null, at: null, error: null, tried: null, probed: null, hold: null, flying: null, timer: null };
+    // Saved under the maker for the account new chats use (as always), and under `maker:id` for any other.
+    const kept = this.saved[key] ?? this.saved[engine];
     const report = isPlain(kept) && kept.id === a.id && kept.who === who && kept.shape === s.shape ? cleanReport(s.shape, kept.report) : null;
     if (report && num(kept.at)) { s.report = report; s.at = kept.at; s.tried = kept.at; }
     else if (kept !== undefined) this.#save(); // someone else's numbers: gone from what is saved now, not at the next read
@@ -672,7 +707,7 @@ export class Usage {
     }
     let live = false;
     try { live = src.live(a.id) === true; } catch { live = false; }
-    const probe = since(slot.probed) >= (open ? OPEN_FRESH_MS : PROBE_EVERY_MS);
+    const probe = this.#primary(engine, a.id) && since(slot.probed) >= (open ? OPEN_FRESH_MS : PROBE_EVERY_MS);
     if (since(slot.tried) < (open || live ? LIVE_EVERY_MS : PROBE_EVERY_MS)) return;
     if (!live && !probe) return;
     this.#fetch(engine, a, { probe });
@@ -683,6 +718,7 @@ export class Usage {
   #fetch(engine, a, { probe, quiet = false, click = false }) {
     const src = this.sources[engine];
     if (!src || needsAttention(a)) return; // nothing is ever read for an account that needs the user first
+    if (probe && !this.#primary(engine, a.id)) probe = false; // only through its own running chat
     const slot = this.#slot(engine, a);
     if (slot.flying) return;
     const started = this.now();
@@ -702,7 +738,7 @@ export class Usage {
 
   // What a read came back with, kept or noted. `started`: when the read began.
   #land(engine, slot, r, started, quiet) {
-    if (this.slots[engine] !== slot) return; // another account is in use now: this answer is nobody's
+    if (this.slots[slot.key] !== slot) return; // that account is no longer shown: this answer is nobody's
     if (r.via === 'probe') slot.probed = started;
     if (r.ok) {
       const report = cleanReport(slot.shape, r.report);
@@ -725,7 +761,8 @@ export class Usage {
   #save() {
     try {
       const reports = {};
-      for (const [engine, s] of Object.entries(this.slots)) if (s.report && s.at) reports[engine] = { id: s.id, who: s.who, shape: s.shape, at: s.at, report: s.report };
+      const v = this.#registry();
+      for (const [key, s] of Object.entries(this.slots)) if (s.report && s.at) reports[v.inUse[s.engine] === s.id ? s.engine : key] = { id: s.id, who: s.who, shape: s.shape, at: s.at, report: s.report };
       this.kept = reports;
       Promise.resolve(this.saveFn({ v: 1, reports: JSON.parse(JSON.stringify(reports)) })).catch((err) => this.log(`save failed: ${err?.message ?? err}`));
     } catch (err) { this.log(`save failed: ${err?.message ?? err}`); }

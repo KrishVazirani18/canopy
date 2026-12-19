@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, windows]
   pull_request:
 
 permissions:
@@ -18,9 +18,17 @@ defaults:
 
 jobs:
   check:
-    name: Scan, typecheck, test and build
-    runs-on: macos-latest
-    timeout-minutes: 20
+    name: Typecheck, test and build (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS
+            os: macos-latest
+          - name: Windows
+            os: windows-latest
     steps:
       - uses: actions/checkout@v7
 
@@ -30,8 +38,9 @@ jobs:
           cache: npm
 
       # Before anything is installed, so only the repository's own files are read. The rules are gitleaks' own,
-      # less the made-up keys the unit tests need (.gitleaks.toml).
+      # less the made-up keys the unit tests need (.gitleaks.toml). Once is enough: on the Mac.
       - name: Scan for secrets
+        if: runner.os == 'macOS'
         env:
           HOMEBREW_NO_AUTO_UPDATE: 1
           HOMEBREW_NO_INSTALL_CLEANUP: 1
@@ -46,16 +55,13 @@ jobs:
         run: npm run typecheck
 
       - name: Test
-        run: npm test 2>&1 | tee test.log
+        run: npm test 2>&1 | tee test.log; exit ${PIPESTATUS[0]}
 
-      # A test that cannot load the code it covers reports itself as skipped, so a skipped test fails the run.
-      - name: No skipped tests
-        env:
-          EXPECTED_SKIPPED: 0
-        run: |
-          skipped="$(grep -Eo 'skipped [0-9]+' test.log | tail -n 1 | grep -Eo '[0-9]+' || true)"
-          echo "Skipped: ${skipped:-not reported}"
-          test "${skipped:-1}" -eq "$EXPECTED_SKIPPED"
+      # A test that cannot load the code it covers reports itself as skipped, so a skipped test fails the run. The
+      # only skips allowed are tests for the other system ('runs on Windows only', 'runs on macOS only').
+      - name: No unexplained skips
+        if: always()
+        run: node scripts/check-skips.mjs test.log
 
       - name: Build the interface
         run: npm run build:ui

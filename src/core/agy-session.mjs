@@ -449,11 +449,10 @@ export class AgySession extends EventEmitter {
     return { ok: true, id };
   }
 
-  /** As CodexSession's: a chat nobody has used yet moves to the account chosen for new chats. */
+  /** As CodexSession's: the chat goes on with the account the host chose (restarted once its turn ends). */
   moveAccount(account) {
     const next = typeof account === 'string' && account ? account : null;
     if (next === this.accountId || this.closed) return false;
-    if (this.sessionId || this.lostSessionId || this.busy || this.outbox.size > 0) return false;
     this.accountId = next;
     this.limitRows = []; this.limitsOff = false; this.limitsAt = 0;
     this.publishMeta({ accountId: next });

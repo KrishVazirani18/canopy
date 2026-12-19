@@ -12,13 +12,16 @@ import { ENGINE_IDS, isEngine, otherEngines } from './engine-registry.ts';
 export const otherMaker = (engine: Engine, present: readonly Engine[] = ENGINE_IDS): Engine => otherEngines(engine, present)[0] ?? 'claude';
 
 /**
- * What, about Claude Code, would stop Canopy at launch: not installed ('missing'), or signed out with no login that
- * ever worked on this Mac ('login'). A sign-in check that did not answer in time (`loggedIn` null) stops nothing.
+ * Nothing can answer a message yet: no engine has an account that works, and Claude Code is either not on this Mac
+ * or known to be signed out. Then Canopy asks you to set one up, in a dialog over the app (setup-prompt.tsx), and
+ * installs and signs in for you. A sign-in check that did not answer in time (`loggedIn` null) is not "signed out":
+ * a slow check never stops a signed-in user. `info`: what main said at launch; `accounts`: the list as it is now,
+ * so a sign-in that lands later counts at once.
  */
-export function claudeBlock(info: { claudePath?: string | null; auth?: { loggedIn: boolean | null } | null; everSignedIn?: boolean } | null | undefined): 'missing' | 'login' | null {
-  if (!info) return null;
-  if (!info.claudePath) return 'missing';
-  return info.auth?.loggedIn === false && !info.everSignedIn ? 'login' : null;
+export function needsSetup(info: { claudePath?: string | null; auth?: { loggedIn: boolean | null } | null; error?: string } | null | undefined, accounts: Listed): boolean {
+  if (!info || info.error) return false;
+  if (ENGINE_IDS.some((e) => engineReady(accounts, e))) return false;
+  return !info.claudePath || info.auth?.loggedIn === false;
 }
 
 type Listed = { list?: { engine?: string; state?: string }[] } | null | undefined;
@@ -31,8 +34,7 @@ export const codexReady = (accounts: Listed): boolean => engineReady(accounts, '
 
 /**
  * When Claude Code can't be used, the engine new chats start on instead: the first other engine with an account that
- * works (Codex, for someone who only uses ChatGPT). Null when there is none: then, and only then, the window stops at
- * its full-screen setup.
+ * works (Codex, for someone who only uses ChatGPT). Null when there is none.
  */
 export function readyInstead(accounts: Listed): Engine | null {
   return otherEngines('claude').find((e) => engineReady(accounts, e)) ?? null;

@@ -492,7 +492,7 @@ export class AgyChats {
   async history(id, { session } = {}) {
     if (!str(id)) return [];
     const r = await this.#transcript(id, { session });
-    if (!r.ok) return [{ kind: 'notice', level: 'warn', text: r.code === 'not-found' ? r.message : `Could not load history: ${r.message}` }];
+    if (!r.ok) return [r.code === 'not-found' ? { kind: 'notice', level: 'warn', text: r.message, code: 'history-gone' } : { kind: 'notice', level: 'warn', text: `Could not load history: ${r.message}`, code: 'history-unavailable' }];
     const own = this.stamp(id, r.events);
     const kept = await this.#kept(id, 0);
     return kept.length ? [...kept, ...own] : own;

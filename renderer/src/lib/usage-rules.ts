@@ -6,6 +6,7 @@
 // `locale` is there for the tests; the window leaves it out and gets the Mac's own.
 import type { Engine, UsageSection } from './api';
 import { ENGINES, ENGINE_IDS, toolName } from './engine-registry.ts';
+import { platform, systemWords, type Platform } from './platform.ts';
 
 /** What each maker's section is called. */
 export const MAKER = Object.fromEntries(ENGINE_IDS.map((e) => [e, ENGINES[e].short])) as Record<Engine, string>;
@@ -95,9 +96,11 @@ const PLANS: Record<string, string> = { free: 'Free', pro: 'Pro', max: 'Max', te
 // What in the environment can supply a Claude login without being a cloud provider.
 const OWN_KEYS = ['ANTHROPIC_API_KEY', 'apiKeyHelper', 'token'];
 // Each part of a line starts with a capital, as a row's second line does in Settings (accounts.ts `accountLine`).
+// A pasted key that can't be read is the Keychain's on a Mac and Windows' own lock elsewhere (lib/platform.ts).
+const problem = (state: string, p: Platform): string | undefined => (state === 'locked' ? systemWords(p).keyLocked : PROBLEM[state]);
 const PROBLEM: Record<string, string> = {
   'signed-out': 'Signed out', expired: 'Signed out', mismatch: 'Using a different login', missing: 'Its folder is missing',
-  locked: 'Keychain is locked', 'invalid-key': 'Key no longer works',
+  'invalid-key': 'Key no longer works',
 };
 
 /** A plan's name. For Claude the plan as usage() names it wins: Claude Code words it differently in different places. */
@@ -107,11 +110,11 @@ export function planName(s: UsageSection): string {
 }
 
 /** The line under the maker's name: which account this is, and how it is paid for or what is wrong with it. */
-export function accountLine(s: UsageSection): string {
+export function accountLine(s: UsageSection, p: Platform = platform()): string {
   const a = s.account;
   // Antigravity signed out: nobody is signed in, so there is no account to name (its label is the plan it had).
   if (s.shape === 'attention' && s.engine === 'antigravity' && a.kind !== 'key' && (a.state === 'signed-out' || a.state === 'expired')) return 'Not signed in';
-  if (s.shape === 'attention') return `${a.label} · ${a.state === 'blocked' ? cap(a.why ?? 'your settings choose the login') : PROBLEM[a.state] ?? 'Needs attention'}`;
+  if (s.shape === 'attention') return `${a.label} · ${a.state === 'blocked' ? cap(a.why ?? 'your settings choose the login') : problem(a.state, p) ?? 'Needs attention'}`;
   if (s.shape === 'plan') return [planName(s), a.email].filter(Boolean).join(' · ');
   if (a.engine === 'antigravity' && a.via === 'cloud') return [a.label, a.project, 'Pay as you go'].filter(Boolean).join(' · ');
   const cloud = a.kind === 'external' && a.engine === 'claude' && !!a.via && !OWN_KEYS.includes(a.via);
@@ -119,7 +122,7 @@ export function accountLine(s: UsageSection): string {
 }
 
 /** An account that needs you: what to do, or what is in the way. Nothing is read for it until then. */
-export function attentionText(s: UsageSection): string {
+export function attentionText(s: UsageSection, p: Platform = platform()): string {
   const what = s.account.kind === 'plan' ? 'limits' : 'usage';
   // Antigravity has one login for this Mac, agy's own: signing in is signing agy in, not this account again.
   if (s.engine === 'antigravity' && s.account.kind !== 'key' && (s.account.state === 'signed-out' || s.account.state === 'expired')) return 'Sign in to Antigravity to see its usage.';
@@ -127,7 +130,7 @@ export function attentionText(s: UsageSection): string {
     case 'signed-out': case 'expired': return `Sign in again to see this account’s ${what}.`;
     case 'mismatch': return `${toolName(s.engine)} is signed in as someone else, so this account’s ${what} can’t be read.`;
     case 'missing': return `This account’s folder is missing, so its ${what} can’t be read.`;
-    case 'locked': return `Its key could not be read from the Keychain, so its ${what} can’t be read.`;
+    case 'locked': return `Its key could not ${systemWords(p).keyRead}, so its ${what} can’t be read.`;
     case 'invalid-key': return `Its key no longer works, so its ${what} can’t be read.`;
     default: return `This account can’t be used right now, so its ${what} can’t be read.`;
   }

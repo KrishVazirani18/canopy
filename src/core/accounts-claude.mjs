@@ -12,8 +12,10 @@
 //   claudeAccounts(...)  the engine object the registry works with (see accounts.mjs)
 import { statSync, realpathSync } from 'node:fs';
 import path from 'node:path';
-import { refuse } from './accounts.mjs';
+import { keyLockedText, refuse } from './accounts.mjs';
 import { authStatus, configHome } from './env.mjs';
+import { samePath } from './path-keys.mjs';
+import { envDelete, envGet, envSet } from './processes.mjs';
 
 /** The sign-in Claude Code holds in its own folder: a plan, or a Console login. */
 export const DEFAULT_ID = 'claude-default';
@@ -41,14 +43,18 @@ function isDir(p) { try { return statSync(p).isDirectory(); } catch { return fal
 // The same folder, however it is spelled (~/.claude may itself be a link).
 export function sameDir(a, b) {
   if (!str(a) || !str(b)) return false;
-  if (path.resolve(a) === path.resolve(b)) return true;
+  if (samePath(a, b)) return true; // on Windows, in any case: Claude Code may spell the folder c:\users\...
   try { return realpathSync(a) === realpathSync(b); } catch { return false; }
 }
 
-/** A copy of `env` without the variables that choose a login. */
-export function withoutLogin(env) {
+/**
+ * A copy of `env` without the variables that choose a login. On Windows a name is the same in any case
+ * (Anthropic_Api_Key is ANTHROPIC_API_KEY there), so every spelling of one goes.
+ */
+export function withoutLogin(env, platform = process.platform) {
   const out = {};
-  for (const [k, v] of Object.entries(isPlain(env) ? env : {})) if (!LOGIN_SET.has(k)) out[k] = v;
+  const win = platform === 'win32';
+  for (const [k, v] of Object.entries(isPlain(env) ? env : {})) if (!LOGIN_SET.has(win ? k.toUpperCase() : k)) out[k] = v;
   return out;
 }
 
@@ -64,25 +70,27 @@ export function withoutLogin(env) {
  * Always a new object. Throws `refuse(...)` instead of ever handing back another login's environment.
  * @param {object | null} account a registry entry, or null
  * @param {Record<string, string>} base
- * @param {{ key?: string | null, name?: string }} [opts] `key`: a pasted key's secret, which is never kept in the registry
+ * @param {{ key?: string | null, name?: string, platform?: string }} [opts] `key`: a pasted key's secret, which is never kept in the registry
  */
-export function launchEnv(account, base, { key, name = 'This account' } = {}) {
+export function launchEnv(account, base, { key, name = 'This account', platform = process.platform } = {}) {
   if (!isPlain(base)) throw refuse('no-env', 'Canopy has not finished checking your setup yet.', { recoverable: true });
   if (!account || account.kind === 'external') return { ...base };
-  const env = withoutLogin(base);
+  const env = withoutLogin(base, platform);
   if (account.kind === 'key') {
-    if (typeof key !== 'string' || !key) throw refuse('account-locked', `The key for ${name} could not be read from the Keychain.`);
+    if (typeof key !== 'string' || !key) throw refuse('account-locked', keyLockedText(name));
     // Like a key exported in a terminal, the tools Claude Code runs can read it. CLAUDE_CODE_SUBPROCESS_ENV_SCRUB
     // would hide it from them, but is left unset: it also forces the permission mode back to default and pins the
     // command sandbox to the launch folder (Claude Code 2.1.325), which changes how every chat on the key works.
-    env.ANTHROPIC_API_KEY = key;
+    envSet(env, 'ANTHROPIC_API_KEY', key, platform);
     return env;
   }
   if (account.dir) {
     if (!isDir(account.dir)) throw refuse('account-missing', `The folder for ${name} is missing.`);
-    env.CLAUDE_CONFIG_DIR = account.dir;
+    // Set under one name only: on Windows a second spelling left beside it (Claude_Config_Dir) would be a coin toss.
+    const plugins = str(envGet(base, 'CLAUDE_CODE_PLUGIN_CACHE_DIR', platform)) ?? path.join(configHome(base), 'plugins');
+    envSet(env, 'CLAUDE_CONFIG_DIR', account.dir, platform);
     // An account folder holds a sign-in, not a second setup: plugins stay the ones in the user's own folder.
-    env.CLAUDE_CODE_PLUGIN_CACHE_DIR = str(base.CLAUDE_CODE_PLUGIN_CACHE_DIR) ?? path.join(configHome(base), 'plugins');
+    envSet(env, 'CLAUDE_CODE_PLUGIN_CACHE_DIR', plugins, platform);
   }
   return env;
 }

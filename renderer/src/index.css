@@ -192,9 +192,17 @@ html[data-vibrancy][data-style="notebook"].dark { --sidebar: oklch(0.18 0.004 80
   html[data-vibrancy][data-style="notebook"], html[data-vibrancy][data-style="notebook"].dark { --sidebar: var(--sidebar-solid); }
 }
 
+/* ---------- Windows: the window's own buttons and the system's own type ----------
+   The title bar runs under Windows' minimise, maximise and close (titleBarOverlay, src/main.mjs), so the right end of
+   it is kept clear for them: --window-controls is their width in this page's pixels, measured by lib/window-controls.ts
+   (138px, three 46px buttons, until it has measured). The interface reads in Segoe UI Variable, Windows 11's own face,
+   where the Mac uses San Francisco; code stays in Geist Mono, which Canopy ships. On a Mac none of this applies. */
+html[data-platform="win32"] { --window-controls: 138px; }
+html[data-platform="win32"][data-style="notebook"] { --font-ui: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
+
 @theme inline {
-  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
-  --font-mono: "SF Mono", ui-monospace, Menlo, monospace;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", "Inter", system-ui, sans-serif;
+  --font-mono: "SF Mono", ui-monospace, Menlo, "Cascadia Mono", Consolas, monospace;
   --font-brand: "Geist", -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif;
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
@@ -285,8 +293,8 @@ html[data-style="notebook"].dark ::selection { background: color-mix(in oklch, v
 /* Normal wrapping: "pretty" moves words down but the bubble keeps its first width, leaving a gap on the right. */
 .user-bubble { text-wrap: wrap; }
 
-/* Keyboard shortcut glyphs: SF, because Geist has no ⌘ or ⌥ glyph. */
-.kbd { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif; font-size: 11px; line-height: 16px; letter-spacing: 0.04em; font-weight: 400; color: var(--faint); font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* Keyboard shortcut glyphs: SF, because Geist has no ⌘ or ⌥ glyph. Windows writes them out (Ctrl, Shift), in Segoe UI. */
+.kbd { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; font-size: 11px; line-height: 16px; letter-spacing: 0.04em; font-weight: 400; color: var(--faint); font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 /* ---------- Reply prose (Streamdown output) ---------- */
 /* Conversation text reads in Apple's system font, like the rest of the interface, sized for reading on Mac screens:
@@ -359,6 +367,17 @@ html[data-style="notebook"] .chip { border-radius: var(--radius-md); }
 html[data-style="notebook"] svg.lucide { stroke-width: 1.75; }
 html[data-style="notebook"] svg.lucide:is(.size-3, .size-3\.5) { stroke-width: 2; }
 [data-sonner-toaster] { font-family: inherit !important; }
+
+/* When the composer is under 200px wide, use two rows to keep every action reachable. */
+@container toolbar (width < 200px) {
+  .composer-toolbar {
+    display: grid;
+    height: auto;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    justify-items: start;
+  }
+  .composer-toolbar > [data-tour="model"] { grid-column: 1 / span 2; max-width: 100%; }
+}
 
 @layer components {
   .elev-pop { box-shadow: var(--elev-pop); }
@@ -740,3 +759,5 @@ html.mm-vt::view-transition-old(*):only-child { animation: mm-out 180ms ease-in 
 
 /* Task card folds: no height animation for reduced motion (after the rules it overrides). */
 @media (prefers-reduced-motion: reduce) { .task-fold.fold-in[data-state] { animation: none; } }
+
+@keyframes windows-welcome-enter { from { opacity: 0; } to { opacity: 1; } }

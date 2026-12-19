@@ -57,12 +57,13 @@ function fakeService({ threads = [], replies = {}, fail = {} } = {}) {
   return s;
 }
 
-function make({ service = fakeService(), saved, folders = [PROJECT], at = T0 } = {}) {
+function make({ service = fakeService(), saved, folders = [PROJECT], at = T0, platform } = {}) {
   const state = { codexListed: saved };
   const box = { folders, clock: at, changes: 0, saves: 0, logs: [] };
   const listed = new CodexListed({
     load: () => state.codexListed, save: (list) => { state.codexListed = JSON.parse(JSON.stringify(list)); box.saves += 1; },
     service, folders: () => box.folders, home: HOME, realpath, onChange: () => { box.changes += 1; }, now: () => box.clock, log: (m) => box.logs.push(m),
+    ...(platform && { platform }),
   });
   return { listed, state, service, box };
 }
@@ -115,6 +116,20 @@ test('a chat in one of your projects is listed under the project, at the project
   assert.deepEqual(listed.rows().map((r) => r.cwd), [PROJECT, PROJECT], 'every folder: still the project\'s own path');
   assert.deepEqual(listed.rows(['/tmp/somewhere-else']), [], 'rows are picked by folder');
   assert.equal(listed.folderOf(id(1)), null, 'it runs where it is listed');
+});
+
+test('on Windows a folder is the same whatever its case: Codex\'s spelling still finds the project, and the Codex app\'s own folder', async () => {
+  // Windows ignores case in paths, and Codex hands back what its process saw: C:\Users\Sam\Proj for c:\users\sam\proj.
+  const threads = [thread(1, { cwd: '/TMP/Proj' }), thread(2, { cwd: '/Users/SAM/documents/codex/2026-12-01/notes' }), thread(3, { cwd: '/tmp/projects' })];
+  const win = make({ platform: 'win32', service: fakeService({ threads }) });
+  await win.listed.refresh();
+  assert.deepEqual(win.listed.rows([PROJECT]).map((r) => [r.id, r.cwd]), [[id(1), PROJECT]], 'listed under the project as Canopy spells it');
+  assert.equal(win.listed.folderOf(id(2)), '/Users/SAM/documents/codex/2026-12-01/notes', 'a chat with no project, under ~/Documents/Codex in another case');
+  assert.equal(win.listed.has(id(3)), false, 'a folder whose name only starts the same is another folder');
+  // On a Mac the spelling is the folder: the same chats are in other folders, and not listed.
+  const mac = make({ platform: 'darwin', service: fakeService({ threads }) });
+  await mac.listed.refresh();
+  assert.deepEqual([id(1), id(2), id(3)].map((n) => mac.listed.has(n)), [false, false, false]);
 });
 
 test('only your project folders are looked at on disk: a listed chat\'s own folder never is', async () => {
@@ -466,7 +481,7 @@ test('without a list of Codex\'s, CodexChats is what it was: only Canopy\'s own 
   assert.equal(chats.listed, null);
   assert.equal(chats.has(id(1)), false);
   assert.equal(chats.folderOf(id(9)), null);
-  assert.deepEqual(chats.rows([PROJECT]), [{ id: id(9), title: 'Started here', updated: T0, branch: null, cwd: PROJECT, preview: null, engine: 'codex' }]);
+  assert.deepEqual(chats.rows([PROJECT]), [{ id: id(9), title: 'Started here', updated: T0, branch: null, cwd: PROJECT, preview: null, engine: 'codex', named: false }]);
   assert.deepEqual(chats.rows([PROJECT], { chatsDir: CHATS }), chats.rows([PROJECT]), 'the Chats folder changes nothing for a chat with a project');
 });
 

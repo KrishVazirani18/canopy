@@ -311,3 +311,17 @@ test('an Antigravity chat starts every edit as a new session and keeps its name:
   await h.edit(b.sid, { messageId: 'm', text: 'something else' });
   assert.equal(h.status.get(b.sid).title, 'Header Work');
 });
+
+test('an edit the engine turns down leaves the chat idle in the sidebar, not working, with nothing more to come', async (t) => {
+  t.after(() => mock.timers.reset());
+  const { h, b, sB } = await host();
+  sB.emit('event', { kind: 'init', sessionId: 'S' });
+  sB.busy = true; sB.emit('event', { kind: 'busy', busy: true });
+  assert.equal(h.workingCount(), 1);
+  // The edit stops the reply on its way to the cut (that idle is not believed while it runs), then the cut is refused
+  // (an OpenAI chat's thread/revert): no other event will come.
+  sB.edit = async () => { sB.finish(); return { ok: false, code: 'edit-failed', message: 'no revert' }; };
+  assert.equal((await h.edit(b.sid, { messageId: 'm', text: 'revised' })).ok, false);
+  assert.equal(h.statusList().find((s) => s.sid === b.sid).state, 'idle');
+  assert.equal(h.workingCount(), 0);
+});

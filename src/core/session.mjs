@@ -20,8 +20,11 @@ import { TurnMemory, reusableMemory, canopyMemoryNote, codexMemoryNote, personal
 import { toolIcons } from './tool-icons.mjs';
 import { CANOPY_FACTS } from './facts.mjs';
 import { spawn } from 'node:child_process';
+import { killTree, launchOptions, toolLaunch } from './processes.mjs';
 import { randomUUID } from 'node:crypto';
 import { statSync } from 'node:fs';
+// An extra folder must be absolute: /Users/... on the Mac (exactly as startsWith('/') was), C:\... on Windows.
+import { isAbsolute } from 'node:path';
 import { query, forkSession, getSessionMessages } from '@anthropic-ai/claude-agent-sdk';
 import { CHROME_SERVER } from './background-chrome.mjs';
 import * as adapterMod from './adapter.mjs';
@@ -38,7 +41,7 @@ const [envMod, trustMod, redactMod, channelMod, codeMod, widgetsMod, transcriptM
   soft('./env.mjs'), soft('./trust.mjs'), soft('./redact.mjs'), soft('./control-channel.mjs'), soft('./code-mode.mjs'), soft('./widgets.mjs'),
   soft('./transcript.mjs'), soft('./read-chat.mjs'),
 ]);
-const [lookMod, pluginMod, memoryMod, taskMod, showFileMod] = await Promise.all([soft('./look.mjs'), soft('./plugin.mjs'), soft('./memory-tools.mjs'), soft('./task-tool.mjs'), soft('./show-file.mjs')]);
+const [lookMod, pluginMod, memoryMod, taskMod, showFileMod, messageMod] = await Promise.all([soft('./look.mjs'), soft('./plugin.mjs'), soft('./memory-tools.mjs'), soft('./task-tool.mjs'), soft('./show-file.mjs'), soft('./message-chat.mjs')]);
 
 export const CORE_DEGRADED = [!trustMod.folderTrustSync && 'trust', !redactMod.makeRedactor && 'redact', !envMod.scrubEnv && 'env'].filter(Boolean);
 // The engine contract's version: tests check it before running against a scratch copy of core (CANOPY_TEST_CORE).
@@ -193,7 +196,7 @@ export class Session extends EventEmitter {
     trustEnv,
     settingSources, strictMcpConfig, queryFn = query, log, onDrift, widgetReport, freeBackground, readTranscript, startedWith, otherChats,
     look, shots, canopyPlugin, canopyKit, memory, memoryBridge = false, chrome,
-    account = null, onAccount, onRateLimit, accountNotice,
+    account = null, onAccount, onRateLimit, accountNotice, findClaudePath,
   } = {}) {
     super();
     this.cwd = cwd;
@@ -209,6 +212,8 @@ export class Session extends EventEmitter {
     this.memoryBridge = memoryBridge === true;
     this.turnMemory = new TurnMemory(this.memoryStore, this.cwd);
     this.claudePath = claudePath;
+    // Where Claude Code is now, for a chat opened before it was installed (Canopy installs it from setup-prompt.tsx).
+    this.findClaudePath = typeof findClaudePath === 'function' ? findClaudePath : null;
     this.env = env; // object, or a getter resolved at each start (a getter that fails stops the start: see resolveEnv)
     // The host's name for the login this chat was started on (null: whatever Claude Code finds on its own). It never
     // changes once the chat has a conversation (see moveAccount), and is handed back with what Claude Code reports
@@ -950,15 +955,13 @@ export class Session extends EventEmitter {
   }
 
   /**
-   * The host chose another account for new chats. A chat nobody has used yet (no conversation, nothing sent or
-   * waiting) is a new chat, so it starts on that account instead; a process already warmed up on the old one is
-   * started again. Any other chat keeps the account it started on. Returns whether it moved.
+   * The host chose another account for its chats: this chat goes on with it. Its process is started again on it, at
+   * once when idle and after the turn when working (`recycle`). Returns whether it moved.
    * @param {string | null} account the host's name for the login (null: whatever Claude Code finds on its own)
    */
   moveAccount(account) {
     const next = typeof account === 'string' && account ? account : null;
     if (next === this.accountId || this.closed || this.parked) return false;
-    if (this.sessionId || this.lostSessionId || this.busy || this.outbox.size > 0) return false;
     this.accountId = next;
     this.publishMeta({ accountId: next }); // whoever shows this chat goes by its account (is it signed out?), so it is told
     if (this.run) this.fire(this.recycle('account'));
@@ -1273,7 +1276,7 @@ export class Session extends EventEmitter {
       case 'maxBudgetUsd': return unset || (typeof value === 'number' && Number.isFinite(value) && value > 0) ? null : 'it must be a positive amount';
       case 'maxTurns': return unset || (Number.isInteger(value) && value > 0) ? null : 'it must be a positive whole number';
       case 'additionalDirectories':
-        return unset || (Array.isArray(value) && value.length <= 50 && value.every((d) => typeof d === 'string' && d.startsWith('/') && d.length < 4096)) ? null : 'it must be a list of absolute folders';
+        return unset || (Array.isArray(value) && value.length <= 50 && value.every((d) => typeof d === 'string' && isAbsolute(d) && d.length < 4096)) ? null : 'it must be a list of absolute folders';
       default: return 'unknown setting';
     }
   }
@@ -1422,9 +1425,14 @@ export class Session extends EventEmitter {
   // cannot offer it.
   chatsServer(run) {
     if (!readChatMod.createReadChatServer || readChatMod.READ_CHAT_MISSING) return null;
+    // message_chat goes beside it when the host can deliver a message to another chat (src/main.mjs).
+    const chat = () => ({ cwd: this.cwd, sessionId: this.sessionId, engine: 'claude', chats: this.otherChats });
+    const send = messageMod.messageChatTool && !messageMod.MESSAGE_CHAT_MISSING && messageMod.MESSAGE_CHAT.available(chat());
     run.chats ??= readChatMod.createReadChatServer({
       read: (args) => readChatMod.readChat(args, { self: { id: this.sessionId, cwd: this.cwd }, sources: this.otherChats ?? undefined }),
+      more: send ? [messageMod.messageChatTool({ chat })] : [],
     });
+    run.messaging ??= !!send;
     return run.chats;
   }
 
@@ -1494,7 +1502,7 @@ export class Session extends EventEmitter {
     run.code ??= new codeMod.CodeRuns({
       channel: run.control,
       readFile: (path, o) => run.q.readFile(path, o),
-      roots: () => [this.cwd, ...(Array.isArray(this.settings.additionalDirectories) ? this.settings.additionalDirectories.filter((d) => typeof d === 'string' && d.startsWith('/')) : [])],
+      roots: () => [this.cwd, ...(Array.isArray(this.settings.additionalDirectories) ? this.settings.additionalDirectories.filter((d) => typeof d === 'string' && isAbsolute(d)) : [])],
       emit: (ev) => { if (this.run === run) this.event(ev); },
       // A script's result is words. The agent needs these calls directly to get the image.
       direct: (tool) => {
@@ -1548,7 +1556,11 @@ export class Session extends EventEmitter {
     const why = this.settings.codeMode === true ? this.codeWhyNot(run) : null;
     if (why) {
       this.settings.codeMode = false;
-      this.settingFailed('codeMode', false, `Could not change codeMode: ${why}`, 'unsupported');
+      // Code Mode that cannot run on this computer at all (Windows, for now: code-mode.mjs) is simply off, quietly:
+      // it is on by default, and a warning in every new chat would be about nothing the user did. The toggle itself
+      // says why (`codeBlocked` in the meta).
+      if (codeMod.codeUnavailable?.()) this.event({ kind: 'setting', key: 'codeMode', value: false });
+      else this.settingFailed('codeMode', false, `Could not change codeMode: ${why}`, 'unsupported');
     }
     const want = this.settings.codeMode === true;
     if (want === run.codeServing) return;
@@ -1593,6 +1605,10 @@ export class Session extends EventEmitter {
     if (name === lookMod.LOOK_TOOL && this.run?.look && !told) return this.freeLook(input, ctx).then((free) => (free ? yes() : this.askAbout(name, input, ctx)));
     // Reading the user's other chats in this project never asks: it is read-only, and they are the user's own.
     if (name === readChatMod.READ_CHAT_TOOL && this.run?.chats && !told) return yes();
+    // Messaging another of the user's chats never asks either: the host refuses one that would let a chat that asks
+    // first steer one that runs without asking (src/main.mjs messageOtherChat). In Plan mode it is asked about: it
+    // sets another chat to work.
+    if (name === messageMod.MESSAGE_CHAT_TOOL && this.run?.messaging && !why && !told) return yes();
     // Saving a note, looking one up and taking one out never ask: the notes are the user's own, a save or a removal
     // changes only Canopy's own folder (a removed note waits in its trash), and the window shows each with an Undo.
     if ((name === memoryMod.REMEMBER_TOOL || name === memoryMod.RECALL_TOOL || name === memoryMod.FORGET_TOOL) && this.run?.memory && !told) return yes();
@@ -1984,7 +2000,7 @@ export class Session extends EventEmitter {
     // when it was told (see edit()). It stays in force over restarts until the edited message has started.
     const cut = this.cut?.at && isUuid(this.sessionId) ? this.cut : null;
     run.cut = !!cut;
-    const dirs = Array.isArray(s.additionalDirectories) ? s.additionalDirectories.filter((d) => typeof d === 'string' && d.startsWith('/')) : [];
+    const dirs = Array.isArray(s.additionalDirectories) ? s.additionalDirectories.filter((d) => typeof d === 'string' && isAbsolute(d)) : [];
     const opt = {
       pathToClaudeCodeExecutable: this.claudePath,
       cwd: this.cwd,
@@ -2029,7 +2045,10 @@ export class Session extends EventEmitter {
 
   // Canopy owns the child: the SDK does not read stderr of a custom spawn, and stop/dispose need the exit.
   spawnChild(o, run) {
-    const child = spawn(o.command, o.args, { cwd: o.cwd, env: o.env, signal: o.signal, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    // On a Mac this is the SDK's command as it is. On Windows an npm claude.cmd (which Node cannot start) is started as
+    // the claude.exe it names: see processes.mjs.
+    const launch = toolLaunch(o.command, o.args, { env: o.env });
+    const child = spawn(launch.command, launch.args, launchOptions(launch, { cwd: o.cwd, env: o.env, signal: o.signal, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }));
     const proc = { child, pid: child.pid ?? null, exit: null };
     proc.exited = new Promise((res) => {
       child.once('exit', (code, signal) => { proc.exit = { code, signal }; res(proc.exit); });
@@ -2053,6 +2072,7 @@ export class Session extends EventEmitter {
     if (this.closed) throw coded('closed', 'This session was closed.');
     this.clearTimer('restart'); this.clearTimer('warm');
     if (!dirExists(this.cwd)) throw coded('cwd-missing', `This folder no longer exists: ${this.cwd}`, { recoverable: false });
+    if (!this.claudePath) { try { this.claudePath = this.findClaudePath?.() ?? null; } catch { /* still not found */ } }
     if (!this.claudePath) throw coded('not-installed', 'Claude Code was not found. Install it, or check that `claude` is on your PATH.', { recoverable: false });
     const env = this.resolveEnv();
     this.lastEnv = env; this.redactor = null;
@@ -2543,9 +2563,11 @@ export class Session extends EventEmitter {
     return run;
   }
 
+  // On Windows this ends Claude Code's whole tree (taskkill /T /F): its MCP servers and shells too, which a kill of
+  // the one process would leave running.
   killProc(proc, signal = 'SIGKILL') {
     if (!proc?.child || proc.exit) return;
-    try { proc.child.kill(signal); } catch { /* already gone */ }
+    killTree(proc.child, { signal });
   }
 
   // Close the query and make sure the child is gone: graceful first, SIGKILL after graceMs. Resolves to whether it exited.

@@ -2,15 +2,15 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { test } from 'node:test';
-import { registerProjectTerminals } from '../../../project-terminal-ipc.mjs';
+import { registerProjectTerminals, shellArgs } from '../../../project-terminal-ipc.mjs';
 
-function fixture(shellEnv = async () => ({ shell: '/bin/sh', env: {} })) {
+function fixture(shellEnv = async () => ({ shell: '/bin/sh', env: {} }), platform = 'darwin') {
   const handlers = new Map();
   const sent = [];
   const spawned = [];
   const register = (channel, fn) => handlers.set(channel, fn);
   const host = registerProjectTerminals(register, {
-    on: register, send: (...args) => sent.push(args), shellEnv,
+    on: register, send: (...args) => sent.push(args), shellEnv, platform,
     spawn: (file, args, options) => {
       const input = [], dimensions = [], signals = [];
       const pty = {
@@ -59,4 +59,19 @@ test('closing a pending shell prevents it from spawning after the environment lo
   ready({ shell: '/bin/sh', env: {} });
   assert.deepEqual(await starting, { error: 'The terminal was closed.' });
   assert.equal(spawned.length, 0);
+});
+
+test('on Windows the terminal is PowerShell without its banner, and closing it closes its console', async () => {
+  assert.deepEqual(shellArgs('C:\\Program Files\\PowerShell\\7\\pwsh.exe', 'win32'), ['-NoLogo']);
+  assert.deepEqual(shellArgs('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', 'win32'), ['-NoLogo']);
+  assert.deepEqual(shellArgs('C:\\Program Files\\Git\\bin\\bash.exe', 'win32'), ['--login', '-i']);
+  assert.deepEqual(shellArgs('C:\\Windows\\System32\\cmd.exe', 'win32'), []);
+  assert.deepEqual(shellArgs('/bin/zsh', 'darwin'), ['-il'], 'a Mac is as it was');
+  const pwsh = 'C:\\Program Files\\PowerShell\\7\\pwsh.exe';
+  const { call, spawned } = fixture(async () => ({ shell: pwsh, env: {} }), 'win32');
+  const id = randomUUID();
+  assert.deepEqual(await call('start', id, tmpdir(), 80, 24), { ok: true });
+  assert.deepEqual([spawned[0].file, spawned[0].args], [pwsh, ['-NoLogo']]);
+  call('close', id);
+  assert.deepEqual(spawned[0].signals, [undefined], 'node-pty takes no signal on Windows');
 });

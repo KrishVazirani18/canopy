@@ -6,6 +6,7 @@
 import { toast } from 'sonner';
 import { api } from './api';
 import { feature } from './telemetry';
+import { systemWords } from './platform';
 
 export async function openReplyPath(path: string, reveal: boolean, source: Element) {
   feature(reveal ? 'reveal_in_finder' : 'file_opened');
@@ -43,7 +44,7 @@ function mark(root: ParentNode) {
     const p = asPath(text);
     if (!p) { delete el.dataset.path; el.removeAttribute('title'); el.removeAttribute('role'); return; }
     el.dataset.path = p;
-    el.title = 'Open  ·  ⌥-click to show in Finder';
+    el.title = `Open  ·  ${systemWords().altClick} to show in ${systemWords().files}`;
     el.setAttribute('role', 'link');
   });
   root.querySelectorAll<HTMLTableCellElement>(`${REPLY} [data-streamdown="table-header-cell"]:not([data-sortable])`).forEach((th) => {

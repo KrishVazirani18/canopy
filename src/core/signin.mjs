@@ -10,7 +10,8 @@
 //   signInEnv(base, dir)   the environment `claude auth login` runs in
 //   signInArgs(opts)       its arguments
 //   confirmSignIn(...)     after it exits 0: who Claude Code says is signed in, and that it answered for that folder
-//   terminalScript(...)    the same sign-in as a script for Terminal ("Open in Terminal instead")
+//   terminalScript(...)    the same sign-in as a script for Terminal ("Open in Terminal instead"): a shell script
+//                          on the Mac, a batch file (.cmd, opened in a console window) on Windows
 //   SignIn                 one sign-in at a time: begin, attach a terminal, type, hand to Terminal, cancel
 //
 // A sign-in is for a login Claude Code keeps itself: the one in its own folder (`dir` null), or one in a folder of
@@ -22,6 +23,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { LOGIN_VARS, describeAuth, labelFor, launchEnv, sameDir } from './accounts-claude.mjs';
 import { authStatus, configHome, scrubEnv } from './env.mjs';
+import { directPath, envDelete, ptyKill } from './processes.mjs';
 
 /** Variables that carry a login token. A sign-in is never started with one: it would sign in as that token. */
 export const TOKEN_VARS = Object.freeze([
@@ -48,11 +50,13 @@ function home() {
  * without anything that chooses a login, plus the account's own folder when it has one), and no token variable.
  * @param {Record<string, string>} base the environment Claude Code is launched with
  * @param {string | null} [dir] the account's own folder; null for Claude Code's own
+ * @param {string} [platform] the computer it runs on (tests)
  * @throws the registry's `refuse` error when there is no environment yet, or the folder is missing
  */
-export function signInEnv(base, dir = null) {
-  const env = launchEnv({ kind: 'plan', dir: dir ?? null }, isPlain(base) ? scrubEnv(base) : base, { name: 'this account' });
-  for (const k of TOKEN_VARS) delete env[k];
+export function signInEnv(base, dir = null, platform = process.platform) {
+  const env = launchEnv({ kind: 'plan', dir: dir ?? null }, isPlain(base) ? scrubEnv(base) : base, { name: 'this account', platform });
+  // In any case on Windows, where a variable's name is.
+  for (const k of TOKEN_VARS) envDelete(env, k, platform);
   return env;
 }
 
@@ -96,7 +100,8 @@ const quote = (s) => `'${String(s).replaceAll("'", "'\\''")}'`;
  * @param {{ claudePath: string, base: Record<string, string>, env: Record<string, string>, args: string[] }} o
  *   `env`: the sign-in's environment (`signInEnv`), `base`: what it was built from. Only what differs is written.
  */
-export function terminalScript({ claudePath, base, env, args }) {
+export function terminalScript({ claudePath, base, env, args, platform = process.platform }) {
+  if (platform === 'win32') return batchScript({ claudePath: directPath(claudePath, base, { platform }), base, env, args });
   const lines = ['#!/bin/sh', "# Canopy wrote this to run Claude Code's own sign-in in Terminal. It can be deleted.", `unset ${LOGIN_VARS.join(' ')}`];
   for (const k of ['CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_PLUGIN_CACHE_DIR']) {
     if (str(env?.[k]) && env[k] !== base?.[k]) lines.push(`export ${k}=${quote(env[k])}`);
@@ -104,6 +109,41 @@ export function terminalScript({ claudePath, base, env, args }) {
   lines.push(`exec ${[claudePath, ...args].map(quote).join(' ')}`, '');
   return lines.join('\n');
 }
+
+// A value in a batch file, in double quotes, where cmd.exe's & | < > are plain text. A path or an email has no double
+// quote in it on Windows (it is not allowed in a file name), so one is dropped rather than escaped: cmd has no escape
+// for it inside quotes. A % is doubled, the one character cmd still reads inside quotes in a batch file.
+const batchQuote = (s) => `"${String(s).replaceAll('"', '').replaceAll('%', '%%')}"`;
+
+/**
+ * The Windows twin of the script above: a batch file, which Windows opens in a console window. It clears the same
+ * login variables, names the same folders, and runs the same sign-in. Like the Mac script, it holds no secret. CRLF
+ * line endings, as cmd wants them.
+ *   - cmd reads a batch file in the console's code page (437, 850...), not UTF-8, so a folder under C:\Users\Zoë
+ *     would be misread: `chcp 65001` first, and every line after it is read as the UTF-8 it was written in.
+ *   - A `.cmd` launcher that could not be read (directPath) is started with `call`, which a batch file needs to run
+ *     another one and come back.
+ *   - A console opened this way closes as soon as the script ends, so on a failure it waits for a key: the user can
+ *     read what Claude Code said.
+ *   - cmd reopens a batch file for every line, so it cannot be deleted while the sign-in runs (a browser sign-in can
+ *     take minutes). It deletes itself as its last line instead, and its folder if that is then empty: `(goto)` ends
+ *     the script first, so cmd does not look for the file it just deleted. It leaves the folder before.
+ */
+function batchScript({ claudePath, base, env, args }) {
+  const lines = ['@echo off', 'chcp 65001 >nul', "rem Canopy wrote this to run Claude Code's own sign-in. It deletes itself.", ...LOGIN_VARS.map((k) => `set "${k}="`)];
+  for (const k of ['CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_PLUGIN_CACHE_DIR']) {
+    if (str(env?.[k]) && env[k] !== base?.[k]) lines.push(`set ${batchQuote(`${k}=${env[k]}`)}`);
+  }
+  const call = /\.(cmd|bat)$/i.test(claudePath) ? 'call ' : '';
+  lines.push(`${call}${[claudePath, ...args].map(batchQuote).join(' ')}`, 'if errorlevel 1 pause', BATCH_SELF_DELETE, '');
+  return lines.join('\r\n');
+}
+
+/** The batch file's last line: leave its folder, end the script, delete it, and its folder if nothing else is in it. */
+export const BATCH_SELF_DELETE = 'cd /d "%~dp0.." & (goto) 2>nul & del "%~f0" & rmdir "%~dp0" 2>nul';
+
+/** What the user is told when the sign-in could not be opened outside Canopy: Terminal on the Mac, a console on Windows. */
+export const terminalFailed = (platform = process.platform) => (platform === 'win32' ? 'A command window couldn’t be opened.' : 'Terminal couldn’t be opened.');
 
 // Why a sign-in that ran did not count, in words.
 const WHY = {
@@ -128,9 +168,11 @@ export class SignIn {
    *   onSignedIn?: (result: object) => unknown,                         a sign-in was confirmed: update what the host knows
    *   openTerminal?: (script: string) => Promise<{ ok: boolean, message?: string }>,   run a script in Terminal
    *   log?: (msg: string) => void, attachMs?: number, killMs?: number,
+   *   platform?: string,                                                process.platform: which kind of script Terminal gets
    * }} deps
    */
-  constructor({ spawn, tool, account, ask = authStatus, onData, onState, onSignedIn, openTerminal, log, attachMs = 20_000, killMs = 1500 } = {}) {
+  constructor({ spawn, tool, account, ask = authStatus, onData, onState, onSignedIn, openTerminal, log, attachMs = 20_000, killMs = 1500, platform = process.platform } = {}) {
+    this.platform = platform;
     this.spawnFn = typeof spawn === 'function' ? spawn : null;
     this.tool = typeof tool === 'function' ? tool : () => ({ path: null, env: null });
     this.account = typeof account === 'function' ? account : () => null;
@@ -219,7 +261,8 @@ export class SignIn {
     this.#hangUp(run);
     let pty;
     try {
-      pty = this.spawnFn(run.claudePath, signInArgs(run.opts), {
+      // directPath: on Windows npm's claude.cmd is started as the claude.exe it names (processes.mjs).
+      pty = this.spawnFn(directPath(run.claudePath, run.env), signInArgs(run.opts), {
         name: 'xterm-256color', cols: size(cols, 80), rows: size(rows, 24), cwd: home(),
         env: { ...run.env, TERM: 'xterm-256color', COLORTERM: 'truecolor' },
       });
@@ -257,12 +300,13 @@ export class SignIn {
    */
   async toTerminal(id) {
     const run = this.#mine(id);
-    if (!run || !this.openTerminal || !['ready', 'running', 'failed', 'terminal'].includes(run.phase)) return { ok: false, message: 'Terminal couldn’t be opened.' };
+    const failed = terminalFailed(this.platform);
+    if (!run || !this.openTerminal || !['ready', 'running', 'failed', 'terminal'].includes(run.phase)) return { ok: false, message: failed };
     clearTimeout(run.timer);
     let r = null;
-    try { r = await this.openTerminal(terminalScript({ claudePath: run.claudePath, base: run.base, env: run.env, args: signInArgs(run.opts) })); } catch { r = null; }
+    try { r = await this.openTerminal(terminalScript({ claudePath: run.claudePath, base: run.base, env: run.env, args: signInArgs(run.opts), platform: this.platform })); } catch { r = null; }
     if (this.run !== run) return { ok: false, message: 'That sign-in is closed.' };
-    if (r?.ok !== true) return { ok: false, message: str(r?.message) ?? 'Terminal couldn’t be opened.' };
+    if (r?.ok !== true) return { ok: false, message: str(r?.message) ?? failed };
     this.#hangUp(run);
     this.log('sign-in handed to Terminal');
     this.#set(run, 'terminal');
@@ -316,7 +360,7 @@ export class SignIn {
     run.pty = null;
     if (!pty) return;
     try { pty.kill(); } catch { /* already gone */ }
-    const t = setTimeout(() => { if (!this.exited.has(pty)) { try { pty.kill('SIGKILL'); } catch { /* gone */ } } }, this.killMs);
+    const t = setTimeout(() => { if (!this.exited.has(pty)) { try { ptyKill(pty, 'SIGKILL', this.platform); } catch { /* gone */ } } }, this.killMs);
     t.unref?.();
   }
 

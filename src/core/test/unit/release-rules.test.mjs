@@ -132,3 +132,22 @@ test('Claude\'s "opus" back on an older version (another account): no "New", and
   assert.deepEqual(cards(s, all()), []);
   assert.equal(R.noticeReleases(s, all(), T0 + DAY).notes.length, 1, 'still saved: back when 5.6 is');
 });
+
+test('Antigravity lists GPT and Claude models too: they are never an Antigravity release, and an old such card is not shown', () => {
+  const google = (value, label) => ({ ...openai(value, label), engine: 'antigravity', maker: 'google' });
+  const GEMINI = [google('gemini-4-carbon', 'Gemini 4 Carbon'), google('gemini-3.8-flash', 'Gemini 3.8 Flash')];
+  const s0 = R.noticeReleases(R.NO_RELEASES, M.allModels(CLAUDE, OPENAI, GEMINI), T0);
+  const later = M.allModels(CLAUDE, OPENAI, [...GEMINI, google('gpt-6.2-sol', 'GPT-6.2 Sol'), google('gpt-6-luna', 'GPT-6 Luna'), google('claude-opus-5-6', 'Claude Opus 5.6')]);
+  const s1 = R.noticeReleases(s0, later, T0 + DAY);
+  assert.deepEqual(s1.notes, [], 'no card for the other makers\' models');
+  // A card saved before this rule: not shown.
+  const old = { ...s1, notes: [{ id: 'google:1', maker: 'google', keys: ['google:gpt-6.2-sol', 'google:gpt-6-luna'], replaced: [], at: T0 }] };
+  assert.deepEqual(cards(old, later), []);
+  // Gemini's own new version still is news.
+  const s2 = R.noticeReleases(s1, M.allModels(CLAUDE, OPENAI, [google('gemini-4.1-carbon', 'Gemini 4.1 Carbon'), ...GEMINI]), T0 + 2 * DAY);
+  assert.deepEqual(s2.notes.map((n) => n.keys), [['google:gemini-4.1-carbon']]);
+  // Two at once: the card is named for Gemini, not for the app that runs it.
+  const two = M.allModels(CLAUDE, OPENAI, [google('gemini-4.1-carbon', 'Gemini 4.1 Carbon'), google('gemini-3.9-flash', 'Gemini 3.9 Flash'), ...GEMINI]);
+  const s3 = R.noticeReleases(s1, two, T0 + 2 * DAY);
+  assert.equal(cards(s3, two)[0].title, 'New Gemini models');
+});

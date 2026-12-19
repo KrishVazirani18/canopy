@@ -66,6 +66,7 @@
 //   now         clock (tests)
 // }
 import { stripLeads } from './notes.mjs';
+import { peerEvent, unwrapPeer } from './peer-text.mjs';
 import { CANOPY_SERVER, shownName } from './tool-registry.mjs';
 import { CHROME_SERVER } from './background-chrome.mjs';
 import { toolIcons } from './tool-icons.mjs';
@@ -1196,6 +1197,9 @@ export function adaptHistory(updates, opts = {}) {
     if (!u) return;
     const text = userWords(u.text);
     if (!text.trim() && !u.images && !u.documents) return;
+    // Another chat's message, sent through Canopy (peer-text.mjs): a prompt only in form.
+    const peer = u.images || u.documents ? null : unwrapPeer(text);
+    if (peer) { out.push(peerEvent(peer, { uuid: u.uuid ?? null, at: null })); return; }
     const ev = { kind: 'user-text', text: text || (u.images === 1 ? '[image]' : u.images ? `[${u.images} images]` : '[document]'), images: u.images, documents: u.documents, uuid: u.uuid ?? null, at: null };
     if (u.imageData.length) ev.imageData = u.imageData;
     out.push(ev);

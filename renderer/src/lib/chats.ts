@@ -52,24 +52,11 @@ export const chats = {
   isActive(ev: { sid?: string }) { return !ev.sid || !activeSid || ev.sid === activeSid; },
   all: () => list,
   get: (sessionId: string | null | undefined) => (sessionId ? bySession.get(sessionId) : undefined),
-  working: () => list.filter((s) => s.state === 'working' || s.state === 'needs-you').length,
-  /** Chats a restart would cut off: working, waiting on you, or with helpers still running. */
-  busy: () => list.filter((s) => s.state === 'working' || s.state === 'needs-you' || (s.helpers ?? 0) > 0).length,
   subscribe(f: () => void) { subs.add(f); return () => { subs.delete(f); }; },
 };
 
 let version = 0;
 chats.subscribe(() => { version++; });
-/** How many chats are really working (not ones waiting for an answer), kept current: a required update waits for these. */
-export function useWorkingChats(): number {
-  useSyncExternalStore(chats.subscribe, () => version);
-  return list.filter((s) => s.state === 'working' || (s.helpers ?? 0) > 0).length;
-}
-/** How many chats a restart would cut off, kept current. */
-export function useBusyChats(): number {
-  useSyncExternalStore(chats.subscribe, () => version);
-  return chats.busy();
-}
 export function useChatStatus(sessionId: string | null | undefined): ChatStatus | undefined {
   useSyncExternalStore(chats.subscribe, () => version);
   return chats.get(sessionId);

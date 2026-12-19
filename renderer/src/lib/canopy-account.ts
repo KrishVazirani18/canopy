@@ -21,13 +21,13 @@ export function useCanopyAccount(): CanopyAccountView | null {
 }
 
 /** Whether the first run (onboarding, then the tour) should show: ?mock=onboarding always (from source only); otherwise main says. */
-export function useFirstRun(): [boolean, () => void] {
+export function useFirstRun(): [boolean, () => void, boolean] {
   const forced = fromSource && new URLSearchParams(location.search).get('mock') === 'onboarding';
-  const [show, setShow] = useState(forced);
+  const [run, setRun] = useState({ show: forced, windowsWelcome: false });
   useEffect(() => {
     if (forced) return;
     if (typeof api?.onboarding?.get !== 'function') return;
-    api.onboarding.get().then((r) => { if (!('error' in r) && !r.done) setShow(true); }).catch(() => {});
+    api.onboarding.get().then((r) => { if (!('error' in r) && !r.done) setRun({ show: true, windowsWelcome: r.windowsWelcome === true }); }).catch(() => {});
   }, [forced]);
-  return [show, () => setShow(false)];
+  return [run.show, () => setRun({ show: false, windowsWelcome: false }), run.windowsWelcome];
 }

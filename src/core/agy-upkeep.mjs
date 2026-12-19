@@ -20,7 +20,7 @@
 //  - Nothing under ~/.gemini is read or written.
 //  - A process that is working, or waiting on the user, is never stopped here.
 import { AGY_MIN_VERSION, agyEnv, scratchDir } from './agy-host.mjs';
-import { Upkeep, compareVersions, lastLine, runCommand, versionText } from './upkeep.mjs';
+import { Upkeep, compareVersions, failureReason, outputForLog, runCommand, versionText } from './upkeep.mjs';
 
 export { AGY_MIN_VERSION };
 export const AGY_TOO_OLD = 'Antigravity is too old for this version of Canopy. Canopy is updating it. Try again in a minute.';
@@ -53,8 +53,8 @@ export async function updateAgy({ agyPath, env, runFn = runCommand, timeoutMs = 
     const after = await version();
     if (before && after && compareVersions(after, before) === 1) return { result: 'updated', from: before, to: after };
     if (r?.ok) return { result: 'current', version: after ?? before };
-    const detail = r?.timedOut ? 'The update took too long and was stopped.' : lastLine(r?.stderr) || lastLine(r?.stdout) || 'Antigravity did not say why.';
-    return { result: 'failed', version: after ?? before, detail };
+    const detail = r?.timedOut ? 'The update took too long and was stopped.' : failureReason(r?.stdout, r?.stderr) ?? 'Antigravity did not say why.';
+    return { result: 'failed', version: after ?? before, detail, output: outputForLog(r?.stdout, r?.stderr) };
   } catch (err) { return { result: 'failed', version: null, detail: String(err?.message ?? err).slice(0, 300) }; }
 }
 
@@ -97,9 +97,10 @@ export async function restartIdleAgy({ service, sessions } = {}) {
  *   isBusy: () => boolean, load?: () => object | null, save?: (s: object) => void,
  *   onChange?: (status: object, note: object | null) => void, log?: (msg: string) => void,
  *   schedule?: boolean, runFn?: typeof runCommand, now?: () => number, timers?: object,
+ *   online?: () => boolean, sleeps?: () => number,   is the Mac online, and how often it has slept (see Upkeep)
  * }} deps
  */
-export function agyUpkeep({ tool, refreshVersion, service, sessions, onUpdated, isBusy, load, save, onChange, log, schedule, runFn, now, timers } = {}) {
+export function agyUpkeep({ tool, refreshVersion, service, sessions, onUpdated, isBusy, load, save, onChange, log, schedule, runFn, now, timers, online, sleeps } = {}) {
   return new Upkeep({
     name: 'Antigravity',
     claude: tool,
@@ -116,7 +117,7 @@ export function agyUpkeep({ tool, refreshVersion, service, sessions, onUpdated, 
     refreshVersion,
     // agy has no "do not update me" of its own: Claude Code's environment switches say nothing about it.
     blocked: () => null,
-    isBusy, engineVersion: AGY_MIN_VERSION, load, save, onChange, log, schedule,
+    isBusy, engineVersion: AGY_MIN_VERSION, load, save, onChange, log, schedule, online, sleeps,
     ...(now && { now }), ...(timers && { timers }),
   });
 }

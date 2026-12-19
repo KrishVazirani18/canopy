@@ -11,9 +11,9 @@
 // told, through ACP, to use the `gemini-api-key` sign-in method, and the key is set in that process's environment
 // (GEMINI_API_KEY) and nowhere else: not in agy's settings, not in a file. agy's own sign-in stays as it was.
 //
-// A second Google account is not offered. agy keeps its sign-in in one Keychain entry for the whole Mac whatever
-// `--gemini-dir` says, and moves it to a file only when told to by an internal switch or a faked remote session
-//. So two Google sign-ins cannot be kept apart without faking
+// A second Google account is not offered. agy keeps its sign-in in one Keychain entry for the whole Mac (one Windows
+// Credential Manager entry on Windows) whatever `--gemini-dir` says, and moves it to a file only when told to by an
+// internal switch or a faked remote session. So two Google sign-ins cannot be kept apart without faking
 // something, and a folder login is refused here rather than launched on the one sign-in agy has.
 //
 //   DEFAULT_ID, KEY_METHOD, KEY_VAR   the sign-in agy holds, the ACP method a key account uses, the variable it reads
@@ -27,7 +27,7 @@
 //   agyAccounts(deps)        the engine object the registry works with (see accounts.mjs)
 //
 // Contract: nothing here throws except launchEnv, which throws `refuse(...)` on purpose. Async methods resolve.
-import { refuse } from './accounts.mjs';
+import { keyLockedText, refuse } from './accounts.mjs';
 
 /** The Google sign-in agy itself holds: the one the user's terminal uses. */
 export const DEFAULT_ID = 'antigravity-default';
@@ -36,7 +36,9 @@ export const KEY_METHOD = 'gemini-api-key';
 /** The variable agy reads a Gemini API key from. Set on a key account's own process, and on no other. */
 export const KEY_VAR = 'GEMINI_API_KEY';
 // What makes agy bill a key or a Google Cloud project instead of the Google account it signed in with (as agy-host.mjs).
+// On Windows a variable's name has no case (Gemini_Api_Key is GEMINI_API_KEY), so there every spelling is one.
 const KEY_VARS = /^(GEMINI_API_KEY|GOOGLE_.+)$/;
+const keyVar = (k, platform) => KEY_VARS.test(platform === 'win32' ? k.toUpperCase() : k);
 
 const isPlain = (o) => o !== null && typeof o === 'object' && !Array.isArray(o);
 const str = (v, max = 200) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : null);
@@ -123,15 +125,16 @@ export const isPastedKey = (a) => isPlain(a) && a.kind === 'key' && a.id !== DEF
  * keep apart (see the top of this file), so it is refused rather than launched on agy's own sign-in.
  * @param {object | null} account a registry entry, or null
  * @param {Record<string, string>} base
- * @param {{ key?: string | null, name?: string }} [opts] `key`: a pasted key's secret, never kept in the registry
+ * @param {{ key?: string | null, name?: string, platform?: string }} [opts] `key`: a pasted key's secret, never kept in
+ *   the registry; `platform` is for the tests
  */
-export function launchEnv(account, base, { key, name = 'This account' } = {}) {
+export function launchEnv(account, base, { key, name = 'This account', platform = process.platform } = {}) {
   if (!isPlain(base)) throw refuse('no-env', 'Canopy has not finished checking your setup yet.', { recoverable: true });
   if (!account || account.id === DEFAULT_ID) return { ...base };
   if (!isPastedKey(account)) throw refuse('account-unsupported', `${name} is not an account Antigravity can be started on.`);
-  if (typeof key !== 'string' || !key) throw refuse('account-locked', `The key for ${name} could not be read from the Keychain.`);
+  if (typeof key !== 'string' || !key) throw refuse('account-locked', keyLockedText(name));
   const env = {};
-  for (const [k, v] of Object.entries(base)) if (!KEY_VARS.test(k)) env[k] = v;
+  for (const [k, v] of Object.entries(base)) if (!keyVar(k, platform)) env[k] = v;
   // Like a key exported in a terminal, the commands agy runs in that chat can read it.
   env[KEY_VAR] = key;
   return env;

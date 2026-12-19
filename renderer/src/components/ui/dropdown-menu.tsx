@@ -1,5 +1,6 @@
 import * as React from "react"
 import { cn } from "@/lib/utils"
+import { shortcut } from "@/lib/platform"
 import { CheckIcon, ChevronRightIcon, CircleIcon } from "lucide-react"
 import { DropdownMenu as DropdownMenuPrimitive } from "radix-ui"
 
@@ -173,8 +174,10 @@ function DropdownMenuSeparator({
   )
 }
 
+/** Written the Mac way (⌘J); read the Windows way (Ctrl+J) on Windows, like Kbd. */
 function DropdownMenuShortcut({
   className,
+  children,
   ...props
 }: React.ComponentProps<"span">) {
   return (
@@ -182,7 +185,7 @@ function DropdownMenuShortcut({
       data-slot="dropdown-menu-shortcut"
       className={cn("kbd ml-auto", className)}
       {...props}
-    />
+    >{typeof children === "string" ? shortcut(children) : children}</span>
   )
 }
 

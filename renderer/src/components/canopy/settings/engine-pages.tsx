@@ -6,7 +6,7 @@ import { RefreshCwIcon } from 'lucide-react';
 import { toast } from 'sonner';
 import { api, type EnvInfo } from '@/lib/api';
 import { appUpdate, useAppUpdate } from '@/lib/app-update';
-import { MOVE_HINT, updateAction, updateLine } from '@/lib/app-update-words';
+import { moveHint, updateAction, updateLine } from '@/lib/app-update-words';
 import { useAgy } from '@/lib/antigravity';
 import { useModels } from '@/lib/engines';
 import { feature } from '@/lib/telemetry';
@@ -56,7 +56,7 @@ export function About({ env }: { env: EnvInfo | null }) {
         detail={agy.path ? 'Runs the Claude Code, Codex and Antigravity you already have' : 'Runs the Claude Code and Codex you already have'}
         actions={<Button onClick={copy}>{copied ? 'Copied' : 'Copy Versions'}</Button>} />
       {update?.supported && (
-        <Section title="Updates" footer={!update.canInstall ? MOVE_HINT : update.auto ? 'Canopy downloads updates in the background and installs them when you restart or quit.' : 'Canopy tells you when there is an update and leaves the rest to you.'}>
+        <Section title="Updates" footer={!update.canInstall ? moveHint(update) : update.auto ? 'Canopy downloads updates in the background and installs them when you restart or quit.' : 'Canopy tells you when there is an update and leaves the rest to you.'}>
           <Row icon={<RefreshCwIcon />} tint="green" label="Install updates automatically" title={line}
             detail={update.failed && update.failed === update.available && !update.ready ? <Status tone="attention">{line}</Status> : line}>
             {next === 'restart' ? <Button onClick={() => { feature('update_toast_clicked'); api.restartApp?.(); }}>Restart to Update</Button>

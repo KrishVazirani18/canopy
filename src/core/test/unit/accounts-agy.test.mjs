@@ -63,9 +63,16 @@ test('launchEnv: agy’s own sign-in is launched as agy finds itself; a pasted k
   assert.deepEqual(G.launchConfig(key), { authMethod: 'gemini-api-key' });
   assert.ok(!JSON.stringify(G.launchConfig(key)).includes(KEY), 'what agy is told beside its environment never holds the key');
   // A key that cannot be read, a login in a folder of its own, and no environment yet: refused, never launched on another login.
-  assert.throws(() => G.launchEnv(key, BASE, { key: null, name: 'Key' }), (e) => e.code === 'account-locked' && e.canopy.message.includes('Keychain'));
+  assert.throws(() => G.launchEnv(key, BASE, { key: null, name: 'Key' }), (e) => e.code === 'account-locked' && /Keychain|unlocked on this computer/.test(e.canopy.message));
   assert.throws(() => G.launchEnv({ id: 'antigravity-folder-1', engine: 'antigravity', kind: 'plan', dir: '/tmp/x' }, BASE), (e) => e.code === 'account-unsupported');
   assert.throws(() => G.launchEnv(null, null), (e) => e.code === 'no-env' && e.canopy.recoverable === true);
+});
+
+test('launchEnv: on Windows a key or Google Cloud variable in any spelling never reaches a key account\'s process', { skip: missing }, () => {
+  const key = { id: 'antigravity-key-1', engine: 'antigravity', kind: 'key', keyHint: 'eQ7x' };
+  const base = { Path: 'C:\\Windows', Gemini_Api_Key: 'stray', google_cloud_project: 'shell-project' };
+  assert.deepEqual(G.launchEnv(key, base, { key: KEY, platform: 'win32' }), { Path: 'C:\\Windows', GEMINI_API_KEY: KEY });
+  assert.deepEqual(G.launchEnv(key, base, { key: KEY, platform: 'darwin' }), { ...base, GEMINI_API_KEY: KEY }, 'on a Mac those are other variables');
 });
 
 test('launchOf: the registry’s launch as what an agy process is started with', { skip: missing }, () => {

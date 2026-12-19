@@ -7,11 +7,16 @@
 //  - other apps' windows: Electron's desktopCapturer, which needs macOS Screen Recording permission. It names a
 //    window by its title only and takes seconds (it captures every window to give one), so the windows are found
 //    in the Mac's own window list, which also says whose each is, and captured only once one is chosen.
+//    Windows asks for no permission to capture. There the capturer's own list is the one gone by (it is front to
+//    back, as Windows stacks them, and has every window); the app each belongs to comes from the processes that
+//    own a main window, read through PowerShell at the same time (WINDOWS_LIST), so listing costs no extra wait.
 // Electron comes in through createLookCapture, so the rest loads (and is tested) in plain Node.
 import { execFile } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { runPowerShell } from './core/powershell.mjs';
+import { remoteFileUrl } from './core/remote-path.mjs';
 
 const PARTITION = 'look'; // in memory only: nothing a page stores outlives Canopy
 const LOAD_MS = 15_000;   // how long a page may take to load
@@ -110,11 +115,39 @@ function run() {
   return JSON.stringify(list.filter(real).map((w) => ({ id: w.kCGWindowNumber, app: w.kCGWindowOwnerName || '', title: w.kCGWindowName || '' })));
 }`;
 
+// Windows: every top-level window, as the same JSON rows, through UI Automation (part of Windows; loading it compiles
+// nothing). A window is known by its handle, the number in the capturer's "window:<handle>:0"; the app by the program's
+// own description ("Google Chrome", "Visual Studio Code"), else the program's name. Every window a program has is
+// listed, not only its main one. A Store app (Calculator, Settings, Photos) is drawn in a frame that Application
+// Frame Host owns: its app is the program of the CoreWindow inside the frame. A frame whose inside is gone (the app
+// is suspended) is left to parseWindowList, which names it by its title.
+export const WINDOWS_LIST = `Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$A = [Windows.Automation.AutomationElement]
+$procs = @{}; foreach ($p in Get-Process) { $procs[[int]$p.Id] = $p }
+$core = New-Object Windows.Automation.PropertyCondition($A::ClassNameProperty, 'Windows.UI.Core.CoreWindow')
+$rows = foreach ($w in $A::RootElement.FindAll([Windows.Automation.TreeScope]::Children, [Windows.Automation.Condition]::TrueCondition)) {
+  $c = $w.Current
+  if ($c.NativeWindowHandle -eq 0) { continue }
+  $owner = [int]$c.ProcessId
+  if ($c.ClassName -eq 'ApplicationFrameWindow') { $inner = $w.FindFirst([Windows.Automation.TreeScope]::Children, $core); if ($inner) { $owner = [int]$inner.Current.ProcessId } }
+  $p = $procs[$owner]
+  $app = if (-not $p) { '' } elseif ($p.Description) { [string]$p.Description } else { [string]$p.ProcessName }
+  [pscustomobject]@{ id = [int64]$c.NativeWindowHandle; app = $app; title = [string]$c.Name }
+}
+ConvertTo-Json -Compress -InputObject @($rows)`;
+
+// Windows: the names Application Frame Host goes by. A row with one of them is a Store app's frame whose app was not
+// found: the frame's title is the app's name ("Calculator"), so that is what it is called.
+const FRAME_HOST = /^(application frame host|applicationframehost)$/i;
+
 /** The window list's answer as rows, or [] for anything else. */
 export function parseWindowList(stdout) {
   try {
-    const rows = JSON.parse(String(stdout ?? '').trim());
-    return Array.isArray(rows) ? rows.filter((r) => r && typeof r.id === 'number').map((r) => ({ id: r.id, app: String(r.app ?? ''), title: String(r.title ?? '') })) : [];
+    const rows = JSON.parse(String(stdout ?? '').trim().replace(/^\uFEFF/, ''));
+    return Array.isArray(rows) ? rows.filter((r) => r && typeof r.id === 'number').map((r) => {
+      const title = String(r.title ?? ''), app = String(r.app ?? '');
+      return { id: r.id, app: FRAME_HOST.test(app) && title ? title : app, title };
+    }) : [];
   } catch { return []; }
 }
 
@@ -123,12 +156,13 @@ export function parseWindowList(stdout) {
  * its picture. `sources` are DesktopCapturerSources, `rows` parseWindowList's, `ownIds` the window numbers of this
  * app's own. A window the list does not know keeps its title and goes last.
  */
-export function joinWindows(sources, rows, ownIds = new Set()) {
+export function joinWindows(sources, rows, ownIds = new Set(), { capturerOrder = false } = {}) {
+  // `capturerOrder` (Windows): the capturer's list is already front to back, and `rows` only say whose each is.
   const order = new Map(rows.map((r, i) => [r.id, { ...r, at: i }]));
   return sources
-    .map((s) => ({ s, id: windowNumber(s.id) }))
+    .map((s, i) => ({ s, i, id: windowNumber(s.id) }))
     .filter(({ id }) => !ownIds.has(id))
-    .map(({ s, id }) => { const row = order.get(id); return { app: row?.app ?? '', title: s.name || row?.title || '', image: s.thumbnail, at: row?.at ?? Infinity }; })
+    .map(({ s, i, id }) => { const row = order.get(id); return { app: row?.app ?? '', title: s.name || row?.title || '', image: s.thumbnail, at: capturerOrder ? i : row?.at ?? Infinity }; })
     .sort((a, b) => a.at - b.at)
     .map(({ app, title, image }) => ({ app, title, image }));
 }
@@ -192,8 +226,12 @@ function isMetadataHost(hostname) {
  *  - `file:` targets are pinned to that exact canonical file (allowing `#hash`/`?query` on the same file), block all
  *    frame navigations to other files or remote origins, and restrict `file:` subresources to non-hidden files inside
  *    the approved file's parent directory (plus passive public `https:` CDN assets / `data:` / `blob:`).
+ *  - Windows: a `file:` address on another computer (file://host/share/x.png) is refused before it is looked up at
+ *    all: even resolving it makes Windows connect to that computer and offer it the user's sign-in, and a page can
+ *    name any. Only when the page the user approved is itself on such a computer, a file in its own folder there
+ *    (compared as written, before any lookup) is let through like any other.
  */
-export function createLookGuard(targetUrl, { realpath = realpathSync } = {}) {
+export function createLookGuard(targetUrl, { realpath = realpathSync, platform = process.platform } = {}) {
   let target = parseUrl(targetUrl);
   const protocol = target?.protocol ?? '';
   const isWeb = protocol === 'http:' || protocol === 'https:';
@@ -203,6 +241,18 @@ export function createLookGuard(targetUrl, { realpath = realpathSync } = {}) {
   let targetFile = null;
   let targetDir = null;
   let targetDirIsRoot = false;
+  const remote = (u) => remoteFileUrl(u, platform);
+  const targetRemote = isFile && remote(target);
+
+  // A remote file: address the page names, as written, inside the approved remote page's folder (or that file itself).
+  function remoteInside(u, exact) {
+    if (!targetRemote || !rawTargetFile) return false;
+    let p;
+    try { p = path.win32.normalize(fileURLToPath(u, { windows: true })).toLowerCase(); } catch { return false; }
+    if (exact) return p === path.win32.normalize(rawTargetFile).toLowerCase();
+    const dir = path.win32.normalize(rawTargetDir).toLowerCase();
+    return p.startsWith(dir.endsWith('\\') ? dir : `${dir}\\`);
+  }
 
   if (isFile) {
     try {
@@ -220,6 +270,7 @@ export function createLookGuard(targetUrl, { realpath = realpathSync } = {}) {
 
   function sameTargetFile(u) {
     if (!target || !isFile || u?.protocol !== 'file:') return false;
+    if (remote(u) && !remoteInside(u, true)) return false;
     try { return canonicalFilePath(fileURLToPath(u), realpath) === targetFile; } catch { return false; }
   }
 
@@ -243,6 +294,7 @@ export function createLookGuard(targetUrl, { realpath = realpathSync } = {}) {
   }
 
   function allowFileSubresource(u) {
+    if (remote(u) && !remoteInside(u, false)) return false;
     let rawCandidate = null;
     try { rawCandidate = path.resolve(fileURLToPath(u)); } catch { return false; }
     const canon = canonicalFilePath(rawCandidate, realpath);
@@ -299,7 +351,7 @@ export function createLookGuard(targetUrl, { realpath = realpathSync } = {}) {
  * The capture backend for look.mjs. `electron` is { BrowserWindow, desktopCapturer, systemPreferences, nativeImage };
  * `appName` is what the app is called in System Settings.
  */
-export function createLookCapture({ electron, appName = 'Canopy', platform = process.platform, exec = execFile, log = () => {} } = {}) {
+export function createLookCapture({ electron, appName = 'Canopy', platform = process.platform, exec = execFile, powershell = runPowerShell, log = () => {} } = {}) {
   const { BrowserWindow, desktopCapturer, systemPreferences, nativeImage } = electron;
   const hidden = new Set();      // the windows pages are rendered in: never listed as Canopy's own
   let queue = Promise.resolve(); // one page at a time
@@ -493,6 +545,12 @@ export function createLookCapture({ electron, appName = 'Canopy', platform = pro
 
   // The app each window on screen belongs to. Without it windows are still found by their titles.
   function windowRows() {
+    if (platform === 'win32') {
+      return Promise.resolve(powershell(WINDOWS_LIST, { timeout: 5000 })).then((out) => {
+        if (out == null) log('look: window list failed');
+        return parseWindowList(out);
+      }, () => []);
+    }
     if (platform !== 'darwin') return Promise.resolve([]);
     return new Promise((resolve) => {
       exec('/usr/bin/osascript', ['-l', 'JavaScript', '-e', WINDOW_LIST], { timeout: 5000 }, (err, stdout) => {
@@ -514,6 +572,7 @@ export function createLookCapture({ electron, appName = 'Canopy', platform = pro
 
   return {
     appName,
+    platform,
     /** Render a page and capture it. One at a time; a second call waits for the first. */
     page(opts) {
       const run = queue.then(() => render(opts));
@@ -530,6 +589,10 @@ export function createLookCapture({ electron, appName = 'Canopy', platform = pro
     /** Other apps' windows, front to back. Listing them is quick; `capture()` is what takes the picture. */
     async otherWindows() {
       const ownIds = new Set(ownWindows().map((w) => windowNumber(w.getMediaSourceId())));
+      if (platform === 'win32') {
+        const [seen, names] = await Promise.all([sources(), windowRows()]);
+        return joinWindows(seen, names, ownIds, { capturerOrder: true }).map(({ image, ...w }) => ({ ...w, capture: async () => image }));
+      }
       const rows = screenAccess() === 'granted' ? await windowRows() : [];
       if (rows.length) {
         return rows.filter((r) => !ownIds.has(r.id)).map((r) => ({

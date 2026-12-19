@@ -8,6 +8,7 @@ import { useHome, useHomeDay } from '@/lib/home';
 import { useMarkedUnread } from '@/lib/unread';
 import { dayUse } from '@/lib/usage-rules';
 import type { UsageView } from '@/lib/api';
+import { isMac } from '@/lib/platform';
 
 type Details = { userName: string; chatsDir: string; recents: HomeRecent[] };
 declare global {
@@ -49,7 +50,7 @@ function DetachedHome() {
     setNotice(opened ? '' : 'This chat is no longer available.');
   };
   return <main className="flex h-screen flex-col bg-background text-foreground">
-    <HomeBoardNavigation.Provider value={{ open, label: 'Open on Mac' }}>
+    <HomeBoardNavigation.Provider value={{ open, label: isMac() ? 'Open on Mac' : 'Open in Canopy' }}>
       <HomeBoard list={chats ?? []} day={day} marked={marked} usage={dayUse(usage?.sections)} {...details} />
     </HomeBoardNavigation.Provider>
     {notice && <p role="status" className="border-t px-6 py-2 text-small">{notice}</p>}

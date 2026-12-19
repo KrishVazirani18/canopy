@@ -5,10 +5,12 @@ import App from './App';
 import { ThemeProvider } from './themes/theme';
 import { ErrorBoundary } from './components/canopy/error-boundary';
 import { installRichReplies } from './lib/rich-reply';
+import { installWindowControls } from './lib/window-controls';
 import { loadPlayground } from './playground/load';
 import { TourOverlay } from './components/canopy/first-run/tour';
 
 installRichReplies();
+installWindowControls();
 
 // The Playground is a design tool: its code is fetched only when a source run asks for it.
 const BareMock = lazy(() => import('./playground/playground').then((m) => ({ default: m.BareMock })));

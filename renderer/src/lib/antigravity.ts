@@ -22,6 +22,7 @@ import { useEffect, useSyncExternalStore } from 'react';
 import { toast } from 'sonner';
 import { api, type AgyCloud, type AgyCloudReply, type AgyLogin, type AgyLoginReply, type EnvInfo } from './api';
 import { loadModels } from './engines';
+import { systemWords } from './platform';
 
 /** An install of Antigravity that a click started. `done`/`total`: bytes, while the installer says (total null:
  *  not known). `error`: why it stopped, in words. */
@@ -194,7 +195,7 @@ async function startSignIn(mode: 'browser' | 'code'): Promise<void> {
   try {
     const r = await api.agyLogin.start(mode);
     setLogin(r);
-    if (r?.code === 'not-installed') toast('Antigravity isn’t installed on this Mac.');
+    if (r?.code === 'not-installed') toast(`Antigravity isn’t installed on this ${systemWords().computer}.`);
     else if (r?.code === 'busy') toast('Antigravity is still signing out. Try again in a moment.');
     else if (r?.ok === false && r.code !== 'signed-in') toast('The sign-in could not be started.');
     else said(r, 'The sign-in could not be started.');
@@ -219,7 +220,7 @@ export async function signInWithGoogleCloud(): Promise<void> {
   try {
     const r = await api.agyCloud.begin();
     setCloud(r);
-    if (r?.code === 'not-installed') toast('Antigravity isn’t installed on this Mac.');
+    if (r?.code === 'not-installed') toast(`Antigravity isn’t installed on this ${systemWords().computer}.`);
     else if (r?.code === 'busy') toast('Antigravity is still signing in or out. Try again in a moment.');
     else if (r?.ok === false && r.phase !== 'failed') toast('The sign-in could not be started.');
   } catch { toast('The sign-in could not be started.'); }

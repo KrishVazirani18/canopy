@@ -22,6 +22,7 @@ import { MakerLogo, OpenAILogo } from '../maker-logo';
 import { ComputerUseSection, useComputerUse, type ComputerUse } from './computer-use-section';
 import { open, tilde } from './engine-pages';
 import { Button, Glances, Identity, Mark, Page, Refresh, Row, Section, Status, Switch, ToolHead, Value } from './kit';
+import { systemWords } from '@/lib/platform';
 
 /** Where a glance jumps to: its section's id. */
 export const CODEX_SECTION: Record<GlanceKey, string> = { account: 'codex-accounts', 'computer-use': 'codex-computer-use', updates: 'codex-updates' };
@@ -90,7 +91,7 @@ export function CodexBody({ data: d, act, accounts, part }: { data: CodexPageDat
           {d.path && <Value text={d.path} shown="Copy" mono={false} />}
         </Row>
         <Row icon={<SettingsIcon />} tint="gray" label="Settings file" detail={`${folder}/config.toml`} onClick={act.openConfig} opens="outside" action="Open" />
-        <Row icon={<FolderIcon />} tint="blue" label="Codex folder" detail={folder} onClick={act.openFolder} opens="outside" action="Show in Finder" />
+        <Row icon={<FolderIcon />} tint="blue" label="Codex folder" detail={folder} onClick={act.openFolder} opens="outside" action={systemWords().showInFiles} />
         {drift.length > 0 && (
           <Row icon={<EyeOffIcon />} tint="gray" label="Not shown yet" detail={driftLine('Codex', drift.length)} title={driftLine('Codex', drift.length)}
             onClick={() => setSkipped((v) => !v)} opens={skipped ? 'less' : 'more'}>

@@ -6,10 +6,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, afterEach, test } from 'node:test';
 import { createFakeAgy, recordedCli, recordedInit } from '../fake-agy.mjs';
-import { sleep, within } from '../helpers.mjs';
+import { sleep, within, onlyOn } from '../helpers.mjs';
 import {
   AGY_MIN_VERSION, AgyProcess, AgyService, CLIENT_CAPABILITIES, acpServer, agyCli, agyEnv, agyLimits, agyVersion, authRequired,
-  bareUrls, cleanDirs, configOf, findAgy, forkParams, modelsOf, parseUsage, readInside, useSignIn, versionAtLeast,
+  bareUrls, cleanDirs, configOf, findAgy, forkParams, modelsOf, parseUsage, readInside, useSignIn, versionAtLeast, withoutKey,
 } from '../../agy-host.mjs';
 import { cheapestModel as askCheapest, forkAgySession } from '../../agy-ask.mjs';
 
@@ -55,7 +55,7 @@ test('versions: at least the minimum, and unreadable is null', () => {
   assert.equal(versionAtLeast('agy'), null);
 });
 
-test('findAgy: the override, then PATH folders nobody else can write to, then the install places', async () => {
+test('findAgy: the override, then PATH folders nobody else can write to, then the install places', { skip: onlyOn('darwin') }, async () => {
   const bin = path.join(root, 'bin');
   const open = path.join(root, 'open');
   const local = path.join(home, '.local/bin');
@@ -75,6 +75,26 @@ test('findAgy: the override, then PATH folders nobody else can write to, then th
   fs.chmodSync(open, 0o755);
 });
 
+test('findAgy on Windows: agy.exe, from the override, then PATH (however it is spelled), then Google\'s per-user install folder', { skip: onlyOn('win32') }, async () => {
+  const win = path.join(root, 'win');
+  const onPath = path.join(win, 'tools');
+  const local = path.join(win, 'Local');
+  const installed = path.join(local, 'agy', 'bin');
+  for (const d of [onPath, installed]) fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(path.join(onPath, 'agy.cmd'), '@echo off'); // a launcher needs a shell: never taken
+  fs.writeFileSync(path.join(installed, 'agy'), '#!/bin/sh\n'); // nor a file Windows cannot start
+  fs.writeFileSync(path.join(installed, 'agy.exe'), 'MZ');
+  const away = { USERPROFILE: path.join(win, 'nobody'), PATHEXT: '.COM;.EXE;.BAT;.CMD' };
+  assert.equal(await findAgy({ ...away, Path: onPath, LOCALAPPDATA: local }), path.join(installed, 'agy.exe'), 'Google\'s installer puts it in %LOCALAPPDATA%\\agy\\bin');
+  fs.writeFileSync(path.join(onPath, 'agy.exe'), 'MZ');
+  assert.equal(await findAgy({ ...away, Path: onPath, LOCALAPPDATA: local }), path.join(onPath, 'agy.exe'), 'PATH first, as a terminal would');
+  const over = path.join(win, 'mine.exe');
+  fs.writeFileSync(over, 'MZ');
+  assert.equal(await findAgy({ ...away, CANOPY_AGY_PATH: over, PATH: onPath, LOCALAPPDATA: local }), over, 'the override first');
+  assert.equal(await findAgy({ ...away, CANOPY_AGY_PATH: path.join(onPath, 'agy.cmd'), PATH: '', LOCALAPPDATA: local }), path.join(installed, 'agy.exe'), 'an override that is a .cmd is passed over');
+  assert.equal(await findAgy({ ...away, PATH: '', LOCALAPPDATA: path.join(win, 'nowhere') }), null);
+});
+
 test('agyEnv: host and Codex session variables go, key variables only for a key account', () => {
   const base = { HOME: home, PATH: '/usr/bin', CLAUDECODE: '1', NODE_OPTIONS: '--x', CANOPY_AGY_PATH: '/x', CODEX_THREAD_ID: 't', GEMINI_API_KEY: 'stray', GOOGLE_CLOUD_PROJECT: 'p', GOOGLE_GENAI_USE_VERTEXAI: 'true', LANG: 'en_US.UTF-8' };
   const plan = agyEnv(base);
@@ -86,6 +106,21 @@ test('agyEnv: host and Codex session variables go, key variables only for a key 
   assert.equal(key.GOOGLE_CLOUD_PROJECT, 'p');
   assert.equal(base.GEMINI_API_KEY, 'stray', 'the caller\'s object is not changed');
   assert.ok(agyEnv({ PATH: '/bin' }).HOME, 'HOME is always set');
+});
+
+test('agyEnv and withoutKey: on Windows every spelling of a key or Codex variable is one; on a Mac only the exact name', () => {
+  const base = { HOME: home, Path: 'C:\\Windows', Gemini_Api_Key: 'stray', google_cloud_project: 'p', Codex_Thread_Id: 't' };
+  const win = agyEnv(base, undefined, 'win32');
+  for (const k of ['Gemini_Api_Key', 'google_cloud_project', 'Codex_Thread_Id']) assert.equal(k in win, false, k);
+  assert.equal(win.Path, 'C:\\Windows');
+  const key = agyEnv(base, { kind: 'key', key: 'AIza-mine' }, 'win32');
+  assert.deepEqual(Object.keys(key).filter((k) => k.toUpperCase() === 'GEMINI_API_KEY'), ['GEMINI_API_KEY'], 'one spelling, the key\'s');
+  assert.equal(key.GEMINI_API_KEY, 'AIza-mine');
+  assert.deepEqual(Object.keys(withoutKey({ gemini_api_key: 'k', Google_X: 'g', PATH: 'p' }, 'win32')), ['PATH']);
+  // A Mac's variables have case: these are other variables there, and are kept as before.
+  const mac = agyEnv(base, undefined, 'darwin');
+  for (const k of ['Gemini_Api_Key', 'google_cloud_project', 'Codex_Thread_Id']) assert.equal(k in mac, true, k);
+  assert.deepEqual(Object.keys(withoutKey({ gemini_api_key: 'k', GEMINI_API_KEY: 'k', PATH: 'p' }, 'darwin')), ['gemini_api_key', 'PATH']);
 });
 
 // ---------- agy's own commands ----------
@@ -190,6 +225,27 @@ test('readInside: inside the roots only, never in agy\'s folder, never through a
   await assert.rejects(readInside('rel.txt', { roots: [work] }), { code: 'refused' });
   await assert.rejects(readInside(work, { roots: [work] }), { code: 'not-a-file' });
   fs.rmSync(link);
+});
+
+test('readInside: a path outside the roots, or on another computer, is refused before the disk is asked', async () => {
+  // Outside and missing is "refused", not "not-found": realpath never ran on it.
+  await assert.rejects(readInside(path.join(home, 'nowhere', 'x.md'), { roots: [work] }), { code: 'refused' });
+  // //host/share read as Windows reads it: another computer, refused even with / as a root.
+  await assert.rejects(readInside('//attacker/share/x.md', { roots: [work, '/'], platform: 'win32' }), { code: 'refused' });
+});
+
+// On a Mac //fileserver is a folder that is not there, so this asks no server; on Windows it would.
+test('readInside: a root on a server trusts what is inside it', { skip: onlyOn('darwin') }, async () => {
+  // The checks pass, and only then is the disk asked.
+  await assert.rejects(readInside('//fileserver/proj/a.md', { roots: ['//fileserver/proj'], platform: 'win32' }), { code: 'not-found' });
+});
+
+test('readInside: a real UNC path is refused without a network lookup', { skip: onlyOn('win32') }, async () => {
+  const t = Date.now();
+  for (const p of ['\\\\canopy-test.invalid\\share\\x.md', '\\\\?\\UNC\\canopy-test.invalid\\share\\x.md', '//canopy-test.invalid/share/x.md']) {
+    await assert.rejects(readInside(p, { roots: [work] }), { code: 'refused' }, p);
+  }
+  assert.ok(Date.now() - t < 1000, 'answered at once');
 });
 
 // ---------- one agy acp process ----------
@@ -447,10 +503,11 @@ test('a key never reaches agy\'s own commands, whoever hands it; a key account h
 });
 
 test('cleanDirs and forkParams: absolute folders once; a fork point as agy takes it', () => {
-  assert.deepEqual(cleanDirs(['/a', 'b', '/a/', '/c/../a', null, '/d']), ['/a', '/d']);
+  // As the system resolves them: /a on a Mac, the current drive's \\a on Windows.
+  assert.deepEqual(cleanDirs(['/a', 'b', '/a/', '/c/../a', null, '/d']), [path.resolve('/a'), path.resolve('/d')]);
   assert.deepEqual(forkParams({ sessionId: 's', cwd: '/w' }), { sessionId: 's', cwd: '/w', mcpServers: [] });
   assert.deepEqual(forkParams({ sessionId: 's', cwd: '/w', messageId: 'm1', additionalDirectories: ['/x'], meta: { antigravity: { systemPrompt: { append: 'n' } } } }), {
-    sessionId: 's', cwd: '/w', mcpServers: [], additionalDirectories: ['/x'],
+    sessionId: 's', cwd: '/w', mcpServers: [], additionalDirectories: [path.resolve('/x')],
     _meta: { antigravity: { systemPrompt: { append: 'n' } }, jetbrains: { air: { fork: { messageId: 'm1' } } } },
   });
 });

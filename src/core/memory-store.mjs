@@ -54,6 +54,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { isEngine } from './engines.mjs';
 import { alike, matchScore, matchesWord, terms, titleKey, words } from './memory-match.mjs';
+import { samePath } from './path-keys.mjs';
 export { alike, STOP, words } from './memory-match.mjs';
 
 export const MEMORY_LIMITS = Object.freeze({
@@ -500,7 +501,8 @@ export class MemoryStore {
   relevant(project) {
     const all = this.all();
     const root = project ? path.resolve(project) : null;
-    return { me: all.filter((n) => n.scope === 'me'), project: root ? all.filter((n) => n.scope === 'project' && n.project === root) : [] };
+    // samePath: a note keeps the folder as it was first spelled, and on Windows C:\Code\site is c:\code\site too.
+    return { me: all.filter((n) => n.scope === 'me'), project: root ? all.filter((n) => n.scope === 'project' && samePath(n.project, root)) : [] };
   }
 
   /**

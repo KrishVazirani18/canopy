@@ -6,14 +6,16 @@
 //   - Mac notifications when a chat you're not looking at finishes or needs approval
 //   - the Dock badge (how many chats need you) and a "still working" count for the quit prompt
 //   - the same list, with titles, for the menu bar icon (src/tray.mjs) through onStatus
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { ENGINES, engineFrom, isEngine } from './core/engines.mjs';
 import { SessionManager } from './core/manager.mjs';
 import { previewOf } from './last-active.mjs';
 import { titleCase } from './title-case.mjs';
+import { fileName } from './core/path-keys.mjs';
 
 // What a chat is doing right now, in plain words, for Home ("Editing slack.ts", "Running npm test").
-const base = (p) => String(p ?? '').split('/').pop();
+const base = (p) => fileName(p);
 function doing(name, input = {}) {
   if (name === 'Bash') return `Running ${clip(String(input.command ?? '').split('&&').pop().trim(), 48) || 'a command'}`;
   if (name === 'Read') return `Reading ${base(input.file_path) || 'a file'}`;
@@ -26,6 +28,7 @@ function doing(name, input = {}) {
   if (name === 'TodoWrite') return 'Updating the to-do list';
   if (name === 'mcp__canopy__run') return clip(input.description, 48) || 'Running a script'; // Code Mode: Claude's own name for the script
   if (name === 'mcp__canopy_chats__read_chat') return 'Reading another chat'; // read_chat (src/core/read-chat.mjs)
+  if (name === 'mcp__canopy_chats__message_chat') return 'Messaging another chat'; // message_chat (src/core/message-chat.mjs)
   if (name === 'mcp__canopy_look__look') return input.window ? 'Looking at a window' : 'Looking at a page'; // look (src/core/look.mjs)
   if (name === 'mcp__canopy_memory__remember') return 'Saving to memory'; // remember and recall (src/core/memory-tools.mjs)
   if (name === 'mcp__canopy_memory__recall') return 'Checking memory';
@@ -111,8 +114,10 @@ export class ChatHost {
    *   isFocused?: () => boolean, isOnScreen?: () => boolean, onEvent?: (ev: object, entry: object) => void, onStatus?: (list: object[]) => void,
    *   onUsed?: (feature: string) => void, maxIdle?: number }} opts
    *   `onUsed`: something of the host's own was used (today: 'notification_clicked'), for usage stats. A name, nothing more.
+   *   `kept`: where queued messages are kept until they have surely gone out (src/kept-queue.mjs), so a quit or a
+   *   closed chat never loses one. Without it the queue lives in memory only.
    */
-  constructor({ create, send, notify, badge, isFocused, isOnScreen, onEvent, onStatus, onUsed, onQueuedSent, maxIdle = 8 }) {
+  constructor({ create, send, notify, badge, isFocused, isOnScreen, onEvent, onStatus, onUsed, onQueuedSent, kept = null, maxIdle = 8 }) {
     this.send = send;
     this.onQueuedSent = typeof onQueuedSent === 'function' ? onQueuedSent : () => {}; // a queued message went out (telemetry counts it then)
     this.notify = notify ?? (() => {});
@@ -126,10 +131,15 @@ export class ChatHost {
     this.status = new Map(); // sid -> { sid, sessionId, cwd, state, unread, title, last, helpers }
     this.shown = new Set(); // Multi mode: chats in panes, on screen beside (or instead of) the active one
     this.cached = new Set(); // Mounted pane stores, including those hidden when Multi mode is off
-    this.queues = new Map(); // sid -> { v, items: [{ id, text, images }], timer }: messages typed while the chat works
+    // sid -> { v, items: [{ id, key, text, images }], timer, sending, unsaved }: messages typed while the chat works.
+    // `key` is the message's own id (a uuid), the same on disk (`kept`) and as the message's id once it is sent.
+    // `sending`: handed to the engine, not yet known to have arrived (its turn has not ended).
+    this.queues = new Map();
     this.queueId = 0;
+    this.kept = kept;
     this.editing = new Set(); // sids whose message is being edited: the stop in the middle is not the chat going idle
-    this.manager = new SessionManager({ maxIdle, create });
+    // A chat with messages still waiting to go out is never let go of: they would go with it.
+    this.manager = new SessionManager({ maxIdle, create, keep: (sid) => this.hasPendingWork(sid) });
     this.manager.on('event', (ev) => this.#event(ev));
     this.manager.on('closed', ({ sid, sessionId }) => {
       this.status.delete(sid);
@@ -179,6 +189,31 @@ export class ChatHost {
     this.#publish();
     return r;
   }
+  /**
+   * Open a chat with nobody looking at it, so it can answer a message another chat sent it (message_chat): not on the
+   * main screen and not in a pane. It shows in the sidebar as working while it answers, and goes unread when done.
+   * A chat that is still live is reused. @returns {{session: object, sid: string, reused: boolean}}
+   */
+  async openQuiet(cwd, resume, extra = {}) {
+    if (resume) await this.manager.whenClosed(resume);
+    const r = this.manager.open({ ...extra, cwd, resume: resume || null }, { activate: false });
+    const st = this.status.get(r.sid) ?? { sid: r.sid, sessionId: resume || null, cwd, state: 'idle', unread: false, title: null, last: null };
+    st.engine = engineOf(r.session);
+    this.status.set(r.sid, st);
+    this.#publish();
+    return r;
+  }
+
+  /**
+   * Show a message one chat sent another (message_chat) in the chat that got it, as a message from that chat. The
+   * engine never echoes a prompt it was sent, so the window hears of it from here; a chat off screen reads it from its
+   * transcript (every adapter reads the wrapper back, src/core/peer-text.mjs).
+   */
+  showPeer(sid, ev) {
+    if (!this.manager.get?.(sid)) return;
+    this.#event({ ...ev, sid });
+  }
+
   /** Which chats the panes show now (events for these reach the window; they never go unread). */
   setShown(sids, cached = sids) {
     this.shown = new Set((sids ?? []).filter((x) => typeof x === 'string'));
@@ -219,16 +254,86 @@ export class ChatHost {
   // ---- Message queue: typed while a chat works, sent one at a time when its turn ends ----
   // It lives here, not in the window, so it survives switching chats and still goes out while you look at another one.
   // `v` counts changes: the window ignores an older state that arrives after a newer one.
-  #queue(sid) { let q = this.queues.get(sid); if (!q) this.queues.set(sid, q = { v: 0, items: [], timer: null }); return q; }
+  #queue(sid) { let q = this.queues.get(sid); if (!q) this.queues.set(sid, q = { v: 0, items: [], timer: null, sending: [], unsaved: false }); return q; }
+  // The chat closed (quit, or its process ended): what it had waiting stays kept on disk, and comes back as a draft
+  // the next time the chat is opened (takeKept).
   #dropQueue(sid) { const q = this.queues.get(sid); if (q?.timer) clearTimeout(q.timer); this.queues.delete(sid); }
   /** What a chat has waiting (for the window's queue row, and for a snapshot when it opens the chat again). */
   queueOf(sid) { const q = this.queues.get(sid); return { queue: q ? q.items.slice() : [], v: q?.v ?? 0 }; }
+  /** Messages a chat accepted that have not gone out yet. A chat with any must not be let go of, and quitting or
+   *  restarting now would leave them to come back as a draft instead of being sent. */
+  hasPendingWork(sid) { return (this.queues.get(sid)?.items.length ?? 0) > 0; }
+  /** How many messages wait in queues across all chats, and in how many chats. */
+  pendingWork() {
+    let messages = 0, chats = 0;
+    for (const q of this.queues.values()) if (q.items.length) { messages += q.items.length; chats++; }
+    return { messages, chats };
+  }
+  // ---- Kept on disk (src/kept-queue.mjs), by the chat's conversation id: a chat that has none yet keeps its queue
+  // in memory until it gets one (its first turn is still starting; nothing of it would reopen anyway).
+  #keptId(sid) { return this.manager.get?.(sid)?.sessionId ?? this.status.get(sid)?.sessionId ?? null; }
+  #keep(sid, items) {
+    const q = this.queues.get(sid);
+    if (!this.kept || !q) return;
+    const id = this.#keptId(sid);
+    if (!id) { q.unsaved = true; return; }
+    for (const it of items) this.kept.put(id, it);
+  }
+  #unkeep(sid, items) {
+    const id = this.kept ? this.#keptId(sid) : null;
+    if (id) for (const it of items) this.kept.drop(id, it.key);
+  }
+  #keepOrder(sid) {
+    const q = this.queues.get(sid);
+    const id = this.kept && q ? this.#keptId(sid) : null;
+    if (id) this.kept.arrange(id, [...q.sending, ...q.items].map((x) => x.key));
+  }
+  // The chat just got its conversation id: what it had waiting is kept from now on.
+  #keepUnsaved(sid) {
+    const q = this.queues.get(sid);
+    if (!q?.unsaved || !this.kept || !this.#keptId(sid)) return;
+    q.unsaved = false;
+    const id = this.#keptId(sid);
+    for (const it of q.sending) { this.kept.put(id, it); this.kept.sent(id, it.key, it.key); }
+    for (const it of q.items) this.kept.put(id, it);
+  }
+  // Its turn ended: the messages handed to it before that are in the conversation now.
+  #arrived(sid) {
+    const q = this.queues.get(sid);
+    if (!q?.sending.length) return;
+    this.#unkeep(sid, q.sending);
+    q.sending = [];
+  }
+  /**
+   * Messages this chat accepted that never surely reached it (Canopy quit, or the chat closed, while they waited),
+   * handed back once for the window to put in the message box, oldest first: `[{ text, images }]`. One that was
+   * handed to the engine and is in the conversation (`history`, as the window is given it) went out, and is let go.
+   * Messages still waiting in this run's queue for the chat are not touched.
+   */
+  takeKept(sid, sessionId, history = []) {
+    if (!this.kept || !sessionId) return [];
+    const q = this.queues.get(sid);
+    const live = new Set([...(q?.items ?? []), ...(q?.sending ?? [])].map((x) => x.key));
+    const said = (Array.isArray(history) ? history : []).filter((ev) => ev?.kind === 'user-text');
+    const ids = new Set(said.map((ev) => ev.uuid).filter(Boolean));
+    const texts = new Set(said.map((ev) => String(ev.text ?? '').trim()).filter(Boolean));
+    const back = [];
+    for (const m of this.kept.list(sessionId)) {
+      if (live.has(m.key)) continue;
+      this.kept.drop(sessionId, m.key);
+      if (m.sent && (ids.has(m.sent) || ids.has(m.key) || (m.text.trim() && texts.has(m.text.trim())))) continue;
+      back.push({ text: m.text, images: m.images });
+    }
+    return back;
+  }
   /** Queue a message behind the chat's current turn. It goes out on its own once the chat is free. */
   queueAdd(sid, text, images) {
     if (!this.manager.get?.(sid)) return { error: 'This chat isn’t open anymore.' };
     const q = this.#queue(sid);
-    q.items.push({ id: ++this.queueId, text, images: images ?? [] });
+    const item = { id: ++this.queueId, key: randomUUID(), text, images: images ?? [] };
+    q.items.push(item);
     q.v++;
+    this.#keep(sid, [item]);
     this.noteSentTo(sid, text, false);
     this.#flushSoon(sid); // the chat may have finished while this was on its way
     return { ok: true, ...this.queueOf(sid) };
@@ -238,10 +343,25 @@ export class ChatHost {
     const q = this.queues.get(sid);
     const i = q ? q.items.findIndex((x) => x.id === id) : -1;
     if (i < 0) return { ok: true, removed: false, ...this.queueOf(sid) };
-    q.items.splice(i, 1);
+    const [gone] = q.items.splice(i, 1);
     q.v++;
+    this.#unkeep(sid, [gone]);
     if (i === 0) this.#flushSoon(sid);
     return { ok: true, removed: true, ...this.queueOf(sid) };
+  }
+  /**
+   * Take every waiting message back out (the reply was stopped: what was typed behind it goes back to the message
+   * box instead of going out). Oldest first. The window is told the queue is empty.
+   */
+  queueTake(sid) {
+    const q = this.queues.get(sid);
+    if (!q?.items.length) return [];
+    const taken = q.items.splice(0);
+    q.v++;
+    if (q.timer) { clearTimeout(q.timer); q.timer = null; }
+    this.#unkeep(sid, taken);
+    if (this.#visible(sid) || this.cached.has(sid)) this.send('session:event', { sid, kind: 'queue', ...this.queueOf(sid) });
+    return taken.map(({ text, images }) => ({ text, images }));
   }
   /** Move a waiting message to place `to` (0: it goes out next). `moved` is false if it already went out. */
   queueMove(sid, id, to) {
@@ -249,7 +369,7 @@ export class ChatHost {
     const i = q ? q.items.findIndex((x) => x.id === id) : -1;
     if (i < 0) return { ok: true, moved: false, ...this.queueOf(sid) };
     const n = Number.isInteger(to) ? Math.max(0, Math.min(q.items.length - 1, to)) : i;
-    if (n !== i) { const [m] = q.items.splice(i, 1); q.items.splice(n, 0, m); q.v++; }
+    if (n !== i) { const [m] = q.items.splice(i, 1); q.items.splice(n, 0, m); q.v++; this.#keepOrder(sid); }
     if (i !== n && (i === 0 || n === 0)) this.#flushSoon(sid);
     return { ok: true, moved: true, ...this.queueOf(sid) };
   }
@@ -265,10 +385,14 @@ export class ChatHost {
     if (s.reportedBusy?.() ?? s.busy) return; // still working: the next busy:false tries again
     if (this.editing.has(sid)) return; // an edit stops the reply and sends the new message: the queue goes after that one
     const next = q.items[0];
-    const r = s.send(next.text, next.images);
+    // Sent under its own key: the conversation then knows it by the id it was kept under (takeKept looks for it).
+    const r = s.send(next.text, next.images, { id: next.key });
     if (!r?.ok) return; // The engine reports the refusal. Keep the original message and attachments in the queue.
     q.items.shift();
     q.v++;
+    q.sending.push(next);
+    const kid = this.kept && !q.unsaved ? this.#keptId(sid) : null;
+    if (kid) this.kept.sent(kid, next.key, r?.id ?? next.key);
     this.noteSentTo(sid, next.text);
     try { this.onQueuedSent(sid, next); } catch { /* counting never stops a send */ }
     // The window shows what went out (a chat off screen reads it from its transcript when you come back). `uuid` is
@@ -311,8 +435,22 @@ export class ChatHost {
       return r;
     } finally {
       this.editing.delete(sid);
+      this.#settle(sid);
       this.#flushSoon(sid); // if the edit failed, nothing else would wake the queue
     }
+  }
+  // An edit is over. While it ran, the chat going idle was not believed (it was only stopping to be sent the edited
+  // message). If it is idle now (the edit failed, or its reply already ended), the sidebar must say so: nothing else
+  // will come to tell it.
+  #settle(sid) {
+    const s = this.manager.get?.(sid);
+    const entry = this.status.get(sid);
+    if (!s || !entry || entry.state !== 'working') return;
+    if (s.reportedBusy?.() ?? s.busy) return;
+    entry.state = 'idle';
+    entry.activity = null;
+    this.#span(entry, null);
+    this.#publish();
   }
   /** The files Claude changed since this message (what "also undo" would put back), or null when there are none. */
   async editPreview(sid, messageId) {
@@ -391,8 +529,8 @@ export class ChatHost {
     const helpersBefore = entry.helpers || 0;
     let finish;
     switch (ev.kind) {
-      case 'init': if (ev.sessionId) entry.sessionId = ev.sessionId; break;
-      case 'meta': if (ev.sessionId) entry.sessionId = ev.sessionId; break;
+      case 'init': if (ev.sessionId) { entry.sessionId = ev.sessionId; this.#keepUnsaved(ev.sid); } break;
+      case 'meta': if (ev.sessionId) { entry.sessionId = ev.sessionId; this.#keepUnsaved(ev.sid); } break;
       case 'busy':
         if (!ev.busy && this.editing.has(ev.sid)) break; // stopped only to be sent the edited message: still working
         if (ev.busy) { entry.failed = null; entry.backgroundFinish = null; }
@@ -439,6 +577,7 @@ export class ChatHost {
         break;
       }
       case 'turn-end':
+        this.#arrived(ev.sid);
         entry.backgroundFinish = null;
         entry.pendingFinish = null;
         // The turn left something for you to answer (a plan to look over, a question asked in passing and not
@@ -567,10 +706,37 @@ export class ChatHost {
 
   /** Answer a chat's waiting question, or stop it, from Home (any chat, not just the one on screen). */
   respond(sid, id, answer) { return this.manager.get?.(sid)?.respond(id, answer) ?? { ok: false, code: 'gone' }; }
+  /**
+   * Stop the reply. Stop means stop: messages queued behind it do not start on their own once it ends. They come
+   * back (`returned`, oldest first) for the window to put in the message box, as in Claude Code: sending one is a
+   * choice made again.
+   */
   async stop(sid) {
     const s = this.manager.get?.(sid);
-    if (!s) return { ok: false, message: 'This chat is no longer open.' };
-    return s.interrupt();
+    if (!s) return { ok: false, message: 'This chat is no longer open.', returned: [] };
+    const returned = this.queueTake(sid); // first: the stopped turn's end must find nothing left to send
+    const r = await s.interrupt();
+    return { ...(r && typeof r === 'object' ? r : { ok: true }), returned, ...this.queueOf(sid) };
+  }
+
+  /**
+   * The chat a call from the main screen is for. The window names the chat its screen was opened on (`sid`, as its
+   * open handed it back); that is the one, but only while it is still the chat on screen (`screen`: main's own
+   * record of it). A call made for a chat since left (another was opened, or it failed to open) gets null, never
+   * whichever chat is on screen now. A call that names none means the chat on screen.
+   * @returns {{ session: object, sid: string | null } | null}
+   */
+  screenChat(sid, screen) {
+    if (!screen || screen.closed) return null;
+    if (sid == null) return { session: screen, sid: this.sidOf(screen) };
+    const s = typeof sid === 'string' ? this.manager.get?.(sid) : null;
+    return s && s === screen ? { session: s, sid } : null;
+  }
+  /** The id (sid) this host knows a live session by, or null. */
+  sidOf(session) {
+    if (!session) return null;
+    for (const [sid, e] of this.manager.entries ?? []) if (e.session === session) return sid;
+    return null;
   }
   /**
    * Something the user did in the app that a chat's model did not see (src/core/notes.mjs: `{ kind: 'undo', files }`,

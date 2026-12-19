@@ -98,6 +98,8 @@ function Offer({ s }: { s: UsageSection }) {
   const [busy, setBusy] = useState(false);
   const accounts = useAccounts();
   const { near } = s;
+  // An offer is about new chats: only beside the account they use.
+  if (s.primary === false) return null;
   // Never another plan, and never the account these numbers are about.
   const offer = near ? limitOffer(accounts?.list, s.engine, s.account.id) : null;
   if (!near || !offer) return null;
@@ -179,9 +181,11 @@ function SpendSummary({ sections, includeChat }: { sections: UsageSection[]; inc
           </tr>
         </thead>
         <tbody>
-          {sections.map(({ engine, count, error }) => <tr key={engine} className="align-top">
+          {sections.map(({ engine, account, count, error }) => <tr key={`${engine}:${account.id}`} className="align-top">
             <th scope="row" className="py-1.5 pr-2 text-left font-medium">
               <div className="flex items-center gap-1.5"><span aria-hidden="true"><ProviderLogo engine={engine} size={16} /></span>{MAKER[engine]}</div>
+              {/* Which account the dollars are for ("API key ••••f5a7"): beside a plan of the same maker, $0.00 is not all of it. */}
+              {account.label && <p className="mt-0.5 max-w-36 truncate pl-[22px] text-small font-normal text-muted-foreground" title={account.label}>{account.label}</p>}
               {count && error && <p className="mt-0.5 pl-[22px] text-small font-normal text-muted-foreground">Last read</p>}
             </th>
             {count ? <>
@@ -341,7 +345,7 @@ export function UsagePopover({ trigger, open, onOpenChange, usage, now, refresh,
                   <Popover.Close asChild><button type="button" className={btn} onClick={() => ui.openSettings('accounts')}>Open Accounts</button></Popover.Close>
                 </div>
                 : <>
-                  {accounts.map((s) => <UsageAccountSection key={s.engine} s={s} now={now} refresh={refresh} />)}
+                  {accounts.map((s) => <UsageAccountSection key={`${s.engine}:${s.account.id}`} s={s} now={now} refresh={refresh} />)}
                   {spend.length > 0 && <SpendSummary sections={spend} includeChat={includeChat} />}
                 </>}
             </div>

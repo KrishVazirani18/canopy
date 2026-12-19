@@ -51,7 +51,7 @@ test('Claude uses actual activity and recovers a missing SDK folder from a trans
   const home = await mkdtemp(path.join(os.tmpdir(), 'chat-import-'));
   t.after(() => rm(home, { recursive: true, force: true }));
   const dir = '/folder-name/repo';
-  const bucket = path.join(home, 'projects', '-folder-name-repo');
+  const bucket = path.join(home, 'projects', path.resolve(dir).replace(/[^a-zA-Z0-9]/g, '-')); // as Claude Code names it, drive and all on Windows
   await mkdir(bucket, { recursive: true });
   const rows = [];
   for (const [i, at] of [since, since - 1].entries()) {

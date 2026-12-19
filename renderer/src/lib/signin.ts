@@ -48,17 +48,15 @@ export function useTrouble(engine: Engine): Trouble | null {
   return troubleFor(useAccounts(), engine);
 }
 /**
- * The same for the chat this part of the screen shows, by the account that chat is on: a chat keeps the account it
- * started on, so one chat can be held up while a new one is not. `account`: the chat's account, when it is listed.
- * `fresh`: nobody has used the chat yet, so it moves when another account is chosen for new chats.
+ * The same for the chat this part of the screen shows, by the account that chat is on (the one in use, once a chat
+ * at work has finished its turn). `account`: the chat's account, when it is listed.
  */
-export function useChatTrouble(): { engine: Engine; trouble: Trouble | null; account: Account | null; fresh: boolean } {
+export function useChatTrouble(): { engine: Engine; trouble: Trouble | null; account: Account | null } {
   const s = useContext(StoreContext);
   const engine = useSyncExternalStore(s.subscribe, () => s.meta.engine);
   const pin = useSyncExternalStore(s.subscribe, () => s.meta.accountId);
-  const fresh = useSyncExternalStore(s.subscribe, () => !s.meta.sessionId && !s.meta.busy);
   const accounts = useAccounts();
-  return { engine, trouble: troubleFor(accounts, engine, pin), account: chatAccount(accounts, engine, pin), fresh };
+  return { engine, trouble: troubleFor(accounts, engine, pin), account: chatAccount(accounts, engine, pin) };
 }
 
 // The makers still to ask about at launch. Each is asked once, one dialog at a time. (The prompt itself moves on

@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { CORE, core } from '../helpers.mjs';
+import { fakeBin } from '../fake-bin.mjs';
 
 const C = await core('accounts-claude.mjs');
 const A = await core('accounts.mjs');
@@ -16,12 +17,8 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), 'canopy-unit-accounts-'));
 after(() => fs.rmSync(root, { recursive: true, force: true }));
 let seq = 0;
 const dir = (name = `d${++seq}`) => { const d = path.join(root, name); fs.mkdirSync(d, { recursive: true }); return d; };
-function script(file, body, mode = 0o755) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, `#!/bin/sh\n${body}\n`);
-  fs.chmodSync(file, mode);
-  return file;
-}
+// A stand-in for `claude`: a shell script, and on Windows an .exe that runs it (../fake-bin.mjs).
+const script = (file, body) => fakeBin(file, body);
 
 const BASE = Object.freeze({
   PATH: '/usr/bin:/bin', HOME: os.homedir(), LANG: 'en_US.UTF-8', MY_VAR: 'kept', CLAUDE_CONFIG_DIR: '/Users/someone/.claude-work',
@@ -54,7 +51,7 @@ test('the recipe table: what each kind of account is launched with', { skip: mis
   assert.deepEqual(C.launchEnv(acct({ kind: 'console' }), base), clean);
 
   // A sign-in in a folder of its own: that folder, and the user's own plugins.
-  assert.deepEqual(C.launchEnv(acct({ dir: folder }), base), { ...clean, CLAUDE_CONFIG_DIR: folder, CLAUDE_CODE_PLUGIN_CACHE_DIR: '/Users/someone/.claude-work/plugins' });
+  assert.deepEqual(C.launchEnv(acct({ dir: folder }), base), { ...clean, CLAUDE_CONFIG_DIR: folder, CLAUDE_CODE_PLUGIN_CACHE_DIR: path.join('/Users/someone/.claude-work', 'plugins') });
   const { CLAUDE_CONFIG_DIR: _own, ...noHome } = clean;
   assert.equal(C.launchEnv(acct({ dir: folder }), noHome).CLAUDE_CODE_PLUGIN_CACHE_DIR, path.join(os.homedir(), '.claude', 'plugins'));
   assert.equal(C.launchEnv(acct({ dir: folder }), { ...base, CLAUDE_CODE_PLUGIN_CACHE_DIR: '/my/plugins' }).CLAUDE_CODE_PLUGIN_CACHE_DIR, '/my/plugins', "the user's own setting stays");
@@ -83,6 +80,24 @@ test('every login variable is left out together, and nothing else is', { skip: m
   assert.deepEqual(C.withoutLogin({ ...BASE, ...all }), BASE);
   assert.deepEqual(C.withoutLogin(null), {});
   for (const k of ['PATH', 'HOME', 'CLAUDE_CONFIG_DIR', 'AWS_REGION', 'CLAUDE_CODE_PLUGIN_CACHE_DIR']) assert.ok(!C.LOGIN_VARS.includes(k), k);
+});
+
+test('on Windows a login variable is left out whatever its case; on a Mac only by its exact name', { skip: missing }, () => {
+  const odd = { Anthropic_Api_Key: 'sk-odd', anthropic_base_url: 'https://proxy', Claude_Code_Oauth_Token: 'tok', Claude_Config_Dir: 'C:\\old' };
+  const base = { Path: 'C:\\Windows', ...odd };
+  assert.deepEqual(C.withoutLogin(base, 'win32'), { Path: 'C:\\Windows', Claude_Config_Dir: 'C:\\old' });
+  assert.deepEqual(C.withoutLogin(base, 'darwin'), base, 'a Mac: other spellings are other variables, as before');
+  // A pasted key and an account's folder go in under one name: no second spelling is left beside them.
+  const key = C.launchEnv(acct({ kind: 'key' }), base, { key: 'sk-pasted', platform: 'win32' });
+  assert.deepEqual(Object.keys(key).filter((k) => k.toUpperCase() === 'ANTHROPIC_API_KEY'), ['ANTHROPIC_API_KEY']);
+  assert.equal(key.ANTHROPIC_API_KEY, 'sk-pasted');
+  const folder = dir();
+  const own = C.launchEnv(acct({ dir: folder }), { ...base, claude_code_plugin_cache_dir: 'D:\\plugins' }, { platform: 'win32' });
+  assert.deepEqual(Object.keys(own).filter((k) => k.toUpperCase() === 'CLAUDE_CONFIG_DIR'), ['CLAUDE_CONFIG_DIR']);
+  assert.equal(own.CLAUDE_CONFIG_DIR, folder);
+  assert.deepEqual(Object.keys(own).filter((k) => k.toUpperCase() === 'CLAUDE_CODE_PLUGIN_CACHE_DIR'), ['CLAUDE_CODE_PLUGIN_CACHE_DIR']);
+  assert.equal(own.CLAUDE_CODE_PLUGIN_CACHE_DIR, 'D:\\plugins', 'the user\'s own plugin folder, however it was spelled');
+  for (const k of Object.keys(own)) assert.ok(!C.LOGIN_VARS.includes(k.toUpperCase()), `${k} reached the launch`);
 });
 
 test('no recipe ever says what client this is: that is Session’s line, and it is always canopy', { skip: missing }, () => {
@@ -230,18 +245,18 @@ test('a claude that does not answer is "not known", never "signed out"', { skip:
 test('a sign-in in a folder of its own must be a sign-in, and for that folder', { skip: missing, timeout: 60000 }, async () => {
   const accounts = dir('accounts');
   const at = (name) => dir(path.join('accounts', name));
-  const out = (extra) => `echo '{"loggedIn":true,"apiProvider":"firstParty",${extra},"configDirectory":"'"$CLAUDE_CONFIG_DIR"'"}'`;
+  const out = (extra) => `echo '{"loggedIn":true,"apiProvider":"firstParty",${extra},"configDirectory":"'"\${CLAUDE_CONFIG_DIR//\\\\/\\\\\\\\}"'"}'`;
   // Branches on the folder it is pointed at, as the real one answers per folder.
   const bin = script(path.join(dir(), 'claude'), [
     `if [ -n "$ANTHROPIC_API_KEY" ]; then echo '{"loggedIn":true,"authMethod":"api_key","apiProvider":"firstParty","apiKeySource":"ANTHROPIC_API_KEY"}'; exit 0; fi`,
     `case "$CLAUDE_CONFIG_DIR" in`,
-    `  */good) ${out('"authMethod":"claude.ai","email":"work@example.com","orgId":"o2","orgName":"Work","subscriptionType":"max"')};;`,
-    `  */elsewhere) echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","email":"work@example.com","configDirectory":"/Users/someone/.claude"}';;`,
-    `  */nofolder) echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","email":"work@example.com"}';;`,
-    `  */helper) ${out('"authMethod":"api_key_helper"')};;`,
-    `  */swapped) ${out('"authMethod":"claude.ai","email":"someone-else@example.com"')};;`,
-    `  */out) echo '{"loggedIn":false,"authMethod":"none","apiProvider":"firstParty"}'; exit 1;;`,
-    `  */silent) exit 3;;`,
+    `  *[/\\\\]good) ${out('"authMethod":"claude.ai","email":"work@example.com","orgId":"o2","orgName":"Work","subscriptionType":"max"')};;`,
+    `  *[/\\\\]elsewhere) echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","email":"work@example.com","configDirectory":"/Users/someone/.claude"}';;`,
+    `  *[/\\\\]nofolder) echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","email":"work@example.com"}';;`,
+    `  *[/\\\\]helper) ${out('"authMethod":"api_key_helper"')};;`,
+    `  *[/\\\\]swapped) ${out('"authMethod":"claude.ai","email":"someone-else@example.com"')};;`,
+    `  *[/\\\\]out) echo '{"loggedIn":false,"authMethod":"none","apiProvider":"firstParty"}'; exit 1;;`,
+    `  *[/\\\\]silent) exit 3;;`,
     `  *) ${MAX};;`,
     `esac`,
   ].join('\n'));
@@ -294,11 +309,19 @@ test('nothing in the app reads a login where the tools keep it', { skip: missing
   // One exception, and only for a name: the Codex account folder keeps a list of the names it must never link (the
   // login file first among them). That list, and the comment above it, are taken out before the file is scanned like
   // any other, so a read of the file anywhere else in it still fails here.
+  // A second, for a write: a pasted OpenAI key is written, from the Keychain, as Codex's API-key login file in the
+  // key's own folder of Canopy's (codex-account-folders.mjs). The file's name is said once, in KEY_FILE, which is
+  // taken out too; the file is never read anywhere, and any other mention of it still fails here.
   const scrub = (file, text) => (file === path.join('src', 'codex-account-home.mjs')
     ? text.replace(/\/\/ What else is found in a Codex folder[\s\S]*?\nconst LEFT = \[[\s\S]*?\n\];/, '')
-    : text);
+    : file === path.join('src', 'codex-account-folders.mjs') ? text.replace(/\nconst KEY_FILE = 'auth\.json';\n/, '\n') : text);
   const home = files.find((f) => f.file === path.join('src', 'codex-account-home.mjs'));
   if (home) assert.notEqual(scrub(home.file, home.text), home.text, 'the never-linked list is where the scan expects it');
+  const keys = files.find((f) => f.file === path.join('src', 'codex-account-folders.mjs'));
+  if (keys) {
+    assert.notEqual(scrub(keys.file, keys.text), keys.text, 'the key file’s name is where the scan expects it');
+    assert.ok(!/readFile|createReadStream/.test(keys.text), 'and the folder that writes a key never reads a file');
+  }
   for (const { file, text } of files) for (const re of STORES) assert.ok(!re.test(scrub(file, text)), `${file} mentions ${re}`);
 });
 

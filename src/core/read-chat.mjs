@@ -28,7 +28,8 @@ import path from 'node:path';
 import { ENGINES, engineFrom } from './engines.mjs';
 import { changePath } from './file-approvals.mjs';
 import * as sessions from './sessions.mjs';
-import { stripLeads } from './notes.mjs';
+import { fromFolder, stripLeads } from './notes.mjs';
+import { samePath } from './path-keys.mjs';
 import { defineTool, sdkTool } from './tool-registry.mjs';
 import { liveUuids, parseRows, transcriptFile } from './transcript.mjs';
 
@@ -89,15 +90,22 @@ const plural = (n, word) => `${num(n)} ${word}${n === 1 ? '' : 's'}`;
 const toolResult = (text, isError = false) => ({ content: [{ type: 'text', text }], ...(isError && { isError: true }) });
 const clip = (s, n) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
 const firstLine = (s) => String(s ?? '').split('\n').find((l) => l.trim()) ?? '';
-const sameDir = (a, b) => typeof a === 'string' && typeof b === 'string' && path.resolve(a) === path.resolve(b);
+const sameDir = (a, b) => samePath(a, b);
 const textOf = (c) => (typeof c === 'string' ? c : Array.isArray(c) ? c.filter((b) => b?.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('\n') : '');
 const safe = (fn) => { try { return fn(); } catch { return undefined; } };
 
+// On Windows a path may be written with either slash and in any case (the file system ignores case). Paths are
+// compared that way there, and what is named from the chat's folder or from ~ is written with forward slashes, as
+// on the Mac: one way of writing a file for the model, whichever agent wrote the transcript.
+const winKey = (p) => p.replaceAll('\\', '/').toLowerCase();
+
 /** A file as it reads from the chat's folder: relative inside it, whole outside. */
-function rel(file, cwd) {
-  if (typeof cwd !== 'string' || !cwd || !path.isAbsolute(file)) return file;
-  const r = path.relative(cwd, file);
-  return r && !r.startsWith('..') && !path.isAbsolute(r) ? r : file;
+export function rel(file, cwd, platform = process.platform) {
+  if (platform === 'win32') return typeof cwd === 'string' && cwd && path.win32.isAbsolute(file) ? fromFolder(file, cwd, 'win32') : file;
+  // path.posix is the Mac's own path module: named here so the Mac's rule is the same wherever it is tested.
+  if (typeof cwd !== 'string' || !cwd || !path.posix.isAbsolute(file)) return file;
+  const r = path.posix.relative(cwd, file);
+  return r && !r.startsWith('..') && !path.posix.isAbsolute(r) ? r : file;
 }
 
 function fmtAgo(ms) {
@@ -494,10 +502,14 @@ const head = (c, now) => `"${c.title}" [id ${c.short}${Object.hasOwn(KIND, c.eng
 // asked about), then files elsewhere, and last what Claude keeps for itself under its config folder (memory notes,
 // plans). Within each the last one changed comes first. A long path outside the folder would otherwise use up the
 // line before a project file is named. The home folder is written as ~.
-function inOrder(files, home) {
-  const own = home ? path.join(home, '.claude') + path.sep : null;
-  const rank = (f) => (!path.isAbsolute(f) ? 0 : own && f.startsWith(own) ? 2 : 1);
-  const short = (f) => (home && f.startsWith(home + path.sep) ? `~${f.slice(home.length)}` : f);
+export function inOrder(files, home, platform = process.platform) {
+  const win = platform === 'win32';
+  const P = win ? path.win32 : path.posix;
+  const own = home ? P.join(home, '.claude') + P.sep : null;
+  const under = (f, dir) => (win ? winKey(f).startsWith(winKey(dir).replace(/\/*$/, '/')) : f.startsWith(dir));
+  const rank = (f) => (!P.isAbsolute(f) ? 0 : own && under(f, own) ? 2 : 1);
+  const short = (f) => (!home ? f : win ? (under(f, home) ? `~${f.slice(home.replace(/[\\/]+$/, '').length).replaceAll('\\', '/')}` : f)
+    : f.startsWith(home + P.sep) ? `~${f.slice(home.length)}` : f);
   return files.map((f, i) => ({ f, i, r: rank(f) })).sort((a, b) => a.r - b.r || a.i - b.i).map(({ f }) => short(f));
 }
 // As many file names as fit in `max` characters (one at least), then how many more there are.
@@ -687,7 +699,7 @@ export function readChatTool({ read }) {
   return sdkTool(READ_CHAT, sdk, zod.z, read);
 }
 
-/** The in-process MCP server that carries read_chat in a Claude chat. One per Claude Code process. */
-export function createReadChatServer({ read }) {
-  return sdk.createSdkMcpServer({ name: CHATS_SERVER, version: '1.0.0', tools: [readChatTool({ read })] });
+/** The in-process MCP server that carries read_chat in a Claude chat (and `more` tools beside it: message_chat). One per Claude Code process. */
+export function createReadChatServer({ read, more = [] }) {
+  return sdk.createSdkMcpServer({ name: CHATS_SERVER, version: '1.0.0', tools: [readChatTool({ read }), ...more] });
 }

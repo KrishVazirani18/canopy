@@ -10,11 +10,11 @@ import { CODEX_APP_ID, HELPER_APP, PANES, appAccess, createComputerUse, featureO
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'canopy-unit-computer-use-')));
 after(() => fs.rmSync(root, { recursive: true, force: true }));
 
-function make({ home = path.join(root, 'none'), answers = {} } = {}) {
+function make({ home = path.join(root, 'none'), answers = {}, platform = 'darwin' } = {}) {
   const calls = [];
   const opened = [];
   const service = { call: async (method, params) => { calls.push({ method, params }); const a = answers[method]; if (a instanceof Error) throw a; return a === undefined ? { ok: false, message: 'no' } : { ok: true, result: a }; } };
-  const cu = createComputerUse({ service, codexHome: () => home, openExternal: async (url) => { opened.push(url); }, openApp: async (id) => { opened.push(`app:${id}`); }, version: async () => '26.1111' });
+  const cu = createComputerUse({ service, codexHome: () => home, openExternal: async (url) => { opened.push(url); }, openApp: async (id) => { opened.push(`app:${id}`); }, version: async () => '26.1111', platform });
   return { cu, calls, opened };
 }
 
@@ -63,4 +63,14 @@ test('the small readers never throw on what is not there', () => {
   assert.equal(featureOn([{ name: 'other', enabled: true }]), null);
   assert.equal(summary({ installed: true, on: true }).state, 'on');
   assert.equal(summary({ installed: false, on: false }).state, 'off');
+});
+
+test('off a Mac there is no Computer Use to set up: no status (the section is left out), no pane, no Codex app, nothing asked of Codex', async () => {
+  for (const platform of ['win32', 'linux']) {
+    const off = make({ platform, answers: { 'experimentalFeature/list': { data: [{ name: 'computer_use', enabled: true }] }, 'config/read': { config: {} } } });
+    assert.equal(await off.cu.status(), null, platform);
+    assert.deepEqual(await off.cu.openPane('accessibility'), { ok: false });
+    assert.deepEqual(await off.cu.openCodexApp(), { ok: false });
+    assert.deepEqual([off.calls, off.opened], [[], []], platform);
+  }
 });

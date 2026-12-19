@@ -1,6 +1,8 @@
 // Full-width window toolbar: traffic lights + sidebar toggle on the left,
 // the chat title centred over <main>, the panel toggle on the right. Sidebar and content sit below it,
-// so the window buttons never collide with anything.
+// so the window buttons never collide with anything. On Windows the window's buttons are on the right instead
+// (minimise, maximise, close, drawn by Windows: lib/window-controls.ts): the left needs no room, and the right end keeps
+// their width clear.
 // The title box always starts at the rail edge and is shifted on the `translate` property (GPU, no
 // re-layout) by half the sidebar delta, in sync with App's 240ms curtain. The inspector is an overlay,
 // so it never moves the title.
@@ -25,9 +27,9 @@ import { Kbd } from '@/components/ui/kbd';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { ui, useUi } from '@/lib/ui';
 import { cn } from '@/lib/utils';
-import { Spinner } from '@/components/ui/spinner';
 import { SIDEBAR_FULL, SIDEBAR_RAIL } from './sidebar';
 import { projectName } from '@/lib/project-name';
+import { isMac, shortcut } from '@/lib/platform';
 import { ChatUsagePopover } from './usage-popover';
 
 export function TitleBarButton({ label, kbd, active, children, className, ...buttonProps }: React.ComponentPropsWithRef<'button'> & { label: string; kbd?: string; active?: boolean }) {
@@ -137,9 +139,10 @@ function ChatMenu({ title, project, onRename, disabled }: { title: string; proje
   );
 }
 
-/** `naming`: a new chat whose real name hasn't come yet: a spinner stands in for the title (not your long first message). */
+/** `naming`: a new chat whose real name hasn't come yet: a shimmering bar stands in for the title (not your long first message). */
 export function TitleBar({ title, project, onRename, onToggleMulti, naming, projects, actions, terminal }: { actions?: React.ReactNode; title: string; project: string | null; onRename?: (t: string) => void; onToggleMulti?: () => void; naming?: boolean; projects?: ProjectMenu; terminal?: { open: boolean; toggle: () => void } }) {
   const { sidebar, inspector, view, multi: multiOn } = useUi();
+  const mac = isMac();
   const multi = multiOn && view === 'chat';
   const panes = useMultiInfo();
   const [editing, setEditing] = useState(false);
@@ -162,20 +165,24 @@ export function TitleBar({ title, project, onRename, onToggleMulti, naming, proj
   const cancel = () => { editingRef.current = false; setDraft(title); setEditing(false); };
 
   return (
-    <header className="relative flex h-11 shrink-0 items-center border-b bg-sidebar pr-[10px] pl-[84px] [-webkit-app-region:drag]">
+    <header className={cn('relative flex h-11 shrink-0 items-center border-b bg-sidebar [-webkit-app-region:drag]', mac ? 'pr-[10px] pl-[84px]' : 'pr-[calc(var(--window-controls)+10px)] pl-[10px]')}>
       <TitleBarButton label={sidebar ? 'Hide sidebar' : 'Show sidebar'} kbd="⌘B" onClick={() => ui.set({ sidebar: !sidebar })}><PanelLeftIcon className="size-4" /></TitleBarButton>
-      {/* IMPORTANT: this strip must never overlap the sidebar toggle (x 84–112). It inherits the header's
-          window-drag region, and Electron drag regions swallow clicks even with pointer-events:none.
-          Collapsed, it starts at 128 and pads the right by 52 so the title stays centred over <main> (76→W). */}
-      <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center justify-center px-16 text-ui transition-[left,padding] duration-260 ease-pane motion-reduce:transition-none"
-        style={sidebar && !multiOn ? { left: SIDEBAR_FULL } : { left: 128, paddingRight: 64 + (128 - SIDEBAR_RAIL) }}>
+      {/* IMPORTANT: this strip must never overlap the sidebar toggle (x 84–112; 10–38 on Windows). It inherits the
+          header's window-drag region, and Electron drag regions swallow clicks even with pointer-events:none.
+          Collapsed, it starts at 128 and pads the right by 52 so the title stays centred over <main> (76→W).
+          On Windows it ends where the window's buttons begin, so the title is centred over what is left of <main>. */}
+      <div className="pointer-events-none absolute inset-y-0 flex items-center justify-center px-16 text-ui transition-[left,padding] duration-260 ease-pane motion-reduce:transition-none"
+        style={{ right: mac ? 0 : 'var(--window-controls)', ...(sidebar && !multiOn ? { left: SIDEBAR_FULL } : { left: 128, paddingRight: 64 + (128 - SIDEBAR_RAIL) }) }}>
         <div className="pointer-events-auto flex min-w-0 max-w-[calc(100%-188px)] items-center gap-1.5 overflow-clip">
           {/* The project: a menu to switch it when there is one to show (a new chat outside a project offers it too). */}
           {projects && (project || projects.empty) ? <ProjectSwitch name={project ?? 'No project'} menu={projects} />
             : project && <span className="shrink-0 px-1.5 text-muted-foreground">{project}</span>}
           {(project || (projects && projects.empty)) && title && <span className="text-faint">›</span>}
           {naming && !editing ? (
-            <span aria-label="Naming this chat" title="Naming this chat…" className="flex h-7 items-center px-1.5"><Spinner className="size-3.5 text-muted-foreground" /></span>
+            <span role="status" aria-label="Naming this chat" title="Naming this chat…" className="flex h-7 items-center px-1.5">
+              {/* The skeleton's usual fill is lost on the title bar's gray: a touch of the text color instead (light and dark). */}
+              <span className="skeleton-shimmer block h-3 w-36 rounded-full" style={{ backgroundColor: 'color-mix(in oklch, var(--foreground) 9%, transparent)' }} />
+            </span>
           ) : editing ? (
             <input ref={input} value={draft} onChange={(e) => setDraft(e.target.value)} onBlur={commit}
               onKeyDown={(e) => { if (e.key === 'Enter') commit(); if (e.key === 'Escape') cancel(); }}
@@ -192,7 +199,7 @@ export function TitleBar({ title, project, onRename, onToggleMulti, naming, proj
       {/* The side panel is about a chat (Stats, Changes, Terminal): not on Home or in the Playground. */}
       {multi && (
         <button type="button" onClick={() => window.dispatchEvent(new Event('canopy:pane-add'))} disabled={panes.count >= MAX_PANES}
-          title={panes.count >= MAX_PANES ? 'Four panes is the most' : 'Add a pane (⌘D)'}
+          title={panes.count >= MAX_PANES ? 'Four panes is the most' : `Add a pane (${shortcut('⌘D')})`}
           className="relative z-10 mr-1 flex h-7 items-center gap-1 rounded-md px-2 text-small text-muted-foreground hover:bg-sidebar-hover hover:text-foreground disabled:pointer-events-none disabled:opacity-35 [-webkit-app-region:no-drag]">
           <PlusIcon className="size-3.5" />Pane
         </button>
@@ -204,7 +211,7 @@ export function TitleBar({ title, project, onRename, onToggleMulti, naming, proj
       {view === 'chat' && terminal && <TitleBarButton id="project-terminal-toggle" label={terminal.open ? 'Hide terminal' : 'Open terminal'} kbd="⌘J"
         active={terminal.open} aria-expanded={terminal.open} className="aria-expanded:bg-sidebar-hover" onClick={terminal.toggle}><SquareTerminalIcon className="size-4" /></TitleBarButton>}
       {view === 'home' && multiOn && onToggleMulti && (
-        <button type="button" onClick={onToggleMulti} title="Back to panes (⌘⇧M)"
+        <button type="button" onClick={onToggleMulti} title={`Back to panes (${shortcut('⌘⇧M')})`}
           className="relative z-10 flex h-7 items-center gap-1.5 rounded-md px-2 text-ui text-muted-foreground hover:bg-sidebar-hover hover:text-foreground [-webkit-app-region:no-drag]">
           <LayoutGridIcon className="size-4" />Back to panes
         </button>

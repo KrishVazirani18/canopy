@@ -29,7 +29,9 @@ export function plainOutput(raw: string): string {
 const fenceFor = (text: string) => '`'.repeat(Math.max(3, ...[...text.matchAll(/`{3,}/g)].map((m) => m[0].length + 1)));
 
 /** The message Claude gets when a run ends by itself. `exitCode` null: it ended on a signal. */
-export function runReport(code: string, exitCode: number | null, raw: string): string {
+/** `fence`: the language the command is fenced in, its shell's: 'sh' (every block on a Mac), or on Windows
+ *  'powershell' or 'cmd' for a block that ran there, so Claude reads it as what it was. */
+export function runReport(code: string, exitCode: number | null, raw: string, fence: 'sh' | 'powershell' | 'cmd' = 'sh'): string {
   const out = plainOutput(raw);
   let lines = out ? out.split('\n') : [];
   const cut = lines.length > MAX_LINES;
@@ -39,7 +41,7 @@ export function runReport(code: string, exitCode: number | null, raw: string): s
   const how = exitCode === null ? 'it ended on a signal' : `exit code ${exitCode}`;
   const cmd = code.replace(/\s+$/, '');
   const c = fenceFor(cmd);
-  const parts = [`${RUN_LEAD} (${how}):`, '', `${c}sh`, cmd, c, ''];
+  const parts = [`${RUN_LEAD} (${how}):`, '', `${c}${fence}`, cmd, c, ''];
   if (!shown) parts.push('It printed nothing.');
   else {
     const f = fenceFor(shown);
@@ -53,7 +55,7 @@ export type RunReport = { code: string; exitCode: number | null; output: string 
 /** The parts of a run report, or null when the message is not one. */
 export function parseRunReport(text: string): RunReport | null {
   if (!text.startsWith(RUN_LEAD)) return null;
-  const head = /^I ran this in Canopy's terminal \((?:exit code (-?\d+)|it ended on a signal)\):\n\n(`{3,})sh\n([\s\S]*?)\n\2\n/.exec(text);
+  const head = /^I ran this in Canopy's terminal \((?:exit code (-?\d+)|it ended on a signal)\):\n\n(`{3,})(?:sh|powershell|cmd)\n([\s\S]*?)\n\2\n/.exec(text);
   if (!head) return null;
   const rest = text.slice(head[0].length);
   const out = /\n(`{3,})text\n([\s\S]*)\n\1\s*$/.exec(rest);

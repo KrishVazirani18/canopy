@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
-import { core, isHostVar } from '../helpers.mjs';
+import { core, isHostVar, joinPath, shTool } from '../helpers.mjs';
 
 const E = await core('env.mjs');
 const missing = E.__missing ? `env.mjs: ${E.__missing}` : false;
@@ -18,12 +18,9 @@ after(() => fs.rmSync(root, { recursive: true, force: true }));
 
 let seq = 0;
 const dir = (name = `d${++seq}`) => { const d = path.join(root, name); fs.mkdirSync(d, { recursive: true }); return d; };
-function script(file, body, mode = 0o755) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, `#!/bin/sh\n${body}\n`);
-  fs.chmodSync(file, mode);
-  return file;
-}
+// A stand-in `claude`: on Windows, a .cmd launcher of the script (see helpers.mjs shTool).
+const script = shTool;
+const WIN = process.platform === 'win32';
 
 const AGENT_VARS = {
   CLAUDECODE: '1', CLAUDE_PID: '123', CLAUDE_EFFORT: 'high', CLAUDE_PLUGIN_DATA: '/x', CLAUDE_AGENT_SDK_VERSION: '0.3.0',
@@ -62,7 +59,7 @@ test("the test helpers' own scrub agrees with core on agent variables", { skip: 
 });
 
 test('minimalEnv keeps only what a helper command needs', { skip: need('minimalEnv') }, () => {
-  const out = E.minimalEnv({ ...USER_VARS, USER: 'someone', TMPDIR: '/tmp/x', LC_ALL: 'C', SECRET_TOKEN: 'nope' });
+  const out = E.minimalEnv({ ...USER_VARS, USER: 'someone', TMPDIR: '/tmp/x', LC_ALL: 'C', SECRET_TOKEN: 'nope' }, 'darwin');
   assert.deepEqual(Object.keys(out).sort(), ['HOME', 'LANG', 'LC_ALL', 'PATH', 'TMPDIR', 'USER']);
   assert.ok(E.minimalEnv({}).PATH, 'a PATH is always present');
 });
@@ -92,8 +89,8 @@ test('loadShellEnv never hands a session the host agent variables', { skip: need
     assert.ok(r.env && typeof r.env === 'object');
     for (const k of Object.keys(AGENT_VARS)) assert.ok(!(k in r.env), `${k} leaked into the session environment`);
     assert.ok(!('ELECTRON_RUN_AS_NODE' in r.env) && !('CANOPY_DEV' in r.env));
-    assert.ok(r.env.PATH.split(':').includes('/usr/bin'));
-    assert.ok(r.env.PATH.split(':').includes(path.join(os.homedir(), '.local/bin')), 'the fallback PATH entries are appended');
+    if (!WIN) assert.ok(r.env.PATH.split(':').includes('/usr/bin'));
+    assert.ok(r.env.PATH.split(path.delimiter).includes(path.join(os.homedir(), '.local', 'bin')), 'the fallback PATH entries are appended');
     assert.ok(r.env.HOME);
     for (const k of ['DISABLE_AUTO_UPDATE', 'ZSH_TMUX_AUTOSTART', 'ZSH_TMUX_AUTOSTARTED']) if (!(k in saved) && process.env[k] === undefined) assert.ok(!(k in r.env), `${k} is a probe helper, not the user's`);
     const again = await E.loadShellEnv();
@@ -104,6 +101,32 @@ test('loadShellEnv never hands a session the host agent variables', { skip: need
     for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
     await E.loadShellEnv({ force: true }).catch(() => {});
   }
+});
+
+test('on Windows no shell is run: the app\'s own environment, the registry\'s newer PATH after it, under the one name PATH', { skip: need('windowsEnv') }, async () => {
+  const base = { Path: 'C:\\Windows\\System32;C:\\Tools', USERPROFILE: 'C:\\Users\\me', APPDATA: 'C:\\Users\\me\\AppData\\Roaming', SystemRoot: 'C:\\Windows', ANTHROPIC_API_KEY: 'sk-kept' };
+  const r = await E.windowsEnv(base, { registry: async () => ['c:\\windows\\system32', 'C:\\Users\\me\\.local\\bin', 'C:\\Program Files\\Git\\cmd'], home: 'C:\\Users\\me' });
+  assert.equal(r.shellOk, true);
+  assert.equal(r.reason, null);
+  assert.ok(!('Path' in r.env), 'one PATH');
+  assert.deepEqual(r.env.PATH.split(';'), ['C:\\Windows\\System32', 'C:\\Tools', 'C:\\Users\\me\\.local\\bin', 'C:\\Program Files\\Git\\cmd', 'C:\\Users\\me\\AppData\\Roaming\\npm'],
+    'this process\'s PATH first, then what an installer added since, then where Claude Code and npm put tools');
+  assert.equal(r.env.ANTHROPIC_API_KEY, 'sk-kept');
+  assert.equal(r.env.HOME, 'C:\\Users\\me');
+  assert.equal(r.env.LANG, 'C.UTF-8');
+  assert.ok(!('SHELL' in r.env), 'SHELL would tell Claude Code which shell to run its commands in');
+  assert.match(r.shell, /(pwsh|powershell)\.exe$/i);
+  const broken = await E.windowsEnv(base, { registry: async () => { throw new Error('no reg'); } });
+  assert.ok(broken.env.PATH.startsWith('C:\\Windows\\System32;C:\\Tools'), 'an unreadable registry leaves the app\'s PATH');
+});
+
+test('minimalEnv on Windows keeps what a program cannot start without, and no secret', { skip: need('minimalEnv') }, () => {
+  const out = E.minimalEnv({ Path: 'C:\\Windows', SystemRoot: 'C:\\Windows', COMSPEC: 'C:\\Windows\\System32\\cmd.exe', USERPROFILE: 'C:\\Users\\me', ANTHROPIC_API_KEY: 'nope' }, 'win32');
+  assert.equal(out.PATH, 'C:\\Windows');
+  assert.equal(out.ComSpec, 'C:\\Windows\\System32\\cmd.exe');
+  assert.equal(out.SystemRoot, 'C:\\Windows');
+  assert.ok(!('ANTHROPIC_API_KEY' in out));
+  assert.equal(E.minimalEnv({}, 'win32').PATH, 'C:\\Windows\\System32;C:\\Windows');
 });
 
 // ---- finding claude ----
@@ -119,10 +142,13 @@ test('findClaude honours the override, then PATH, and skips unsafe candidates', 
   const found = async (env) => { const p = await E.findClaude(env); return p ? real(p) : p; };
 
   assert.equal(await found({ CANOPY_CLAUDE_PATH: good, PATH: path.dirname(viaPath) }), real(good));
-  assert.equal(await found({ PATH: `${path.dirname(viaPath)}:/usr/bin` }), real(viaPath));
-  assert.equal(await found({ CANOPY_CLAUDE_PATH: worldWritable, PATH: path.dirname(viaPath) }), real(viaPath), 'a world-writable binary is refused');
-  assert.equal(await found({ PATH: `${path.dirname(notExecutable)}:${path.dirname(folder)}:${path.dirname(viaPath)}` }), real(viaPath), 'non-executables and folders are skipped');
-  const relative = await found({ PATH: `.:bin:relative/dir:${path.dirname(viaPath)}` });
+  assert.equal(await found({ PATH: joinPath(path.dirname(viaPath), '/usr/bin') }), real(viaPath));
+  // Who may write a file is a Mac check: Windows keeps it in an access list Node cannot read (processes.mjs unsafeMode).
+  if (!WIN) {
+    assert.equal(await found({ CANOPY_CLAUDE_PATH: worldWritable, PATH: path.dirname(viaPath) }), real(viaPath), 'a world-writable binary is refused');
+    assert.equal(await found({ PATH: joinPath(path.dirname(notExecutable), path.dirname(folder), path.dirname(viaPath)) }), real(viaPath), 'non-executables and folders are skipped');
+  } else assert.equal(await found({ PATH: joinPath(path.dirname(folder), path.dirname(viaPath)) }), real(viaPath), 'folders are skipped');
+  const relative = await found({ PATH: joinPath('.', 'bin', 'relative/dir', path.dirname(viaPath)) });
   assert.equal(relative, real(viaPath), 'relative PATH entries are ignored');
   for (const junk of [undefined, null, {}, { PATH: 7 }]) await assert.doesNotReject(E.findClaude(junk));
 });
@@ -196,7 +222,7 @@ test('configHome: the folder for an environment, and for the one sessions run in
     if (expected === path.join(root, 'from-the-shell')) {
       const { lastActive } = await import('../../../last-active.mjs');
       const { chatTotals } = await import('../../../chat-totals.mjs');
-      const project = '/Users/someone/app';
+      const project = WIN ? 'C:\\Users\\someone\\app' : '/Users/someone/app'; // a full path the platform's own way
       const folder = path.join(expected, 'projects', project.replace(/[^a-zA-Z0-9]/g, '-'));
       fs.mkdirSync(folder, { recursive: true });
       fs.writeFileSync(path.join(folder, 'chat-1.jsonl'), [

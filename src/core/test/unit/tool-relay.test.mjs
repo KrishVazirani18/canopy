@@ -8,10 +8,15 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { after, afterEach, test } from 'node:test';
-import { core, sleep } from '../helpers.mjs';
+import { core, sleep, onlyOn } from '../helpers.mjs';
 
 const [RL, T] = await Promise.all(['tool-relay.mjs', 'tool-registry.mjs'].map((f) => core(f)));
 const missing = [RL, T].find((m) => m.__missing)?.__missing ?? (RL.RELAY_MISSING ? `the relay cannot load: ${RL.RELAY_MISSING}` : false);
+
+// On Windows the relay listens on a named pipe (relayPipe), not on a file: there is no folder, mode or length to check.
+const WIN = process.platform === 'win32';
+// A named pipe on Windows is not a file: there is no folder to fall back from, nor one for the system to sweep.
+const NO_PIPE_FOLDER = onlyOn('darwin');
 
 // A short name, and not the real path behind /var: a socket's path has to fit in 103 bytes.
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'canopy-rl-'));
@@ -87,22 +92,46 @@ test('the socket is in a folder of its own that only this user can open, from th
   const a = await r.connect({ tools: [tool('echo')], call: (t, args) => t.run(args) });
   const file = r.socketPath;
   assert.equal(a.server.env.CANOPY_TOOLS_SOCKET, file);
-  assert.equal(path.basename(file), 's');
-  assert.equal(path.dirname(path.dirname(file)), root);
-  assert.ok(Buffer.byteLength(file) <= 103, 'short enough for a socket path on macOS');
-  const dir = fs.statSync(path.dirname(file));
-  assert.equal(dir.mode & 0o777, 0o700, 'the folder is this user\'s alone');
-  const sock = fs.statSync(file);
-  assert.ok(sock.isSocket());
-  assert.equal(sock.mode & 0o077, 0, 'and so is the socket');
+  if (WIN) {
+    assert.match(file, /^\\\\\.\\pipe\\canopy-tools-[0-9a-f]{32}$/, 'a named pipe nobody can guess the name of');
+    assert.deepEqual(fs.readdirSync(root).filter((n) => n.startsWith('canopy-tools-')), [], 'and nothing on disk');
+  } else {
+    assert.equal(path.basename(file), 's');
+    assert.equal(path.dirname(path.dirname(file)), root);
+    assert.ok(Buffer.byteLength(file) <= 103, 'short enough for a socket path on macOS');
+    const dir = fs.statSync(path.dirname(file));
+    assert.equal(dir.mode & 0o777, 0o700, 'the folder is this user\'s alone');
+    const sock = fs.statSync(file);
+    assert.ok(sock.isSocket());
+    assert.equal(sock.mode & 0o077, 0, 'and so is the socket');
+  }
   const b = await r.connect({ tools: [tool('echo')], call: (t, args) => t.run(args) });
   assert.equal(b.server.env.CANOPY_TOOLS_SOCKET, file, 'every chat shares the one socket');
   assert.notEqual(a.token, b.token, 'and has a token of its own');
   assert.match(a.token, /^[0-9a-f]{64}$/);
-  assert.equal(fs.readdirSync(root).filter((n) => n.startsWith('canopy-tools-')).length, 1);
+  if (!WIN) assert.equal(fs.readdirSync(root).filter((n) => n.startsWith('canopy-tools-')).length, 1);
 });
 
-test('a temp folder too deep for a socket path gives way to /tmp', { skip: missing }, async () => {
+test('on Windows the relay is a named pipe with a name of its own each time, and the helper reaches it the same way', { skip: missing }, async () => {
+  // The pipe's name, on any computer: Windows' pipe namespace and 16 random bytes.
+  assert.equal(RL.relayPipe('ab12'), '\\\\.\\pipe\\canopy-tools-ab12');
+  assert.match(RL.relayPipe(), /^\\\\\.\\pipe\\canopy-tools-[0-9a-f]{32}$/);
+  assert.notEqual(RL.relayPipe(), RL.relayPipe());
+  // A relay told it is on Windows makes no folder and never looks for its socket on disk. It is only started where
+  // a pipe can be listened on: elsewhere that name would be a file in the working folder.
+  if (!WIN) return;
+  const { r } = relay({ platform: 'win32' });
+  const link = await r.connect({ tools: [tool('echo')], call: (t, args) => t.run(args) });
+  assert.equal(link.server.env.CANOPY_TOOLS_SOCKET, r.socketPath);
+  assert.ok(r.socketPath.startsWith('\\\\.\\pipe\\'));
+  assert.equal(r.dir, null);
+  const again = await r.connect({ tools: [tool('echo')], call: (t, args) => t.run(args) });
+  assert.equal(again.server.env.CANOPY_TOOLS_SOCKET, link.server.env.CANOPY_TOOLS_SOCKET, 'a pipe is never swept, so it is never opened anew');
+  const h = helper(link.server);
+  assert.deepEqual((await h.ask(1, 'tools/call', { name: 'echo', arguments: { text: 'hi' } })).result, text('echo: {"text":"hi"}'));
+});
+
+test('a temp folder too deep for a socket path gives way to /tmp', { skip: missing || NO_PIPE_FOLDER }, async () => {
   const deep = path.join(root, 'd'.repeat(90));
   fs.mkdirSync(deep);
   const { r } = relay({ tmpdir: deep });
@@ -267,7 +296,7 @@ test('letting a process go ends its token at once: its calls stop, its connectio
   assert.match((await b.line((m) => m.id === 1)).result.content[0].text, /still here/);
 });
 
-test('a socket swept from the temp folder is opened anew: connected helpers carry on, and every token stays good', { skip: missing }, async () => {
+test('a socket swept from the temp folder is opened anew: connected helpers carry on, and every token stays good', { skip: missing || NO_PIPE_FOLDER }, async () => {
   const { r, logs } = relay();
   const before = await r.connect({ tools: [tool('echo')], call: (t, args) => t.run(args) });
   const first = r.socketPath;
@@ -296,8 +325,10 @@ test('closing the relay removes the socket and its folder, and nothing can be li
   const exits = process.listenerCount('exit');
   await r.close();
   await c.gone();
-  assert.equal(fs.existsSync(file), false);
-  assert.equal(fs.existsSync(path.dirname(file)), false);
+  if (!WIN) {
+    assert.equal(fs.existsSync(file), false);
+    assert.equal(fs.existsSync(path.dirname(file)), false);
+  }
   assert.equal(r.socketPath, null);
   assert.equal(process.listenerCount('exit'), exits - 1, 'its clean-up at exit is taken off again');
   assert.equal(await r.connect({ tools: [tool('echo')], call: async () => text('x') }), null);
@@ -308,7 +339,8 @@ test('closing the relay removes the socket and its folder, and nothing can be li
   // A relay that never listened leaves nothing, and one that cannot listen says so and gives no link.
   const idle = relay();
   await idle.r.close();
-  const broken = relay({ tmpdir: path.join(root, 'not-there'), limits: { maxPath: 4000 } });
+  // (A folder that is missing is what fails here, so this relay keeps to the socket in a folder on Windows too.)
+  const broken = relay({ platform: 'darwin', tmpdir: path.join(root, 'not-there'), limits: { maxPath: 4000 } });
   assert.equal(await broken.r.connect({ tools: [], call: async () => text('x') }), null);
   assert.ok(broken.logs.some((l) => l.level === 'warn' && /could not start/.test(l.msg)));
 
@@ -317,7 +349,8 @@ test('closing the relay removes the socket and its folder, and nothing can be li
   await crashed.r.connect({ tools: [], call: async () => text('x') });
   const left = crashed.r.socketPath;
   crashed.r.onExit();
-  assert.equal(fs.existsSync(path.dirname(left)), false);
+  if (!WIN) assert.equal(fs.existsSync(path.dirname(left)), false);
+  assert.equal(crashed.r.socketPath, null);
 });
 
 // ---- the helper, as an agent sees it ----

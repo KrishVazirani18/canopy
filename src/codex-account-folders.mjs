@@ -20,13 +20,19 @@
 //  - One sign-in at a time. A cancelled or failed sign-in leaves nothing behind: no folder, no row.
 //  - Removing signs that folder out through Codex, then clears it; the links to the chats stay while a chat is filed
 //    under the folder (codex-account-home.mjs `remove`).
-//  - Switching between plan logins is the user's own choice, for new chats; nothing here chooses one.
+//  - Switching between logins is the user's own choice; nothing here chooses one.
+//
+// A pasted OpenAI key gets a folder too (`keyDir`, `guardKey`, `dropKey`), made the same way, with the key kept in
+// it as Codex's own API-key login file. That file is written from the Keychain before every launch on the key (a
+// replaced key is the one the next process gets) and taken away first when the key is removed. So a key's chats run
+// on Codex's own OpenAI provider, as every login's do, and move freely between a key and a plan.
 //
 // Contract: nothing exported throws, except `guard`, which throws `refuse(...)` on purpose. Async methods resolve.
+import { renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { refuse } from './core/accounts.mjs';
-import { describeAccount, isFolderLogin, sameLogin } from './core/accounts-codex.mjs';
+import { describeAccount, isFolderLogin, isPastedKey, sameLogin } from './core/accounts-codex.mjs';
 import { signInAddress } from './core/accounts-codex-login.mjs';
 import { create, databases, relink, remove as removeHome } from './codex-account-home.mjs';
 
@@ -101,6 +107,58 @@ export class CodexAccountFolders {
       throw refuse('account-missing', `The folder for ${name} could not be put in order.`);
     }
     return { codexHome: this.baseHome };
+  }
+
+  /** Where a pasted key's folder is: beside the logins' folders, named after the key's account. Nothing is made or read. */
+  keyDir(account) {
+    const root = this.root();
+    const tail = String(account?.id ?? '').replace(/^codex-/, '').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 40);
+    return root && isPastedKey(account) && tail.length >= 4 ? path.join(root, `codex-${tail}`) : null;
+  }
+
+  /**
+   * Before every launch on a pasted key (the registry's Codex engine calls this, with the key just read from the
+   * Keychain): make or put in order the key's folder, and write the key into it as Codex's API-key login. Synchronous.
+   * @returns {{ codexHome: string, dir: string }} the user's own Codex folder (for the chat index) and the key's
+   * @throws `refuse(...)` when the folder cannot be launched on. Never hands back a place it is unsure of.
+   */
+  guardKey(account, key) {
+    const name = account?.label || 'This key';
+    if (!isPastedKey(account) || typeof key !== 'string' || !key) throw refuse('account-unsupported', `${name} is not an account Codex can be started on.`);
+    if (!this.baseHome) { this.learnHome(); throw refuse('no-env', 'Canopy is still checking where Codex keeps your chats. Try again in a moment.', { recoverable: true }); }
+    const root = this.root();
+    const dir = this.keyDir(account);
+    if (!root || !dir) throw refuse('account-missing', `The folder for ${name} is missing.`);
+    if (databases(dir).length) throw refuse('account-broken', `${name} kept a separate list of chats. Remove it and add the key again.`);
+    const r = create({ dir, root, baseHome: this.baseHome });
+    if (!r?.ok) {
+      if (r?.code === 'forked') throw refuse('account-broken', `${name} kept a separate list of chats. Remove it and add the key again.`);
+      throw refuse('account-missing', `The folder for ${name} could not be put in order.`);
+    }
+    if (!writeKey(dir, key)) throw refuse('account-missing', `Canopy couldn’t put the key for ${name} where Codex reads it.`);
+    return { codexHome: this.baseHome, dir };
+  }
+
+  /**
+   * A pasted key was removed: its login file goes at once, then the folder, except for the links to the chats while
+   * a chat is filed under it (as `remove` does for a login). Resolves; never rejects.
+   */
+  async dropKey(account) {
+    const dir = this.keyDir(account);
+    if (!dir) return { ok: false };
+    try { unlinkSync(path.join(dir, KEY_FILE)); } catch { /* not there */ }
+    await this.learnHome();
+    try {
+      const r = await removeHome({
+        dir, root: this.root(), baseHome: this.baseHome ?? undefined,
+        referenced: async () => {
+          if (!this.own?.filedUnder) return null;
+          const f = await this.own.filedUnder(dir);
+          return f?.ok ? (f.found || !f.complete) : null;
+        },
+      });
+      return { ok: !!r?.ok };
+    } catch { return { ok: false }; }
   }
 
   /** How a login in a folder of its own is doing: Codex is asked, for that very folder. */
@@ -281,3 +339,22 @@ export function registerCodexFolders(handle, { send, ...host } = {}) {
   return folders;
 }
 
+// Codex's own API-key login file, in a key's folder (KEY_FILE), in the shape Codex writes for an API key: written
+// whole (a new file, then renamed over the old, so a Codex reading it never sees half), readable by the user alone.
+// Never read: it is written from the Keychain before every launch. True once the folder holds this key.
+// The one place Canopy writes where a tool keeps a login, and only into a folder of Canopy's own, with a key the user
+// pasted into Canopy (accounts-claude.test.mjs scans for any other).
+const KEY_FILE = 'auth.json';
+function writeKey(dir, key) {
+  const file = path.join(dir, KEY_FILE);
+  const text = `${JSON.stringify({ auth_mode: 'apikey', OPENAI_API_KEY: key, tokens: null, last_refresh: null }, null, 2)}\n`;
+  const tmp = `${file}.${randomBytes(4).toString('hex')}.tmp`;
+  try {
+    writeFileSync(tmp, text, { mode: 0o600, flag: 'wx' });
+    renameSync(tmp, file);
+    return true;
+  } catch {
+    try { unlinkSync(tmp); } catch { /* never made */ }
+    return false;
+  }
+}

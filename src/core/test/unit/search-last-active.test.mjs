@@ -3,11 +3,11 @@
 // and last-active.mjs (bounded LRU maps, unified prompt/reply tail scan + in-flight deduplication, adaptive 32 KiB tail read).
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { open, readdir, readFile, stat } from 'node:fs/promises';
+import { open, readdir, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
-import { createChatSearch, IDLE_EVICT_MS, MAX_CACHE_BYTES, MAX_CACHE_FILES, searchChats } from '../../../chat-search.mjs';
+import { createChatSearch, IDLE_EVICT_MS, MAX_CACHE_BYTES, MAX_CACHE_FILES, readLines, searchChats } from '../../../chat-search.mjs';
 import { createTailReaders, lastActive, lastPrompt, lastReply, MAX_CACHE_ENTRIES, previewOf, SMALL_TAIL_BYTES, TAIL_BYTES } from '../../../last-active.mjs';
 
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'canopy-unit-search-tail-')));
@@ -63,7 +63,7 @@ test('chat-search exports sane production bounds and pre-stores lowercased text 
   let reads = 0;
   let readdirs = 0;
   const searcher = createChatSearch({
-    readFileFn: async (f, enc) => { reads++; return readFile(f, enc); },
+    readLinesFn: (f) => { reads++; return readLines(f); },
     readdirFn: async (d) => { readdirs++; return readdir(d); },
   });
 
@@ -106,9 +106,9 @@ test('chat-search bounds cache by BOTH maxEntries (LRU order) and maxBytes budge
     maxEntries: 3,
     maxBytes: 1024 * 1024,
     idleMs: 35,
-    readFileFn: async (f, enc) => {
+    readLinesFn: (f) => {
       readCounts.set(f, (readCounts.get(f) ?? 0) + 1);
-      return readFile(f, enc);
+      return readLines(f);
     },
     setTimer: (fn, ms) => {
       const t = setTimeout(fn, ms);
@@ -170,10 +170,10 @@ test('chat-search batches stat() in bounded parallel chunks, yields via setImmed
       }
       return stat(target, opts);
     },
-    readFileFn: async (target, enc) => {
+    readLinesFn: async function* (target) {
       readCalls++;
       await new Promise((r) => setTimeout(r, 4));
-      return readFile(target, enc);
+      yield* readLines(target);
     },
   });
 

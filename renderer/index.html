@@ -120,6 +120,12 @@
         transition.finished.finally(() => { activeReveal = null; });
       };
       document.documentElement.dataset.style = 'notebook';
+      // Which computer this is, passed in the address by src/main.mjs (?platform=, like ?vibrancy=1 below): the title bar
+      // keeps room for the window's own buttons on the side that system puts them, and shortcuts are written its way
+      // (renderer/src/lib/platform.ts). A window loaded without it (the separate Home window) goes by the browser's word.
+      const askedPlatform = new URLSearchParams(location.search).get('platform');
+      root.dataset.platform = ['darwin', 'win32', 'linux'].includes(askedPlatform) ? askedPlatform
+        : /Windows/.test(navigator.userAgent) ? 'win32' : /Mac/.test(navigator.userAgent) ? 'darwin' : 'linux';
       // Set by the main process on macOS, where the window is an NSVisualEffectView (see src/main.mjs).
       // During the new look's intro the sidebar stays solid, so the old look is captured whole and nothing of the
       // new one shows through it before the spread reaches it.

@@ -34,6 +34,9 @@
 //    several undos are one line naming all their files.
 //  - Notes live with the chat's session, in memory. A chat that is closed forgets them.
 import { stripHandoff } from './handoff.mjs';
+import { fromFolder } from './path-keys.mjs';
+
+export { fromFolder };
 
 export const NOTE_OPEN = '<canopy_note>';
 const NOTE_CLOSE = '</canopy_note>';
@@ -107,11 +110,11 @@ export function stripLeads(text) {
 
 // ---- the words ----
 
-const shown = (file, cwd) => cut(defuse(oneLine(cwd && file.startsWith(`${cwd}/`) ? file.slice(cwd.length + 1) : file)), PATH_CAP);
+const shown = (file, cwd, platform) => cut(defuse(oneLine(fromFolder(file, cwd, platform))), PATH_CAP);
 
 // "a.ts", "a.ts and b.ts", "a.ts, b.ts and c.ts", "a.ts, b.ts, c.ts, d.ts and 3 more files".
-function named(files, cwd) {
-  const names = files.slice(0, FILES_NAMED).map((f) => shown(f, cwd));
+function named(files, cwd, platform) {
+  const names = files.slice(0, FILES_NAMED).map((f) => shown(f, cwd, platform));
   const more = files.length - names.length;
   if (more > 0) return `${names.join(', ')} and ${more} more file${more === 1 ? '' : 's'}`;
   return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0];
@@ -120,12 +123,12 @@ function named(files, cwd) {
 /**
  * One note as the line the model reads, or null for a note that says nothing.
  * @param {object} note
- * @param {{ cwd?: string | null }} [about] the chat's folder: files inside it are named from there
+ * @param {{ cwd?: string | null, platform?: string }} [about] the chat's folder: files inside it are named from there
  */
-export function noteLine(note, { cwd = null } = {}) {
+export function noteLine(note, { cwd = null, platform = process.platform } = {}) {
   const n = clean(note);
   if (!n) return null;
-  const files = n.files?.length ? named(n.files, typeof cwd === 'string' && cwd ? cwd.replace(/\/+$/, '') : null) : null;
+  const files = n.files?.length ? named(n.files, typeof cwd === 'string' && cwd ? cwd.replace(/\/+$/, '') : null, platform) : null;
   switch (n.kind) {
     case 'undo':
       return `The user undid ${files ? `your changes to ${files}` : 'your latest file changes'}. Don't redo them unless the user asks.`;

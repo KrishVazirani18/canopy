@@ -26,9 +26,10 @@ registerHooks({
   },
 });
 
-// The bridge to main, as a stand-in: every call is recorded.
+// The bridge to main, as a stand-in: every call is recorded. (The main screen's calls end with the chat they are for;
+// a store that never opened one names none, and that empty last argument is left off here.)
 const calls = [];
-const record = (name, reply) => (...args) => { calls.push([name, ...args]); return Promise.resolve(reply); };
+const record = (name, reply) => (...args) => { while (args.length && args.at(-1) === undefined) args.pop(); calls.push([name, ...args]); return Promise.resolve(reply); };
 const canopy = {
   send: record('send', { ok: true }), respond: record('respond', { ok: true }), set: record('set', { ok: true }),
   interrupt: () => Promise.resolve(), context: () => Promise.resolve(null),

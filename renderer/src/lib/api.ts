@@ -3,6 +3,7 @@
 import type { Engine, Maker } from './engine-registry';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type StorageProblem = { kind: 'unreadable' | 'damaged' | 'unsaved'; message: string; canStartFresh?: boolean };
 export type CanopyEvent = { kind: string; [key: string]: any };
 
 export type AgentStep = { id: string; text: string; at: number | null };
@@ -18,7 +19,9 @@ export type ByEngine<T> = Partial<Record<Engine, T>>;
  *  `engine` is only on chats that run on an engine other than Claude Code; Claude's rows have none. */
 export type SessionSummary = { id: string; title: string; updated: number; branch: string | null; cwd: string | null; preview?: string | null; named?: boolean; engine?: Exclude<Engine, 'claude'>;
   /** A chat from the Codex app that belongs to no project. It is listed under Chats (`cwd` is Canopy's own no-project folder); main runs it in its own folder. */
-  loose?: boolean; imported?: boolean };
+  loose?: boolean; imported?: boolean;
+  /** Older provider sessions that belong to this row after a model switch. */
+  previousIds?: string[] };
 /** What an open can ask for. `engine` only counts for a new chat (a saved one keeps the engine it started on).
  *  `replaceEmpty` (the main screen) and `replace` (a pane: the sid it held) let go of that chat if it was never used.
  *  `move` (a new chat only): the chat carries on from the chat `from`, which ran on the other maker. The two model
@@ -28,7 +31,7 @@ export type SessionSummary = { id: string; title: string; updated: number; branc
 export type OpenOpts = {
   engine?: Engine; replaceEmpty?: boolean; replace?: string; permissionMode?: string;
   move?: { from: string; fromModel: string; toModel: string; mode?: string };
-  back?: { from: string; fromModel: string; toModel: string; mode?: string };
+  back?: { from: string; fromModel: string; toModel: string; mode?: string; /** The maker picked: main opens nothing of another. */ engine?: Engine };
 };
 /** A model picker row, as Claude Code lists them. `supportsFastMode` is true on the models that have Fast and unset on the rest. */
 export type ClaudeModel = { value: string; displayName?: string; description?: string; resolvedModel?: string; supportsFastMode?: boolean };
@@ -93,6 +96,8 @@ export type UsageCount = {
  *  numbers were read, null when there are none yet. `error`: the last read did not work; what there was is kept. */
 export type UsageSection = {
   engine: Engine; account: Account; shape: 'plan' | 'spend' | 'attention';
+  /** False: not the account new chats use, but one an open chat runs on (a chat keeps the account it started on). */
+  primary?: boolean;
   at: number | null; loading: boolean; error: 'unavailable' | 'unsupported' | 'no-limits' | null;
   plan?: string | null; windows?: UsageWindow[];
   /** Extra usage on a Claude plan. Amounts are in `currency`'s own unit (dollars, not cents), null when not known. */
@@ -197,6 +202,13 @@ export type ImageAttachment = { mediaType: string; data: string; name?: string }
 /** What main holds for a chat's message queue (src/chats.mjs), as of `v`. */
 export type QueueState = { queue: { id: number; text: string; images: ImageAttachment[] }[]; v: number };
 export type QueueReply = Partial<QueueState> & { ok?: boolean; removed?: boolean; moved?: boolean; error?: string };
+/** A message that went back to the message box instead of being sent (queued behind a reply that was stopped, or
+ *  kept from a queue Canopy quit with): its words and images, as they were typed. */
+export type ReturnedMessage = { text: string; images: ImageAttachment[] };
+/** Stop: the reply ended, and what was queued behind it came back (`returned`, oldest first) instead of going out. */
+export type StopReply = Partial<QueueState> & { ok?: boolean; message?: string; error?: string; returned?: ReturnedMessage[] };
+/** A send: `reported` when the engine turned the message down and already said why in the chat. */
+export type SendReply = { ok?: boolean; error?: string; code?: string; reported?: boolean };
 export type ChatPicks = { model?: string; effort?: string; fast?: boolean; ultracode?: boolean };
 export type LiveSession = {
   /** The chat's id in main, and the engine's event count when this snapshot was taken (events up to it are in the snapshot). */
@@ -218,7 +230,8 @@ export type EditReply = { ok?: boolean; id?: string; fresh?: boolean; first?: bo
  *  `{ kind: 'earlier', cursor }`: where the next page begins. A chat that is read whole answers no events. */
 export type EarlierReply = { events?: CanopyEvent[]; error?: string } | null;
 /** The files Claude changed since a message (what "also undo" would put back). */
-export type FileAppsResult = { apps: Record<string, string>; canceled?: boolean } | { error: string };
+/** `system`: whose default the other types keep ('Windows'; left out on a Mac, where it is macOS). */
+export type FileAppsResult = { apps: Record<string, string>; canceled?: boolean; system?: string } | { error: string };
 export type EditPreview = { files: string[]; insertions: number; deletions: number } | null;
 export type Answer =
   | { action: 'allow' | 'always' | 'deny'; message?: string }
@@ -255,7 +268,7 @@ export type UpkeepStatus = {
   fixups: ModelFixup[];
   drift: { label: string; keys: string[]; version: string | null; at: number; count: number }[];
   /** Pushed with a status when something just happened worth telling you about. */
-  note?: { kind: 'updated' | 'repaired'; from: string; to: string } | { kind: 'drift'; label: string } | null;
+  note?: { kind: 'updated' | 'repaired'; from: string; to: string } | { kind: 'fixed'; parts: string[] } | { kind: 'drift'; label: string } | null;
   /** The same status for the user's Codex, with its own `note` (`engineVersion` there is the oldest Codex Canopy
    *  works with). Null without Codex on this Mac. */
   codex?: Omit<UpkeepStatus, 'codex' | 'antigravity'> | null;
@@ -274,6 +287,12 @@ export type UpkeepWhich = 'codex' | 'antigravity';
  *  not change); `downloadUrl` is where a person gets the new one instead.
  *  `failed`: a version that was installed, did not start, and was taken back out.
  *  `note`: pushed with a status when an update was just installed, or was undone because it did not start. */
+/** What a restart would cut off right now, counted by main (src/restart-gate.mjs: pendingWork). `queued`: follow-ups
+ *  not sent yet; a chat's `state` says what it takes: your answer (waiting), time (working), or sending (queued). */
+export type PendingWork = {
+  chats: { sid: string | null; sessionId: string | null; cwd: string | null; title: string; state: 'working' | 'waiting' | 'queued'; helpers: number; queued: number }[];
+  working: number; waiting: number; queued: number; helpers: number; count: number;
+};
 export type AppUpdateStatus = {
   supported: boolean; off: 'source' | 'automated' | 'platform' | null; current: string; auto: boolean;
   state: 'idle' | 'checking' | 'downloading' | 'installing'; progress: number | null;
@@ -282,6 +301,8 @@ export type AppUpdateStatus = {
   error: string | null; failed: string | null; canInstall: boolean;
   lastCheck: { at: number; result: 'current' | 'available' | 'failed' } | null;
   downloadUrl: string | null;
+  /** Which computer this is ('darwin' or 'win32'): which words say what to do. Missing from an older main: the Mac. */
+  platform?: 'darwin' | 'win32';
   /** The release notes of the version on offer ("What's new"); null when none is. */
   notesUrl?: string | null;
   note?: { kind: 'updated' | 'rolled-back'; version: string } | null;
@@ -346,9 +367,9 @@ export interface CanopyApi {
   mcpSignIn?(name: string): Promise<{ ok: boolean; authUrl?: string | null; waiting?: boolean; code?: string; message?: string }>;
   gitInfo(cwd: string): Promise<{ branch: string | null; repo?: string | null; remote?: string | null }>;
   reveal(path: string): Promise<unknown>;
-  stopTask?(taskId: string): Promise<{ ok: boolean; message?: string }>;
+  stopTask?(taskId: string, sid?: string | null): Promise<{ ok: boolean; message?: string }>;
   /** /rc: Remote Control for this chat. `url` is the chat's page on claude.ai. */
-  remoteControl?(on: boolean, name?: string): Promise<RemoteControlReply>;
+  remoteControl?(on: boolean, name?: string, sid?: string | null): Promise<RemoteControlReply>;
   chatTotals?(cwd?: string | null, sessionId?: string | null): Promise<{ cost: number; agentCost?: number; workMs: number; linesAdded: number; linesRemoved: number } | null>;
   /** A background agent's steps in words, from its transcript (the agent's id is its task's id). */
   agentSteps?(cwd: string | null, sessionId: string | null, agentId: string, detailId?: string): Promise<AgentActivity | null>;
@@ -379,22 +400,26 @@ export interface CanopyApi {
   /** Every reply says which `engine` the chat really runs on: trust it over what was asked for. */
   open(cwd: string, resume: string | null, opts?: OpenOpts): Promise<{ ok?: boolean; sid?: string; engine?: Engine; accountId?: string | null; reused?: boolean; live?: LiveSession; history?: CanopyEvent[]; defaults?: { mode: string; picks?: ChatPicks }; error?: string;
     /** A Codex chat that another app has open: it is shown, and not started here (lib/held). */
-    held?: import('./held').Held | null }>;
+    held?: import('./held').Held | null;
+    /** Messages queued in this chat that never surely went out (Canopy quit while they waited): back to its message box. */
+    kept?: ReturnedMessage[] }>;
   /** The model picker's rows by maker; `onModelsChanged` says either list changed, so ask again. */
   models?(): Promise<ModelGroups>;
   onModelsChanged?(cb: () => void): Unsub;
   /** `id`: the uuid this message gets in the conversation, so its bubble can be edited later. */
-  send(text: string, images: ImageAttachment[], id?: string): Promise<{ ok?: boolean; error?: string }>;
-  edit?(opts: EditRequest): Promise<EditReply>;
-  editPreview?(messageId: string): Promise<EditPreview | { error: string }>;
-  queue(text: string, images: ImageAttachment[]): Promise<QueueReply>;
-  unqueue(id: number): Promise<QueueReply>;
-  requeue?(id: number, to: number): Promise<QueueReply>;
-  interrupt(): Promise<unknown>;
-  set(key: string, value: unknown): Promise<unknown>;
-  respond(id: number, answer: Answer): Promise<unknown>;
+  // The main screen's calls end with `sid`: the chat its screen was opened on. Main refuses one for a chat that is no
+  // longer the one on screen (`code: 'stale'`) instead of handing it to whichever chat is.
+  send(text: string, images: ImageAttachment[], id?: string, sid?: string | null): Promise<SendReply>;
+  edit?(opts: EditRequest, sid?: string | null): Promise<EditReply>;
+  editPreview?(messageId: string, sid?: string | null): Promise<EditPreview | { error: string }>;
+  queue(text: string, images: ImageAttachment[], sid?: string | null): Promise<QueueReply>;
+  unqueue(id: number, sid?: string | null): Promise<QueueReply>;
+  requeue?(id: number, to: number, sid?: string | null): Promise<QueueReply>;
+  interrupt(sid?: string | null): Promise<StopReply | undefined>;
+  set(key: string, value: unknown, sid?: string | null): Promise<unknown>;
+  respond(id: number, answer: Answer, sid?: string | null): Promise<unknown>;
   /** `limits`: the plan's usage limits, when the chat knows them (an API key has none). */
-  context(): Promise<{ totalTokens: number; maxTokens: number; percentage: number; limits?: import('./store').Limit[] } | null>;
+  context(sid?: string | null): Promise<{ totalTokens: number; maxTokens: number; percentage: number; limits?: import('./store').Limit[] } | null>;
   /** How drawing a widget went (did its scripts run), for the tool call that showed it: the engine tells Claude. */
   widgetReport?(toolUseId: string, report: { errors: string[] }): Promise<unknown>;
   /** A screenshot the look tool took in this chat, by its ref (look-3), for a widget to show; null when it is gone. */
@@ -406,19 +431,31 @@ export interface CanopyApi {
   onChatDone?(cb: (e: { sid?: string }) => void): Unsub;
   onNewChat?(cb: () => void): Unsub;
   onAppError(cb: (msg: string) => void): Unsub;
+  /** The window shows a usable screen: main confirms this Canopy started (and an update that was just installed). */
+  appMounted?(): void;
+  /** Saved settings that could not be read (nothing is saved over them until they read), or a save that has not
+   *  landed yet (tried again by itself). null: all is well. */
+  storage?: {
+    get(): Promise<StorageProblem | null | { error: string }>;
+    retry(): Promise<{ ok: boolean; problem: StorageProblem | null } | { error: string }>;
+    startFresh(): Promise<{ ok: boolean; problem: StorageProblem | null } | { error: string }>;
+    onProblem(cb: (p: StorageProblem | null) => void): Unsub;
+  };
   onDevToggleSidebar?(cb: () => void): Unsub;
   onEngineUpdated?(cb: () => void): Unsub;
   chatsList?(): Promise<unknown[]>;
   /** Codex chats another app has open right now, by chat id (lib/held). */
   heldChats?(): Promise<Record<string, import('./held').Held>>;
   onHeldChats?(cb: (held: Record<string, import('./held').Held>) => void): Unsub;
+  /** The session a move of chat `from` to `engine` goes back to, by the saved links; null: a move starts a new one. */
+  moveTarget?(from: string, engine: Engine): Promise<string | null>;
   searchChats?(query: string): Promise<{ sessionId: string; cwd: string; role: 'you' | 'canopy'; at: number; uuid: string | null; snippet: string; match: { from: number; length: number } }[]>;
   detachHome?(): Promise<{ ok?: boolean; error?: string }>;
   homeList?(): Promise<unknown[]>;
   homeDay?(): Promise<HomeDay>;
   onHomeStatus?(cb: (list: unknown[]) => void): Unsub;
   homeRespond?(sid: string, id: number, answer: { action: string }): Promise<unknown>;
-  homeStop?(sid: string): Promise<{ ok: boolean; message?: string }>;
+  homeStop?(sid: string): Promise<StopReply>;
   homeStopTasks?(sid: string, ids: string[]): Promise<{ ok: boolean; message?: string }>;
   onRestartAsk?(cb: (q: { kind?: 'quit' | 'restart'; busy: number; names?: { title: string; helpers: number; state?: 'working' | 'waiting' }[] }) => void): Unsub;
   onQuitPending?(cb: () => void): Unsub;
@@ -430,8 +467,13 @@ export interface CanopyApi {
   /** Main's word on the Update ready card: an update is ready, and a restart waits for chats to finish. */
   restartState?(): Promise<{ ready: boolean; waiting: boolean } | null>;
   restartCancel?(): void;
+  /** What a restart would cut off, as main counts it (src/restart-gate.mjs): the window never counts for itself. */
+  pendingWork?(): Promise<PendingWork | { error: string }>;
+  onPendingWork?(cb: (p: PendingWork) => void): Unsub;
   /** Tells the window which appearance to use, so native vibrancy matches Canopy's theme, not the OS. */
   setTheme?(pref: 'system' | 'light' | 'dark'): Promise<unknown>;
+  /** Windows: the colours for the window's own minimise, maximise and close buttons (lib/window-controls.ts), as #rrggbb. */
+  setWindowControls?(colors: { color: string; symbol: string; background: string; rest: string }): void;
   /** Usage stats (src/telemetry): counts of what gets used, never content. Main checks every event against the one
    *  list of what may leave the Mac. What comes back is read through lib/telemetry-rules.ts, never trusted as typed. */
   telemetry?: {
@@ -467,7 +509,8 @@ export interface CanopyApi {
     check(): Promise<AppUpdateStatus | { error: string }>;
     download(): Promise<AppUpdateStatus | { error: string }>;
     setAuto(on: boolean): Promise<AppUpdateStatus | { error: string }>;
-    installRequired(): Promise<AppUpdateStatus | { error: string }>;
+    /** `retry`: a person pressed the button (a fresh attempt, even at a version that did not start before). */
+    installRequired(opts?: { retry?: boolean }): Promise<AppUpdateStatus | { error: string }>;
     cancelRequired(): Promise<AppUpdateStatus | { error: string }>;
     onStatus(cb: (s: AppUpdateStatus) => void): Unsub;
   };
@@ -517,7 +560,8 @@ export interface CanopyApi {
   };
   /** Whether the first run (onboarding, then the tour) is behind you. */
   onboarding?: {
-    get(): Promise<{ done: boolean } | { error: string }>;
+    get(): Promise<{ done: boolean; windowsWelcome?: boolean } | { error: string }>;
+    windowsWelcomeDone?(): Promise<void>;
     done(): Promise<{ ok: boolean }>;
   };
   /** Canopy Kit's switch: guidance new chats get for work the user leaves open. */
@@ -529,8 +573,9 @@ export interface CanopyApi {
   memory?: {
     /** `bridge`: a Claude chat is also shown Codex's own memory, and a Codex chat Claude Code's. Off until turned on. */
     get(): Promise<{ on: boolean; bridge?: boolean } | { error: string }>;
-    set(on: boolean): Promise<{ on: boolean; bridge?: boolean } | { error: string }>;
-    bridge?(on: boolean): Promise<{ on: boolean; bridge?: boolean } | { error: string }>;
+    /** `error` beside `on`: the switch could not be saved yet, and says what it means for this run and the next. */
+    set(on: boolean): Promise<{ on: boolean; bridge?: boolean; error?: string } | { error: string }>;
+    bridge?(on: boolean): Promise<{ on: boolean; bridge?: boolean; error?: string } | { error: string }>;
     list(): Promise<{ notes: MemoryNote[]; folder: string } | { error: string }>;
     /** Where one note stands: there, removed (and still restorable), or brought up to date from an earlier wording. */
     state(id: string): Promise<{ note: MemoryNote | null; removed: boolean; previous: boolean } | { error: string }>;
@@ -623,16 +668,18 @@ export interface CanopyApi {
     keepAlive?: boolean;
     open(cwd: string, resume: string | null, opts?: OpenOpts): Promise<{ ok?: boolean; sid?: string; engine?: Engine; accountId?: string | null; reused?: boolean; live?: LiveSession; history?: CanopyEvent[]; defaults?: { mode: string; picks?: ChatPicks }; error?: string;
     /** A Codex chat that another app has open: it is shown, and not started here (lib/held). */
-    held?: import('./held').Held | null }>;
+    held?: import('./held').Held | null;
+    /** Messages queued in this chat that never surely went out (Canopy quit while they waited): back to its message box. */
+    kept?: ReturnedMessage[] }>;
     shown(sids: string[], cached?: string[]): Promise<unknown>;
-    send(sid: string, text: string, images: ImageAttachment[], id?: string): Promise<{ ok?: boolean; error?: string }>;
+    send(sid: string, text: string, images: ImageAttachment[], id?: string): Promise<SendReply>;
     edit?(sid: string, opts: EditRequest): Promise<EditReply>;
     editPreview?(sid: string, messageId: string): Promise<EditPreview | { error: string }>;
     earlier?(sid: string, sessionId: string | null, cwd: string | null, cursor: string): Promise<EarlierReply>;
     queue(sid: string, text: string, images: ImageAttachment[]): Promise<QueueReply>;
     unqueue(sid: string, id: number): Promise<QueueReply>;
     requeue?(sid: string, id: number, to: number): Promise<QueueReply>;
-    interrupt(sid: string): Promise<unknown>;
+    interrupt(sid: string): Promise<StopReply | undefined>;
     set(sid: string, key: string, value: unknown): Promise<unknown>;
     respond(sid: string, id: number, answer: Answer): Promise<unknown>;
     context(sid: string): Promise<{ totalTokens: number; maxTokens: number; percentage: number; limits?: import('./store').Limit[] } | null>;
@@ -658,7 +705,7 @@ export interface CanopyApi {
   };
   /** Run in the chat: a shell block from a reply, in a terminal (src/run-ipc.mjs). Missing before a restart. */
   run?: {
-    start(id: string, opts: { sid: string | null; cwd: string | null; code: string; cols: number; rows: number }): Promise<{ ok?: boolean; error?: string }>;
+    start(id: string, opts: { sid: string | null; cwd: string | null; code: string; cols: number; rows: number; lang?: string }): Promise<{ ok?: boolean; error?: string }>;
     input(id: string, data: string): void;
     resize(id: string, cols: number, rows: number): void;
     stop(id: string): Promise<{ ok: boolean }>;

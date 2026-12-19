@@ -18,6 +18,7 @@ import { api, type EnvInfo } from '@/lib/api';
 import { accountGlance, claudeHeadline, fixupLabel, fixupLine, modelsGlance, newerModels, type ClaudeGlance, type GlanceKey } from '@/lib/claude-settings-words';
 import { updatesGlance } from '@/lib/codex-settings-words';
 import { claudeChatsOnly } from '@/lib/engines';
+import { systemWords } from '@/lib/platform';
 import { store } from '@/lib/store';
 import { setting } from '@/lib/telemetry';
 import { ui } from '@/lib/ui';
@@ -82,7 +83,7 @@ export function ClaudeCode({ env, close, part }: { env: EnvInfo | null; close: (
             {env?.claudePath && <Value text={env.claudePath} shown="Copy" mono={false} />}
           </Row>
           <Row icon={<SettingsIcon />} tint="gray" label="Claude Code settings" detail="Opens /config in the terminal" onClick={() => terminal('/config')} opens="outside" action="Open" />
-          <Row icon={<FolderIcon />} tint="blue" label="Claude Code folder" detail={tilde(env?.claudeDir) || '~/.claude'} onClick={() => { open(env?.claudeDir, 'Claude Code folder', true); }} opens="outside" action="Show in Finder" />
+          <Row icon={<FolderIcon />} tint="blue" label="Claude Code folder" detail={tilde(env?.claudeDir) || '~/.claude'} onClick={() => { open(env?.claudeDir, 'Claude Code folder', true); }} opens="outside" action={systemWords().showInFiles} />
           {drift.length > 0 && (
             <Row icon={<EyeOffIcon />} tint="gray" label="Not shown yet" detail={driftLine('Claude Code', drift.length)} title={driftLine('Claude Code', drift.length)}
               onClick={() => setSkipped((v) => !v)} opens={skipped ? 'less' : 'more'}>

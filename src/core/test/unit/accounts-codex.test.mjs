@@ -2,6 +2,7 @@
 // CodexService.account() gives; no Codex is started.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { CORE, core } from '../helpers.mjs';
@@ -67,7 +68,12 @@ const SECRET = 'sk-proj-NOT-A-REAL-KEY-0123456789abcdefghijklmnopqrstuvwxyz-9zQx
 const PASTED = Object.freeze({ id: 'codex-key-1', engine: 'codex', kind: 'key', keyHint: '9zQx' });
 const PROVIDER = { name: 'OpenAI', base_url: 'https://api.openai.com/v1', env_key: 'CANOPY_OPENAI_API_KEY', wire_api: 'responses', requires_openai_auth: false };
 
-test('the launch recipe: nothing chosen is Codex as it finds itself, and a pasted key rides in one variable of its own process', { skip: missing }, () => {
+// The key's folder must be there: a folder that is gone is never launched on.
+const KEY_DIR = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'canopy-key-'));
+const OWN_HOME = '/Users/someone/.codex';
+const KEY_CONFIG = { cli_auth_credentials_store: 'file', 'model_providers.canopy-openai': PROVIDER };
+
+test('the launch recipe: nothing chosen is Codex as it finds itself, and a pasted key runs in a folder of its own', { skip: missing }, () => {
   // Nothing chosen, and the login Codex holds (a plan, or a key of Codex's own): the base, and nothing else.
   for (const account of [null, undefined, { id: 'codex-default', engine: 'codex', kind: 'plan' }, { id: 'codex-default', engine: 'codex', kind: 'key' }]) {
     const env = X.launchEnv(account, BASE, { key: SECRET });
@@ -76,15 +82,19 @@ test('the launch recipe: nothing chosen is Codex as it finds itself, and a paste
     assert.deepEqual(X.launchConfig(account), {}, 'no setting of Canopy’s');
     assert.equal(X.isPastedKey(account), false);
   }
-  // A pasted key: the base as it is (the user's own variables too), plus the key under Canopy's own name.
-  const env = X.launchEnv(PASTED, BASE, { key: SECRET, name: 'Work key' });
-  assert.deepEqual(env, { ...BASE, CANOPY_OPENAI_API_KEY: SECRET });
+  // A pasted key: its own folder for the login, the user's own for the chat index, and the key under Canopy's own name
+  // (for chats begun on a key before keys had folders).
+  const BARE = { PATH: '/usr/bin:/bin', HOME: '/Users/someone', OPENAI_API_KEY: 'sk-shell' };
+  const env = X.launchEnv(PASTED, BARE, { key: SECRET, name: 'Work key', codexHome: OWN_HOME, dir: KEY_DIR });
+  assert.deepEqual(env, { ...BARE, CODEX_HOME: KEY_DIR, CODEX_SQLITE_HOME: OWN_HOME, CANOPY_OPENAI_API_KEY: SECRET });
   assert.deepEqual([X.KEY_VAR, X.KEY_PROVIDER, X.isPastedKey(PASTED)], ['CANOPY_OPENAI_API_KEY', 'canopy-openai', true]);
   assert.equal(env.OPENAI_API_KEY, 'sk-shell', 'what the shell exports is the user’s, and is left alone');
-  assert.equal(env.CODEX_HOME, BASE.CODEX_HOME, 'Codex’s own folder stays the one it uses: no other is made for the key');
-  // Its settings name a provider that is OpenAI's own API and reads the key from that variable. The key is not in them.
+  // Without its folder, a key is not launched (never on Codex's own login instead).
+  for (const where of [{}, { codexHome: OWN_HOME }, { dir: KEY_DIR }]) assert.throws(() => X.launchEnv(PASTED, BARE, { key: SECRET, ...where }), (err) => err.code === 'account-unsupported');
+  // Its settings keep logins in files, and name the provider old key chats ran on without choosing it. No key in them.
   const config = X.launchConfig(PASTED);
-  assert.deepEqual(config, { 'model_providers.canopy-openai': PROVIDER, model_provider: 'canopy-openai' });
+  assert.deepEqual(config, KEY_CONFIG);
+  assert.ok(!('model_provider' in config), 'new chats run on Codex’s own OpenAI provider');
   assert.ok(!JSON.stringify(config).includes(SECRET) && !JSON.stringify(X.launchConfig({ ...PASTED, key: SECRET })).includes(SECRET));
   // A key that cannot be read never starts Codex on the login it holds instead.
   for (const key of [null, undefined, '', 7]) assert.throws(() => X.launchEnv(PASTED, BASE, { key, name: 'Work key' }), (err) => err.code === 'account-locked' && /Work key/.test(err.message));
@@ -97,10 +107,12 @@ test('the launch recipe: nothing chosen is Codex as it finds itself, and a paste
 });
 
 test('in the registry: a pasted key is listed beside Codex’s login, is launched on its own recipe, and is checked by the host', { skip: missing }, async () => {
-  const checked = [];
+  const checked = [], homed = [];
   const eng = X.codexAccounts({
     account: async () => PLAN, installed: () => true, env: () => BASE,
     checkKey: async (a) => { checked.push(a.id); return { state: 'ok' }; },
+    keyHome: (a, key) => { homed.push([a.id, key === SECRET]); return { codexHome: OWN_HOME, dir: KEY_DIR }; },
+    keyDir: () => KEY_DIR,
   });
   const claude = { ids: [], base: () => ({ PATH: '/usr/bin' }), detect: async () => ({ known: true, accounts: [] }), launchEnv: (a, base) => ({ ...base }), asFound: () => null, label: () => 'x', agrees: () => null };
   const saved = [];
@@ -116,13 +128,14 @@ test('in the registry: a pasted key is listed beside Codex’s login, is launche
   assert.deepEqual(reg.setActive('codex', 'codex-key-1'), { ok: true });
   assert.deepEqual([reg.view().inUse.codex, reg.view().own.codex], ['codex-key-1', 'codex-default']);
   assert.deepEqual(reg.launchFor('codex'), {
-    env: { ...BASE, CANOPY_OPENAI_API_KEY: SECRET },
-    config: { 'model_providers.canopy-openai': PROVIDER, model_provider: 'canopy-openai' }, provider: 'canopy-openai',
+    env: { ...BASE, CODEX_HOME: KEY_DIR, CODEX_SQLITE_HOME: OWN_HOME, CANOPY_OPENAI_API_KEY: SECRET },
+    config: KEY_CONFIG, provider: null, home: KEY_DIR,
   });
-  // A chat keeps the account it started on: one on Codex's login is launched as before, whatever is in use now.
+  assert.deepEqual(homed.at(-1), ['codex-key-1', true], 'the host put the key’s folder in order, with the key just read');
+  // Codex's own login, named outright, is launched as before.
   assert.deepEqual(reg.launchFor('codex', { account: null }), { env: BASE, config: {}, provider: null });
   // The base a caller hands in is what the key is added to (a Codex process's own environment, see codex-host.mjs).
-  assert.deepEqual(reg.launchFor('codex', { base: { PATH: '/bin' } }).env, { PATH: '/bin', CANOPY_OPENAI_API_KEY: SECRET });
+  assert.deepEqual(reg.launchFor('codex', { base: { PATH: '/bin' } }).env, { PATH: '/bin', CODEX_HOME: KEY_DIR, CODEX_SQLITE_HOME: OWN_HOME, CANOPY_OPENAI_API_KEY: SECRET });
   // A key marked as not working is not launched, and neither is Codex's login in its place.
   reg.note('codex-key-1', { state: 'invalid-key' });
   assert.throws(() => reg.launchFor('codex'), (err) => err.code === 'account-invalid-key' && /no longer works/.test(err.message));
@@ -141,27 +154,20 @@ test('in the registry: a pasted key is listed beside Codex’s login, is launche
   assert.ok(!saved.join('').includes(SECRET) && !saved.join('').includes('sk-proj') && !JSON.stringify(reg.view()).includes(SECRET));
 });
 
-test('the account a chat opens on: a new one by what is in use, a saved one by how it began', { skip: missing }, () => {
+test('the account a chat opens on: the one in use, new or saved, however it began', { skip: missing }, () => {
   const isKey = (id) => ['codex-key-1', 'codex-key-2'].includes(id);
   const on = (o) => X.chatAccount({ isKey, ...o });
-  // A new chat takes the account in use (nothing chosen: Codex as it finds itself).
-  assert.deepEqual([on({}), on({ inUse: null }), on({ inUse: 'codex-key-1' }), on({ saved: false, began: 'codex-key-2', inUse: 'codex-key-1' })], [null, null, 'codex-key-1', 'codex-key-1']);
-  // A chat begun on Codex's own login opens on that login, whatever is in use: Codex opens it nowhere else.
-  for (const inUse of [null, 'codex-key-1', 'codex-key-2']) assert.equal(on({ saved: true, began: null, inUse }), null, String(inUse));
-  assert.equal(on({ saved: true, inUse: 'codex-key-1' }), null, 'a chat from before there were keys began on Codex’s login');
-  // A chat begun on a key opens on a key: its own while that is in Canopy, whatever is in use.
-  for (const inUse of [null, 'codex-key-1', 'codex-key-2']) assert.equal(on({ saved: true, began: 'codex-key-2', inUse }), 'codex-key-2', String(inUse));
-  // Its key is gone: the key in use now, if one is.
-  assert.equal(on({ saved: true, began: 'codex-key-gone', inUse: 'codex-key-1' }), 'codex-key-1');
-  // With no key to open it on, it keeps the account it began on: the chat then says that account is gone,
-  // instead of starting on Codex's login (where Codex would refuse it anyway).
-  assert.equal(on({ saved: true, began: 'codex-key-gone', inUse: null }), 'codex-key-gone');
-  assert.equal(X.chatAccount({ saved: true, began: 'codex-key-gone', inUse: 'codex-key-1' }), 'codex-key-gone', 'nothing to ask about keys: nothing is assumed to be one');
-  assert.equal(X.chatAccount({ saved: true, began: 'codex-key-gone', inUse: 'codex-key-1', isKey: () => { throw new Error('x'); } }), 'codex-key-gone');
-  assert.equal(X.chatAccount(), null);
-  for (const odd of [7, {}, '', undefined]) assert.equal(on({ saved: true, began: odd, inUse: 'codex-key-1' }), null, String(odd));
-  // The login Codex holds is never named as a chat's account: a chat with a name for its account is on a pasted key.
-  assert.deepEqual([on({ inUse: 'codex-default' }), on({ saved: true, began: 'codex-default', inUse: 'codex-key-1' }), on({ saved: true, began: 'codex-key-gone', inUse: 'codex-default' })], [null, null, 'codex-key-gone']);
+  // Nothing chosen, or Codex's own login chosen: Codex as it finds itself.
+  assert.deepEqual([on({}), on({ inUse: null }), on({ inUse: 'codex-default' }), X.chatAccount()], [null, null, null, null]);
+  // Whatever a chat began on and recorded, it opens on the account in use: every login runs Codex's own provider.
+  for (const inUse of ['codex-key-1', 'codex-0123ab']) {
+    for (const was of [{}, { saved: true }, { saved: true, began: 'codex-key-2' }, { saved: true, began: null, login: 'own' },
+      { saved: true, began: 'codex-0123ab', login: 'folder' }, { saved: true, began: 'codex-key-gone', login: 'key' }]) {
+      assert.equal(on({ ...was, inUse }), inUse, `${inUse} ${JSON.stringify(was)}`);
+    }
+  }
+  for (const was of [{ saved: true, began: 'codex-key-2' }, { saved: true, began: 'codex-0123ab', login: 'folder' }]) assert.equal(on({ ...was, inUse: null }), null);
+  for (const odd of [7, {}, '']) assert.equal(on({ inUse: odd }), null, String(odd));
 });
 
 // ---- what Codex's answer cannot say: a login OpenAI refused, and a sign-out on purpose ----
@@ -345,22 +351,24 @@ test('what Canopy asks Codex about an account: who is signed in, Codex’s own s
   assert.ok(!/node:fs|child_process|CODEX_HOME/.test(own), 'and touches no file, process or Codex folder');
 });
 
-test('a pasted key reaches Codex one way: a variable in its own process. It is never a login, a flag or a file', { skip: missing }, () => {
+test('a pasted key reaches Codex two ways, both its own process’s: its own folder’s login file, and a variable. Never a flag', { skip: missing }, () => {
   const files = appSources();
   const at = (re) => files.filter((f) => re.test(f.text)).map((f) => f.file);
   // The variable is named in one place, the recipe: nothing else sets it, reads it or passes it on.
   assert.deepEqual(at(/CANOPY_OPENAI_API_KEY/), [path.join('src', 'core', 'accounts-codex.mjs')]);
-  // Codex's own ways of taking a key would write it into Codex's folder as its login: none is used. Not the
-  // sign-in that takes a key (codex-account.test.mjs refuses it at the gate too), and not the `codex login` command.
+  // Codex's own ways of taking a key would write it into whatever folder that Codex is on, the user's own login
+  // among them: none is used. Not the sign-in that takes a key (codex-account.test.mjs refuses it at the gate too),
+  // and not the `codex login` command. The key's file is written by the host, into the key's own folder only.
   // Antigravity's own files are left out: `agy login` is how agy signs in, and it never takes a key.
   const agyOwn = (f) => /^(agy-|accounts-agy)/.test(path.basename(f));
   assert.deepEqual(at(/with-api-key|login',\s*'--|\['login'/).filter((f) => !agyOwn(f)), []);
   assert.deepEqual(at(/type:\s*['"`]apiKey['"`]\s*,\s*apiKey/), []);
+  assert.deepEqual(at(/OPENAI_API_KEY: key/), [path.join('src', 'codex-account-folders.mjs')], 'one writer of the key file');
   // Nor is a key ever a setting on a command line, where other processes could read it: the settings Canopy
   // writes there name the variable, and no setting of Codex's that holds a secret itself is written anywhere.
   assert.deepEqual(at(/experimental_bearer_token|bearer_token\s*[:=]/), []);
   const recipe = files.find((f) => f.file === path.join('src', 'core', 'accounts-codex.mjs')).text;
   assert.match(recipe, /env_key: KEY_VAR/);
-  // The recipe makes no folder of Codex's own for a key and points Codex at none: the user's stays the one in use.
+  // Codex is pointed at a folder of Canopy's in one place, the folder recipe, for a login or a key kept there.
   assert.deepEqual(at(/CODEX_HOME\s*[:=\]]|CODEX_HOME['"`]\]?\s*=/), []);
 });

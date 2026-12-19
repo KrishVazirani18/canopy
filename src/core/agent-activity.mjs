@@ -1,7 +1,9 @@
+import { fileName } from './path-keys.mjs';
+
 // ---- one background agent, for its card in the agents drawer ----
 const STEP_VERB = { WebSearch: 'Searched', WebFetch: 'Read', Read: 'Read', Grep: 'Searched the code for', Glob: 'Found files', Bash: 'Ran', Edit: 'Edited', MultiEdit: 'Edited', Write: 'Wrote', Task: 'Started an agent', Agent: 'Started an agent', TodoWrite: 'Updated its to-do list' };
 const stepDetail = (input) => String(input?.description ?? input?.query ?? input?.url ?? input?.file_path ?? input?.pattern ?? input?.command ?? input?.prompt ?? '').replace(/\s+/g, ' ').trim().slice(0, 120);
-const base = (p) => String(p ?? '').split('/').pop();
+const base = (p) => fileName(p);
 /** One step in words: "Read pricing.html", "Ran npm test", "Searched the web for …". */
 function stepWords(name, input) {
   if (name === 'WebSearch') return `Searched the web for ${stepDetail(input)}`;

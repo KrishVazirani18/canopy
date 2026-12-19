@@ -15,6 +15,9 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import { existsSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { machineWord } from './core/machine.mjs';
+
+export const signInNotStartedText = (platform = process.platform) => `Couldn’t start sign-in on this ${machineWord(platform)}.`;
 
 import { accountService } from './build-config.mjs';
 
@@ -111,7 +114,7 @@ export class CanopyAccount {
       server.once('error', () => res(0));
       server.listen(0, '127.0.0.1', () => res(server.address()?.port ?? 0));
     });
-    if (!port) { try { server.close(); } catch {} return { error: 'Couldn’t start sign-in on this Mac.' }; }
+    if (!port) { try { server.close(); } catch {} return { error: signInNotStartedText() }; }
     const timer = setTimeout(() => settle({ error: 'Sign-in timed out. Try again.' }), WAIT_MS);
     this.flow = { server, settle };
     this.emit();

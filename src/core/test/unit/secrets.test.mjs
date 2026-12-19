@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { Secrets } from '../../../secrets.mjs';
+import { allowRead, denyRead } from '../helpers.mjs';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'canopy-unit-secrets-'));
 after(() => { try { fs.chmodSync(path.join(root, 'ro'), 0o700); } catch { /* not made */ } fs.rmSync(root, { recursive: true, force: true }); });
@@ -39,7 +40,11 @@ function vault(over = {}) {
   const logs = [];
   return { file, dir, safe, logs, secrets: new Secrets({ file: over.asGetter ? () => file : file, safe, log: (m) => logs.push(m) }) };
 }
-const mode = (file) => fs.statSync(file).mode & 0o777;
+// Windows has no Unix modes: Node reports 0o666 for any file it can write. There the file is private by where it lives
+// (the app's data folder in the user's own profile, which only they can open) and by what is in it (DPAPI ciphertext
+// that only their Windows sign-in can read), so the mode is checked on a Mac only.
+const WIN = process.platform === 'win32';
+const mode = (file) => (WIN ? 0o600 : fs.statSync(file).mode & 0o777);
 
 test('a key is kept encrypted, in a file only you can read, and read back', () => {
   const { secrets, file, logs } = vault();
@@ -147,12 +152,23 @@ test('forgetting a key takes it off the disk, and `keep` forgets the keys of acc
   assert.equal(mode(file), 0o600);
 });
 
-test('a file that cannot be understood starts empty, and junk in a good one is skipped', () => {
+test('a file that cannot be understood is copied aside and never written over; junk in a good one is skipped', () => {
   const broken = vault();
   fs.mkdirSync(broken.dir, { recursive: true });
   fs.writeFileSync(broken.file, '{ this is not json');
   assert.equal(broken.secrets.has('k'), false);
   assert.equal(broken.logs.length, 1);
+  assert.deepEqual(broken.secrets.problem(), { code: 'damaged', backup: `${broken.file}.bak` });
+  assert.deepEqual(broken.secrets.set('k', KEY), { ok: false, code: 'unreadable' });
+  assert.deepEqual(broken.secrets.read('k'), { ok: false, code: 'locked' }, 'it may be in there: not "none"');
+  assert.equal(broken.secrets.delete('k'), false);
+  assert.equal(broken.secrets.keep([]), 0);
+  assert.equal(fs.readFileSync(broken.file, 'utf8'), '{ this is not json', 'the original is as it was');
+  assert.equal(fs.readFileSync(`${broken.file}.bak`, 'utf8'), '{ this is not json', 'and so is its copy');
+  assert.equal(broken.secrets.problem().backup, `${broken.file}.bak`, 'copied once');
+  // Put right by hand: it reads again at the next use, and saves go on.
+  fs.writeFileSync(broken.file, JSON.stringify({ v: 1, keys: {} }));
+  assert.equal(broken.secrets.problem(), null);
   assert.deepEqual(broken.secrets.set('k', KEY), { ok: true });
   assert.equal(new Secrets({ file: broken.file, safe: fakeSafe() }).get('k'), KEY);
 
@@ -167,7 +183,29 @@ test('a file that cannot be understood starts empty, and junk in a good one is s
     fs.mkdirSync(v.dir, { recursive: true });
     fs.writeFileSync(v.file, junk);
     assert.equal(v.secrets.has('k'), false, junk);
+    assert.deepEqual(v.secrets.set('k', KEY), { ok: false, code: 'unreadable' }, junk);
+    assert.equal(fs.readFileSync(v.file, 'utf8'), junk, junk);
   }
+});
+
+test('a vault that is there but cannot be read is left byte for byte, and its keys are back once it reads', { skip: process.getuid?.() === 0 && 'root reads anything' }, () => {
+  const { secrets, file } = vault();
+  assert.deepEqual(secrets.set('first', KEY), { ok: true });
+  const before = fs.readFileSync(file);
+  denyRead(file);
+  const b = new Secrets({ file, safe: fakeSafe() });
+  assert.deepEqual(b.read('first'), { ok: false, code: 'locked' });
+  assert.deepEqual(b.problem(), { code: 'unreadable', backup: null });
+  assert.deepEqual(b.set('next', OTHER), { ok: false, code: 'unreadable' }, 'a second key is not saved over the first');
+  assert.equal(b.delete('first'), false);
+  assert.equal(b.keep([]), 0);
+  allowRead(file);
+  assert.ok(fs.readFileSync(file).equals(before), 'the file is as it was');
+  // The same vault, without a restart: it reads now, and saves go on beside the first key.
+  assert.equal(b.get('first'), KEY);
+  assert.deepEqual(b.set('next', OTHER), { ok: true });
+  const again = new Secrets({ file, safe: fakeSafe() });
+  assert.deepEqual([again.get('first'), again.get('next')], [KEY, OTHER]);
 });
 
 test('a file that was readable by others, or a planted temporary file, ends as a private file of its own', () => {
@@ -187,13 +225,20 @@ test('a file that was readable by others, or a planted temporary file, ends as a
 });
 
 test('when the disk refuses, nothing changes: what is in memory stays what is on disk', { skip: process.getuid?.() === 0 && 'root can write anywhere' }, () => {
-  // The data folder cannot be made: a file is in its place.
+  // The data folder cannot be made: a file is in its place. (Reading it fails with more than "no such file", so
+  // nothing is written there either way.)
   const blocked = path.join(root, `blocked-${++seq}`);
   fs.writeFileSync(blocked, 'a file, not a folder');
   const a = vault({ dir: path.join(blocked, 'data') });
-  assert.deepEqual(a.secrets.set('k', KEY), { ok: false, code: 'write-failed' });
+  // Windows answers "no such file" for a path through a file, so there it is an empty vault that cannot be written.
+  assert.deepEqual(a.secrets.set('k', KEY), { ok: false, code: WIN ? 'write-failed' : 'unreadable' });
   assert.equal(a.secrets.has('k'), false);
   assert.equal(a.logs.length, 1);
+
+  for (const line of a.logs) assert.ok(!line.includes('sk-ant') && !line.includes(KEY), 'the log never carries a key');
+  // Windows: a folder's mode does not stop writes (its ACL does, which plain Node cannot set), so the second half,
+  // a folder that turns read-only, is a Mac's.
+  if (WIN) return;
 
   // The folder turns read-only after a key was kept: the key cannot be replaced, forgotten or pruned, and stays as it was.
   const b = vault({ dir: path.join(root, 'ro') });

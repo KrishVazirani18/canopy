@@ -19,6 +19,7 @@ import { cn } from '@/lib/utils';
 import { MODES, setMode } from './controls';
 import type { Project } from './sidebar';
 import { projectName as folderName } from '@/lib/project-name';
+import { shortcut } from '@/lib/platform';
 
 type Mention = Awaited<ReturnType<NonNullable<typeof api.searchChats>>>[number];
 
@@ -50,7 +51,7 @@ function Lit({ text, query }: { text: string; query: string }) {
 
 const item = 'flex cursor-default items-center gap-3 rounded-lg px-3 text-ui text-foreground/90 outline-none select-none data-[selected=true]:bg-accent data-[selected=true]:text-foreground [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-muted-foreground';
 const heading = '[&_[cmdk-group-heading]]:flex [&_[cmdk-group-heading]]:h-8 [&_[cmdk-group-heading]]:items-end [&_[cmdk-group-heading]]:px-3 [&_[cmdk-group-heading]]:pb-1.5 [&_[cmdk-group-heading]]:text-[12px] [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:tracking-normal [&_[cmdk-group-heading]]:text-muted-foreground';
-const Key = ({ children }: { children: React.ReactNode }) => <kbd className="kbd rounded bg-foreground/[0.06] px-1.5 py-0.5 text-micro">{children}</kbd>;
+const Key = ({ children }: { children: React.ReactNode }) => <kbd className="kbd rounded bg-foreground/[0.06] px-1.5 py-0.5 text-micro">{typeof children === 'string' ? shortcut(children) : children}</kbd>;
 
 export const Palette = memo(function Palette({ projects, chatsDir, onNew, onOpen, onAddProject, onSettings, onToggleTerminal, terminalOpen }: {
   projects: Project[]; chatsDir?: string | null; onNew: (dir?: string) => void; onOpen: (dir: string, id: string) => void; onAddProject: () => void; onSettings: () => void;
@@ -170,7 +171,7 @@ export const Palette = memo(function Palette({ projects, chatsDir, onNew, onOpen
                 {actionHits.map((a) => (
                   <CommandPrimitive.Item key={a.id} value={`act:${a.id}`} onSelect={run(a.run)} className={cn(item, 'h-10')}>
                     {a.icon}<span className="flex-1"><Lit text={a.label} query={query} /></span>
-                    {a.kbd && <span className="kbd text-small text-faint">{a.kbd}</span>}
+                    {a.kbd && <span className="kbd text-small text-faint">{shortcut(a.kbd)}</span>}
                   </CommandPrimitive.Item>
                 ))}
               </CommandPrimitive.Group>

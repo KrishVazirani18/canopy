@@ -1,5 +1,6 @@
 // Window-level UI state (panels, selection), separate from the conversation store.
 import { useSyncExternalStore } from 'react';
+import { isRecord, readStored } from './stored.ts';
 
 export type InspectorTab = 'stats' | 'changes' | 'terminal';
 type UiState = {
@@ -19,17 +20,17 @@ type UiState = {
 /** Canopy runs from source (`npm start`), not as a packaged app. The design Playground and `?mock=` exist only there. */
 export const fromSource = typeof window !== 'undefined' && window.canopy?.dev === true; // running from source (preload's `dev`)
 
-const saved = (() => { try { return JSON.parse(localStorage.getItem('canopy.ui') ?? '{}'); } catch { return {}; } })();
+const saved: Record<string, unknown> = readStored('canopy.ui', (v) => (isRecord(v) ? v : undefined), () => ({}));
 // A new window (Canopy launched or restarted) opens on Home. A reload of the same window (an update to the window's
 // code, or the Playground's own reloads) keeps the view it had: sessionStorage lasts exactly as long as the window.
 const freshWindow = (() => { try { if (sessionStorage.getItem('canopy.window')) return false; sessionStorage.setItem('canopy.window', '1'); return true; } catch { return true; } })();
 let state: UiState = {
-  sidebar: saved.sidebar ?? true,
+  sidebar: typeof saved.sidebar === 'boolean' ? saved.sidebar : true,
   // Home and the Playground survive a reload (the Playground has to: every design edit reloads the window); a new
   // window always starts on Home.
   // The Playground exists only when Canopy runs from source.
   view: freshWindow ? 'home' : saved.view === 'home' || (saved.view === 'playground' && window.canopy?.dev) ? saved.view : 'chat',
-  inspector: (saved.inspector ?? false) && saved.tab !== 'usage',
+  inspector: saved.inspector === true && saved.tab !== 'usage',
   // Keep an open tab across a renderer reload. A new window starts on Stats.
   tab: !freshWindow && saved.inspector && saved.tab === 'changes' ? 'changes' : 'stats', focusFile: null, palette: false, terminalLive: false, terminalCommand: null, updateReady: false, updateWaiting: false,
   multi: saved.multi === true, // Multi mode survives a reload or restart

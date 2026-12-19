@@ -46,6 +46,19 @@ export const KINDS = Object.freeze(['plan', 'console', 'key', 'external']);
 // What can be said about an account. The window shows three things: fine, needs attention, checking.
 export const STATES = Object.freeze(['ok', 'checking', 'unknown', 'signed-out', 'expired', 'mismatch', 'missing', 'locked', 'invalid-key', 'blocked']);
 
+/**
+ * What the user is told when a pasted key cannot be read back. On a Mac its home is the Keychain, and it says so. On
+ * Windows the lock is DPAPI, tied to the user's Windows sign-in, which has no name people know, so the words say what
+ * happened on this computer instead.
+ */
+export function keyLockedText(name, platform = process.platform) {
+  return platform === 'darwin' ? `The key for ${name} could not be read from the Keychain.` : `The key for ${name} could not be unlocked on this computer.`;
+}
+/** What the user is told when no key can be kept safely right now (Electron's safeStorage is not available). */
+export function noVaultText(platform = process.platform) {
+  return platform === 'darwin' ? 'Canopy can’t keep a key safely right now: the Keychain isn’t available.' : 'Canopy can’t keep a key safely on this computer right now.';
+}
+
 // States in which an account must not be launched: the chat would run signed out, or on a different login.
 // `unknown` is not one of them: "could not check" is never treated as signed out.
 const UNUSABLE = {
@@ -53,7 +66,7 @@ const UNUSABLE = {
   expired: (name) => `${name} is signed out.`,
   mismatch: (name) => `${name} is using a different login.`,
   missing: (name) => `The folder for ${name} is missing.`,
-  locked: (name) => `The key for ${name} could not be read from the Keychain.`,
+  locked: (name) => keyLockedText(name),
   'invalid-key': (name) => `The key for ${name} no longer works.`,
   blocked: (name, why) => `${name} can’t be used: ${why ?? 'your settings choose the login'}.`,
 };

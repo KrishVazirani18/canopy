@@ -53,7 +53,7 @@ import { agentActivity } from './agent-activity.mjs';
 import { createAgents } from './codex-agents.mjs';
 import { CODEX_COMMANDS, callFor, failedText, goalChange, goalKey, goalSaid, parseCommand, sendFirst } from './codex-commands.mjs';
 import { cleanLimits, limitsFromCodex, mergeCodex } from './limits.mjs';
-import { CODEX_OVERRIDES, CODEX_TIMEOUTS, CodexProcess, FAST_TIER, codexEnv, listModels, readTurns, shownStderr } from './codex-host.mjs';
+import { CODEX_OVERRIDES, CODEX_TIMEOUTS, CodexProcess, FAST_TIER, codexEnv, listModels, readTurns, sameFolder, shownStderr } from './codex-host.mjs';
 import { TIMEOUTS, STABLE_RUN_MS, withTimeout, sleep, backoffMs, RestartBudget, Outbox } from './supervisor.mjs';
 import { checkMessage, isPlain } from './send-rules.mjs';
 import { CANOPY_FACTS_NEUTRAL } from './facts.mjs';
@@ -127,9 +127,10 @@ const ACTIVE_WRITER = /already has an active writer/i;
 const NOT_RESPONDING = 'Codex did not respond to Stop, so it was restarted.';
 const UNSUPPORTED = Object.freeze({ ok: false, code: 'unsupported', message: 'Not available in this chat yet.' });
 // A chat that cannot carry on because of the account it began on (Codex ties a chat to it, see accounts-codex.mjs).
-const BEGAN_ON_A_KEY = 'This chat began on an API key added in Canopy, and Codex keeps a chat on the account it began on. Choose an API key in Settings → Accounts, then open the chat again.';
+const BEGAN_ON_A_KEY = 'This chat began on an API key in an older Canopy, and Codex carries it on only with an API key. Set an API key as In use in Settings → Codex, then open the chat again.';
 const BEGAN_ON_THE_LOGIN = 'This chat began on Codex’s own login, and Codex keeps a chat on the account it began on. It can’t carry on with an API key.';
 const NOT_ON_ITS_KEY = 'Codex did not start this chat on its API key, so nothing was sent. Your Codex settings may choose the model provider.';
+const NOT_IN_ITS_FOLDER = 'Codex did not start in the folder of this chat’s login, so nothing was sent.';
 const NOT_SAVED = 'That message is not in the saved conversation.';
 const STEERED = 'That message went into a reply that was already running, so it can’t be edited on its own.';
 const OLD_CODEX = 'This version of Codex can’t edit a message. Update Codex and try again.';
@@ -256,6 +257,7 @@ export class CodexSession extends EventEmitter {
     this.accountNotice = typeof accountNotice === 'function' ? accountNotice : null;
     this.heldFn = typeof heldElsewhere === 'function' ? heldElsewhere : null;
     this.provider = null;        // the model provider this chat's process was started on, when its account names one
+    this.home = null;            // the folder its process keeps its login in, when its account is a login kept in one
     this.restartWhenIdle = null; // why the process is to be started again once the chat is free (see recycle)
     this.sessionId = typeof resume === 'string' && THREAD_ID_RE.test(resume) ? resume : null;
     this.threadId = this.sessionId;  // the thread this process works on; kept private until its first turn starts
@@ -420,15 +422,14 @@ export class CodexSession extends EventEmitter {
   }
 
   /**
-   * The host chose another account for new chats. A chat nobody has used yet (no conversation, nothing sent or
-   * waiting) is a new chat, so it starts on that account instead; a process already warmed up on the old one is
-   * started again. Any other chat keeps the account it started on. Returns whether it moved.
+   * The host chose another account for its chats: this chat goes on with it. Its process is started again on it, at
+   * once when idle and after the turn when working (`recycle`); with no process, the next start is on it anyway.
+   * Returns whether it moved.
    * @param {string | null} account the host's name for the account (null: Codex as it finds itself)
    */
   moveAccount(account) {
     const next = typeof account === 'string' && account ? account : null;
     if (next === this.accountId || this.closed) return false;
-    if (this.sessionId || this.lostSessionId || this.busy || this.outbox.size > 0) return false;
     this.accountId = next;
     // The plan's limits are the account's: what was read on the old one is not shown on the new one, and whether
     // the new one has any is found out again (see loadLimits).
@@ -1980,11 +1981,13 @@ export class CodexSession extends EventEmitter {
       const env = launch.env;
       this.lastEnv = env; this.redactor = null;
       this.provider = launch.provider;
+      this.home = launch.home;
+      let info = null;
       for (let attempt = 0; ; attempt++) {
         if (this.closed || this.hostStopped) throw coded('aborted', 'Codex was stopped.');
         this.lifecycle = 'starting';
         proc = this.spawnProc(codexPath, env, launch.config);
-        try { await proc.ready; break; }
+        try { info = await proc.ready; break; }
         catch (err) {
           // No answer to the handshake: once more on a new process, then give up.
           if (err?.code !== 'timeout' || attempt > 0 || this.proc !== proc) throw err;
@@ -1994,6 +1997,10 @@ export class CodexSession extends EventEmitter {
         }
       }
       const live = () => { if (this.closed || this.proc !== proc) throw coded('aborted', 'Codex was stopped.'); };
+      live();
+      // A login kept in a folder of its own: Codex says which folder it keeps its login in as it starts, and that is
+      // what is gone by, not what it was launched with. Anywhere else, it is asked nothing and sent nothing.
+      if (this.home && !(await sameFolder(info?.codexHome, this.home))) throw coded('account-kept', NOT_IN_ITS_FOLDER);
       live();
       await Promise.all([this.loadModels(proc), this.loadAccount(proc), this.loadSandbox(proc), this.loadSkills(proc)]);
       live();
@@ -2032,13 +2039,14 @@ export class CodexSession extends EventEmitter {
   shownStderr(proc) { return this.redact(shownStderr(proc?.stderr).slice(-1500)); }
 
   // What this chat's process is started with: its account's environment and settings, as the host launches that
-  // account, and the model provider it must then come up on. A host that names no accounts starts Codex as it
-  // finds itself: the environment as it is, no setting, and nothing to hold it to.
+  // account, the model provider it must then come up on, and the folder it must say it keeps its login in. A host
+  // that names no accounts starts Codex as it finds itself: the environment as it is, no setting, nothing to hold it to.
   launchOf(base) {
-    if (!this.launchFn) return { env: base, config: {}, provider: null };
+    if (!this.launchFn) return { env: base, config: {}, provider: null, home: null };
     const l = this.launchFn(base, this.accountId); // throws when the account cannot be launched: the chat says why
     if (!isPlain(l) || !isPlain(l.env)) throw coded('launch-failed', 'Codex could not start: this chat’s account could not be set up.');
-    return { env: l.env, config: isPlain(l.config) ? l.config : {}, provider: typeof l.provider === 'string' && l.provider ? l.provider : null };
+    const text = (v) => (typeof v === 'string' && v ? v : null);
+    return { env: l.env, config: isPlain(l.config) ? l.config : {}, provider: text(l.provider), home: text(l.home) };
   }
 
   spawnProc(codexPath, env, config) {

@@ -1,5 +1,6 @@
 import { carriesChat, draggedChat, type DraggedChat } from '@/lib/chat-drag';
 import { Suspense, lazy, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { flushSync } from 'react-dom';
 import { toast } from 'sonner';
 import { Toaster } from '@/components/ui/sonner';
 import { TooltipProvider } from '@/components/ui/tooltip';
@@ -30,21 +31,25 @@ import { authFrom } from '@/lib/account-rules';
 import { seedAccounts, startAccounts, useAccounts } from '@/lib/accounts';
 import { useCanopyAccount, useFirstRun } from '@/lib/canopy-account';
 import { FirstRun } from '@/components/canopy/first-run/first-run';
+import { followStorage } from '@/lib/storage-problem';
 import { api, type CanopyEvent, type Engine, type EnvInfo, type LiveSession, type OpenOpts, type SessionSummary } from '@/lib/api';
 import { choices, startOn } from '@/lib/choices';
 import { ENGINES } from '@/lib/engine-registry';
-import { claudeBlock, readyInstead } from '@/lib/engine-rules';
+import { readyInstead } from '@/lib/engine-rules';
+import { noteSetupEnv, useNeedsSetup } from '@/lib/setup';
+import { SetupPrompt } from '@/components/canopy/setup-prompt';
 import { reorderAs } from '@/lib/chat-order';
 import { applyChoices, expectedEngine, rememberEngines, startModels } from '@/lib/engines';
 import { startReleases } from '@/lib/releases';
 import { NewLookIntro } from '@/components/canopy/new-look';
-import { ReleaseFilm } from '@/components/canopy/release-film';
 import { WhatsNewDialog } from '@/components/canopy/whats-new';
 import { useWelcoming } from '@/lib/new-look';
-import { movedHereFrom, type Back, type Move } from '@/lib/move';
-import { pinnedIds, repin, usePinned } from '@/lib/pins';
+import { moveDone, movedHereFrom, type Back, type Move } from '@/lib/move';
+import { pinnedIds, remapPins, repin, usePinned } from '@/lib/pins';
 import { startSignIn } from '@/lib/signin';
 import { StoreContext, isContent, store } from '@/lib/store';
+import { joinReturned, returnDraft } from '@/lib/composer-drafts';
+import { failedOpenStays } from '@/lib/open-rules';
 import { feature, startTelemetry } from '@/lib/telemetry';
 import { startUpkeep } from '@/lib/upkeep';
 import { allowUpdateToast, startAppUpdate } from '@/lib/app-update';
@@ -57,6 +62,7 @@ import { playDone } from './lib/sound';
 import { cn } from '@/lib/utils';
 import { projectName } from '@/lib/project-name';
 import { groupProjects } from '@/lib/projects';
+import { modKey, otherKey, terminalKeeps } from '@/lib/platform';
 import { titleCase } from '../../src/title-case.mjs';
 
 // The design Playground is fetched only when a source run opens it (preload's `dev`).
@@ -241,7 +247,11 @@ export default function App() {
   const accounts = useAccounts();
   // Your Canopy account (Google): its name and photo stand in for the Mac's name and initials wherever you're shown.
   const me = useCanopyAccount();
-  const [firstRun, firstRunDone] = useFirstRun();
+  const [firstRun, firstRunDone, showWindowsWelcome] = useFirstRun();
+  useEffect(() => followStorage(), []); // saved settings that could not be read, or a save not landed yet
+  // A usable screen is up (the app, a setup screen or the first run), not the loading logo: Canopy started.
+  const usable = view.name !== 'loading' || firstRun;
+  useEffect(() => { if (usable) api.appMounted?.(); }, [usable]);
   const env = useMemo(() => (launchEnv ? { ...launchEnv, auth: authFrom(launchEnv.auth, accounts) } : null), [launchEnv, accounts]);
   const [cwd, setCwd] = useState<string | null>(null);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
@@ -307,7 +317,15 @@ export default function App() {
     const [list, projects] = await Promise.all([api.listSessions(undefined, pinnedIds()), api.listProjects()]);
     if (version !== refreshVersion.current) return; // an older list mustn't put a removed project back
     // Names in Title Case (main does it too; this covers a main still running from before it learned to).
-    if (Array.isArray(list)) { rememberEngines(list); setSessions(list.map((s) => (s.named === false ? s : { ...s, title: titleCase(s.title) }))); }
+    if (Array.isArray(list)) {
+      rememberEngines(list);
+      const rows = list.map((s) => (s.named === false ? s : { ...s, title: titleCase(s.title) }));
+      const heads = new Map<string, string>();
+      for (const row of rows) for (const id of row.previousIds ?? []) heads.set(id, row.id);
+      // Use the current pins in case the user changed them while the list was loading.
+      if (pinnedIds().some((id) => heads.has(id))) flushSync(() => { setSessions(rows); remapPins(heads); });
+      else setSessions(rows);
+    }
     if (Array.isArray(projects)) setSaved(projects);
   }, []);
   useEffect(() => {
@@ -334,6 +352,9 @@ export default function App() {
   // The open that owns the screen: the folder it is in, the maker it was asked for, and whether it failed to come up
   // (asking again is then a retry). A ref, because openSession is a stable callback and would only ever see stale state.
   const here = useRef<{ dir: string; failed: boolean; asked: Engine; draftCwd?: string } | null>(null);
+  // The chat actually on screen (its open took the screen, or it was reattached). An open that fails before it takes
+  // the screen leaves this one there: a failed open never changes where your next message goes.
+  const shownOpen = useRef<{ dir: string; failed: boolean; asked: Engine; draftCwd?: string } | null>(null);
   const [draftCwd, setDraftCwd] = useState<string>();
 
   // `swap`: the other maker's model was picked, so main may let go of the chat that was on screen if it was never used.
@@ -383,6 +404,8 @@ export default function App() {
       setView({ name: 'main' });
       setChatEpoch((n) => n + 1);
       store.reset();
+      store.opening(); // from now on the screen is this chat's: what is sent meanwhile waits for it, never the chat before
+      shownOpen.current = mine;
       store.setEngine(asked); // the chip shows the right maker while the chat opens; the reply has the last word
       store.setMeta({ loading, sessionId: resumeId, mode });
     };
@@ -390,23 +413,29 @@ export default function App() {
     const permissionMode = switched?.mode ?? choices.mode;
     const slow = resumeId ? setTimeout(() => { if (here.current === mine) enter(true); }, 220) : undefined;
     if (!resumeId && !opts.move) enter(true);
-    const back = resumeId && opts.back && opts.back.from !== resumeId ? { from: opts.back.from, fromModel: opts.back.fromModel, toModel: opts.back.toModel } : undefined;
+    const back = resumeId && opts.back && opts.back.from !== resumeId ? { from: opts.back.from, fromModel: opts.back.fromModel, toModel: opts.back.toModel, engine: opts.back.engine } : undefined;
     const ask: OpenOpts = { ...(!resumeId && asked !== 'claude' && { engine: asked }), ...(opts.swap && { replaceEmpty: true }), ...(!resumeId && opts.move && { move: opts.move }), ...(back && { back }), ...(permissionMode && { permissionMode }) };
     let r: Awaited<ReturnType<typeof api.open>>;
     try { r = await api.open(dir, resumeId, Object.keys(ask).length ? ask : undefined); } catch (err) { r = { error: String((err as Error)?.message ?? err) }; }
     clearTimeout(slow);
-    if (here.current !== mine) return; // another chat was opened while this one loaded: the screen is its now
+    // Messages queued in this chat when Canopy last quit, that never surely went out: back in its message box (once,
+    // even if another chat was opened meanwhile: they wait in this chat's draft).
+    const keptId = r?.live?.sessionId ?? resumeId;
+    if (r?.kept?.length && keptId) returnDraft(`s:${keptId}`, joinReturned(r.kept));
+    if (here.current !== mine) { moveDone(switched?.ticket, false); return; } // another chat was opened while this one loaded: the screen is its now
     setOpening(null);
-    if (r?.error && switched) {
-      // The move was refused (the chat started working meanwhile): nothing was opened, and you are still in the chat
-      // you were in. What it said while this was asked is played now.
-      here.current = at;
+    if (r?.error && failedOpenStays({ entered, switched: !!switched, shown: shownOpen.current, opening: store.openPending })) {
+      // Nothing was opened (a refused move, a missing folder or tool): you are still in the chat you were in, and
+      // what you send next still goes to it. What it said while this was asked is played now.
+      here.current = shownOpen.current;
       const evs = held.evs ?? []; held.evs = null;
       for (const ev of evs) onChatEvent(ev);
-      toast(r.error, { id: 'move-busy' });
+      toast(r.error, { id: switched ? 'move-busy' : 'open-failed' });
+      moveDone(switched?.ticket, false); // what you had typed stays in the chat you are still in
       return;
     }
-    if (r?.error) { enter(false); mine.failed = true; held.evs = null; store.setMeta({ loading: false }); store.addError(r.error); return; }
+    // The screen is already this chat's: it says what went wrong, and nothing typed in it is sent anywhere.
+    if (r?.error) { enter(false); mine.failed = true; held.evs = null; store.bind(null); store.setMeta({ loading: false }); store.addError(r.error); return; }
     const sid = (r as { sid?: string }).sid ?? null;
     chatStatus.setActive(sid);
     heldChats.note(resumeId, r.held); // open in another app: said at once, in place of the message box
@@ -415,10 +444,11 @@ export default function App() {
     if (live) {
       toChat(); reattach({ ...live, sid: sid ?? undefined, engine: r.engine ?? live.engine }, asked, draftCwd);
       // Gone back to a session still open: it takes the model you picked, as a new chat would.
-      if (opts.back) { applyChoices(store, r.engine ?? live.engine, null, opts.back.mode); window.dispatchEvent(new Event('canopy:moved')); }
+      if (opts.back) { applyChoices(store, r.engine ?? live.engine, null, opts.back.mode); moveDone(opts.back.ticket, true); }
       return;
     }
     enter(true);
+    store.bind(sid); // calls made while it opened go to it now
     // Another engine than Claude Code (Codex) is started in the mode asked for, and its open says the mode it took.
     const ownMode = !!r.engine && r.engine !== 'claude';
     store.setMeta({ sessionId: resumeId, mode: (ownMode ? r.defaults?.mode : permissionMode ?? r.defaults?.mode) ?? null, accountId: r.accountId });
@@ -429,13 +459,16 @@ export default function App() {
     store.setMeta({ loading: false }); // only after the conversation is in place: no empty-screen flash
     release(sid); // what the chat said while it opened (its start-up notices) goes after its history
     fetchCtx(8);
-    if (switched) window.dispatchEvent(new Event('canopy:moved')); // what you had typed follows you (lib/move.ts)
+    if (switched) moveDone(switched.ticket, true); // what you had typed follows you (lib/move.ts)
   }, []);
 
   const reattach = useCallback((live: LiveSession, asked: Engine = live.engine ?? 'claude', draftCwd?: string) => {
     here.current = { dir: live.cwd, failed: false, asked, draftCwd };
+    shownOpen.current = here.current;
     chatStatus.setActive(live.sid ?? null);
     store.reset();
+    if (!store.openPending) store.opening();
+    store.bind(live.sid ?? null); // every call from this screen names this chat
     store.setEngine(live.engine);
     setChatEpoch((n) => n + 1);
     setCwd(live.cwd); setView({ name: 'main' });
@@ -474,20 +507,17 @@ export default function App() {
     noteEnv(info); // Antigravity: on this Mac or not, and its sign-in (lib/antigravity.ts)
     (window as unknown as { __home?: string }).__home = (info as { home?: string }).home;
     seedAccounts(info.accounts);
-    // Only a definite "signed out" stops here, and only when no login has ever worked on this Mac: then there is
-    // nothing to skip to. Otherwise the app opens and asks once, in a dialog you can dismiss (account-prompt.tsx);
-    // history, Home, Settings and the other maker's chats all keep working. When Claude Code did not answer in time
-    // (loggedIn null) the app opens too: a slow check must not lock a signed-in user out.
-    // Someone who only uses ChatGPT is never stopped for Claude Code: with another engine ready (Codex signed in), the
-    // app opens and their new chats start there (until they pick a Claude model themselves). The full-screen setup is
-    // only for a Mac where no engine is ready.
-    // That holds whenever Claude can't be used right now (not installed, or definitely signed out), even on a Mac where
-    // a Claude login once worked: a chat set up for a maker that can't answer is a dead end.
-    const claude = claudeBlock(info);
-    const claudeOut = !!claude || info.auth?.loggedIn === false;
+    noteSetupEnv(info);
+    // Canopy always opens. With nothing installed or signed in, it asks over the app (setup-prompt.tsx) and installs
+    // and signs in for you; history, Home and Settings all work meanwhile. A Claude Code login that once worked and is
+    // gone is asked about the same way (or by account-prompt.tsx, when another Claude account works).
+    // Someone who only uses ChatGPT is never stopped for Claude Code: with another engine ready (Codex signed in), their
+    // new chats start there (until they pick a Claude model themselves).
+    const claudeOut = !info.claudePath || info.auth?.loggedIn === false;
     const instead = claudeOut ? readyInstead(info.accounts) : null;
     if (instead && choices.engine === undefined) startOn(instead);
-    const problem: Problem | null = info?.error ? 'error' : instead ? null : claude;
+    // Only a start-up error is a full screen of its own.
+    const problem: Problem | null = info?.error ? 'error' : null;
     if (problem) { await settle(); setView({ name: 'setup', problem, detail: info.error }); return problem; }
     refresh();
     const live = await api.attach(choices.mode);
@@ -668,7 +698,7 @@ export default function App() {
   useEffect(() => {
     if (!inApp) return;
     const onKey = (e: KeyboardEvent) => {
-      if (!e.metaKey) return;
+      if (!modKey(e) || terminalKeeps(e)) return; // ⌘ on a Mac, Ctrl on Windows (lib/platform.ts)
       if (document.querySelector('[data-update-required]')) return; // "Update required" has the window: nothing opens behind it
       const k = e.key.toLowerCase();
       if (k === ',') { e.preventDefault(); ui.set({ palette: false }); setSettingsOpen((o) => !o); return; }
@@ -687,7 +717,7 @@ export default function App() {
       if (k === 'n') newSession();
       else if (k === 'b') ui.set({ sidebar: !ui.get().sidebar });
       else if (k === 'i') { if (ui.get().view !== 'home' && !inMulti()) ui.set({ inspector: !ui.get().inspector }); }
-      else if (!e.shiftKey && !e.altKey && !e.ctrlKey) toggleTerminal();
+      else if (!e.shiftKey && !e.altKey && !otherKey(e)) toggleTerminal();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -701,7 +731,7 @@ export default function App() {
   // "first words of your message" title that gets replaced a moment later).
   const title = current?.title ?? meta.movedFromTitle ?? 'New chat';
   // A new chat's title is your first message until it gets a real name (Claude Code's summary, or Canopy's titler after
-  // the first reply). Meanwhile the title bar shows a spinner, not a long prompt. If no name comes within 30 s of the
+  // the first reply). Meanwhile the title bar shows a shimmering bar, not a long prompt. If no name comes within 30 s of the
   // reply ending (the titler skipped it or failed), the first message stands.
   const [nameWait, setNameWait] = useState(true);
   useEffect(() => {
@@ -710,10 +740,19 @@ export default function App() {
     const t = setTimeout(() => setNameWait(false), 30_000);
     return () => clearTimeout(t);
   }, [meta.busy, meta.sessionId]);
-  // Before the chat is even listed it has no title at all ("New chat"): that wait gets the spinner too.
+  // Before the chat is even listed it has no title at all ("New chat"): that wait gets the shimmer too.
   const naming = nameWait && meta.asked === 1 && (!current || current.named === false) && !meta.hasMovedFrom;
   const sidebarAccount = useMemo(() => ({ name: me?.name || env?.userName || '', photo: me?.avatar ?? null }), [me?.name, me?.avatar, env?.userName]);
   const goHome = useCallback(() => ui.set({ view: 'home' }), []);
+  // Nothing can answer yet (setup-prompt.tsx asks); once a tool works, new chats start on it. A chat on screen that
+  // nobody has used and that can't use it gives way to a new one there.
+  const setupNeeded = useNeedsSetup();
+  const setupReady = useCallback((engine: Engine) => {
+    api.recheck().then((e) => { if (e) { noteSetupEnv(e); setEnv((prev) => (prev ? { ...prev, ...e } : prev)); } }).catch(() => {});
+    if (engine === 'claude') return;
+    if (choices.engine === undefined) startOn(engine);
+    if (!store.meta.sessionId && store.meta.engine !== engine) newSession();
+  }, [newSession]);
   const openPalette = useCallback(() => ui.set({ palette: true }), []);
   const openSettings = useCallback(() => setSettingsOpen(true), []);
   const toggleSidebar = useCallback(() => ui.set({ sidebar: !ui.get().sidebar }), []);
@@ -723,14 +762,15 @@ export default function App() {
   if (view.name === 'loading') {
     body = <LoadingScreen />;
   } else if (view.name === 'setup') {
-    const { problem } = view;
+    // Canopy couldn't start at all. Nothing else is a full screen: a Mac with no AI ready opens the app and is asked
+    // there (setup-prompt.tsx).
     const check = async () => {
       if (rechecking) return;
       setStill(null);
       const left = await recheck();
-      setStill(left === problem ? left : null);
+      setStill(left ?? null);
     };
-    body = <SetupScreen problem={problem} detail={view.detail} rechecking={rechecking} still={still} onCheck={check} />;
+    body = <SetupScreen detail={view.detail} rechecking={rechecking} still={still} onCheck={check} />;
   } else if (view.name === 'welcome') {
     body = <WelcomeScreen onPick={addProject} />;
   } else {
@@ -834,7 +874,8 @@ export default function App() {
     <TooltipProvider delayDuration={450} skipDelayDuration={200}>
       {body}
       <RestartDialog />
-      <AccountPrompt active={view.name === 'main' && !firstRun} />
+      <SetupPrompt active={view.name === 'main' && !firstRun} onReady={setupReady} />
+      <AccountPrompt active={view.name === 'main' && !firstRun && !setupNeeded} />
       <SignInSheet />
       <SettingsDialog open={settingsOpen} onOpenChange={(o) => { setSettingsOpen(o); if (!o) setSettingsAt(undefined); }} env={env} initial={settingsAt} />
       {/* After Settings, so it opens on top of it: the sign-in is usually asked for from there. */}
@@ -843,12 +884,11 @@ export default function App() {
       <Toaster position="top-center" offset={52} />
       {/* once, for someone who used Canopy before Paper: the old look, then the new one (see new-look.tsx) */}
       <NewLookIntro ready={view.name !== 'loading'} />
-      <ReleaseFilm />
       <WhatsNewDialog />
       {/* over everything: this version may no longer be used (see update-required.tsx) */}
       <UpdateRequired />
       {/* the first run: once, over the app (see useFirstRun) */}
-      {firstRun && <FirstRun design={new URLSearchParams(location.search).has('mock')} onDone={firstRunDone} appReady={view.name === 'main'} />}
+      {firstRun && <FirstRun design={new URLSearchParams(location.search).has('mock')} onDone={firstRunDone} showWindowsWelcome={showWindowsWelcome} appReady={view.name === 'main'} />}
     </TooltipProvider>
   );
 }

@@ -76,6 +76,7 @@
 //   &theme=paper|paper-dark|light|dark|system   (default: Paper)
 //   &playground=document-preview   open a Playground mock
 //   &packaged=1              the window as a packaged Canopy has it: no Playground (⌘⇧P, the palette), and ?mock= is ignored
+//   &peers=1|failed          (with started=1) a message_chat exchange with a Codex chat; failed: the last send did not arrive
 //   &preview=1               (with started=1) a chat that made a case study PDF, kept in two versions: its card opens
 //                            the document preview beside the chat (src/preview.mjs stands in; the PDFs are made here)
 //   &multiCheck=1&turns=60   mode-switch diagnostics with a longer conversation
@@ -260,6 +261,33 @@ function bridge(data) {
       { kind: 'user-text', text: `Review helper ${i + 1} and its callers.`, at: Date.now() - (count - i) * 60000, history: true },
       { kind: 'assistant-text', text: `### Helper ${i + 1}\n\nThe callers now use \`readRows\`.\n\n- Preserves the existing return type.\n- Handles missing entries.\n\n\`\`\`ts\nexport const readRows = (rows: string[]) => rows.filter(Boolean);\n\`\`\``, at: Date.now() - (count - i) * 60000 + 1000, history: true },
     ]).flat());
+  }
+  // &peers=1 (with &started=1): this chat messaged a Codex chat and it answered (message_chat, src/core/message-chat.mjs),
+  // long enough that the exchange folds and one message is cut to two lines; &peers=failed: the last send did not arrive.
+  if (started && q.has('peers')) {
+    const t = Date.now() - 600000;
+    const codex = { origin: 'peer', from: 'Audit Canopy for release readiness', fromChat: '22222222-3333-4444-8555-666666666666', fromEngine: 'codex', images: 0, documents: 0 };
+    const send = (id, at, message, result, isError = false) => [
+      { kind: 'tool-start', id, name: 'mcp__canopy_chats__message_chat', input: { chat: codex.fromChat, message }, at, history: true },
+      { kind: 'tool-result', id, content: result, isError, at: at + 500, history: true },
+    ];
+    const ok = 'Delivered to "Audit Canopy for release readiness" [id 22222222-3333-4444-8555-666666666666].';
+    history.splice(0, history.length,
+      { kind: 'user-text', text: 'Tell the audit chat what we just fixed so it does not redo it.', at: t, history: true },
+      { kind: 'assistant-text', text: 'I\'ll message the Codex chat that\'s running the release audit.', at: t + 2000, history: true },
+      ...send('pm-1', t + 3000, 'Before you audit: main is at b551c76 and still on 0.1.5. I just fixed the update check, so skip src/core/upkeep.mjs.', ok),
+      ...send('pm-2', t + 4000, 'Tell me anything that blocks a 0.1.6 build.', ok),
+      ...send('pm-2b', t + 5000, 'And skip the Windows files under src/win/, they are mid-port.', ok),
+      ...send('pm-2c', t + 6000, 'Ping me here when you have the list.', ok),
+      ...send('pm-2d', t + 7000, 'One more: whats-new.json is yours to edit.', ok),
+      { kind: 'assistant-text', text: 'Sent. I\'ll pick up its list when it answers.', at: t + 8000, history: true },
+      { kind: 'user-text', text: 'Got it, skipping upkeep.', at: t + 90000, history: true, ...codex },
+      { kind: 'assistant-text', text: 'Codex is on it.', at: t + 95000, history: true },
+      { kind: 'user-text', text: 'Full audit so far:\n1. Codex install check fails without ~/.codex/config.toml.\n2. The Antigravity release card title overflows below 420px.\n3. The DMG background is still the 0.1.4 artwork.\n4. whats-new.json lists a feature that was pulled.\n5. The notarization step logs the Apple ID in plain text. Want me to fix them or just list them?', at: t + 120000, history: true, ...codex },
+      ...send('pm-3', t + 130000, 'Fix 1, 2 and 5. Leave the artwork to me.', q.get('peers') === 'failed'
+        ? 'Not delivered to "Audit Canopy for release readiness": it is open in the terminal view right now. Ask the user to pass it on themselves.' : ok, q.get('peers') === 'failed'),
+      { kind: 'assistant-text', text: 'Codex has the three fixes. I\'ll keep going on the port.', at: t + 140000, history: true },
+    );
   }
   // &preview=1 (with &started=1): two turns that wrote and then reworked case-study.pdf (renderer/src/lib/preview.ts).
   if (started && q.has('preview')) {
@@ -768,7 +796,7 @@ function bridge(data) {
     onClosed: on('pane:closed'),
   };
   /** Any call the window makes: the known ones answer like main, a listener is kept, the rest answer nothing. */
-  const GROUPS = ['accounts', 'usage', 'signin', 'codexLogin', 'agyLogin', 'agyCloud', 'setup', 'accountFolders', 'codexFolders', 'memory', ...(previewStub ? ['preview'] : [])];
+  const GROUPS = ['accounts', 'usage', 'signin', 'codexLogin', 'agyLogin', 'agyCloud', 'setup', 'accountFolders', 'codexFolders', 'memory', 'storage', ...(previewStub ? ['preview'] : [])];
   const stand = (name, target) => new Proxy(target, {
     get(t, key) {
       if (typeof key !== 'string') return undefined;

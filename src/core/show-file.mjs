@@ -14,6 +14,8 @@
 import { stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { REMOTE_REFUSED, mayTouch } from './remote-path.mjs';
 import { defineTool, sdkTool } from './tool-registry.mjs';
 
 const soft = async (f) => { try { return await import(f); } catch (err) { return { __missing: String(err?.message ?? err) }; } };
@@ -32,12 +34,37 @@ export const SHOW_FILE_DESCRIPTION = 'Open a file beside the chat in Canopy, so 
   'a page to look at, a file you did not change this turn, or the one that matters when you made several. ' +
   'Works for PDF, Word, PowerPoint, Excel, Pages, Keynote, Numbers, images, HTML, Markdown, CSV, text, video and audio.';
 
-/** One call. Nothing is kept: the window opens the file from the call. */
+/**
+ * The file a call names, as a whole path. On the Mac: file:// taken off, ~ for the home folder, the rest from the
+ * project folder. On Windows the same, as Windows writes them: file:///C:/... is made a path the proper way, ~\ is
+ * the home folder too, and C:\... or \\server\share\... is already whole.
+ */
+export function showPath(raw, cwd, { platform = process.platform, home = os.homedir() } = {}) {
+  if (platform !== 'win32') {
+    const full = raw.replace(/^file:\/\//, '').replace(/^~(?=\/|$)/, home);
+    return path.isAbsolute(full) ? full : path.resolve(cwd || home, full);
+  }
+  let full = raw;
+  if (/^file:/i.test(full)) { try { full = fileURLToPath(full, { windows: true }); } catch { /* not a file URL after all: as written */ } }
+  full = full.replace(/^~(?=[\\/]|$)/, home);
+  return path.win32.isAbsolute(full) ? path.win32.normalize(full) : path.win32.resolve(cwd || home, full);
+}
+
+/**
+ * One call. Nothing is kept: the window opens the file from the call. `ctx.platform` and `ctx.home` are test seams.
+ * On Windows a file on another computer is refused before it is looked at (core/remote-path.mjs): the tool never
+ * asks, and even checking that \\host\share\x.pdf is there offers that computer the user's sign-in. One inside
+ * the chat's folder or home, on a server the user chose, is shown as any other.
+ */
 export async function runShowFile(args, ctx = {}) {
   const raw = typeof args?.path === 'string' ? args.path.trim() : '';
   if (!raw) return { content: [{ type: 'text', text: 'Give the path of the file to show.' }], isError: true };
-  let full = raw.replace(/^file:\/\//, '').replace(/^~(?=\/|$)/, os.homedir());
-  if (!path.isAbsolute(full)) full = path.resolve(ctx.cwd || os.homedir(), full);
+  const platform = ctx.platform ?? process.platform;
+  const home = ctx.home ?? os.homedir();
+  const full = showPath(raw, ctx.cwd, { platform, home });
+  if (!mayTouch(full, [ctx.cwd, home], platform) || !mayTouch(raw, [ctx.cwd, home], platform)) {
+    return { content: [{ type: 'text', text: `${REMOTE_REFUSED} Tell the user where it is instead.` }], isError: true };
+  }
   const ext = path.extname(full).slice(1).toLowerCase();
   if (!SHOWABLE.has(ext)) {
     return { content: [{ type: 'text', text: `Canopy can't show .${ext || 'this kind of'} files beside the chat. Tell the user where it is instead.` }], isError: true };

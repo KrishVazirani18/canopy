@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpIcon, CheckIcon, ChevronDownIcon, FolderIcon, PanelRightIcon, PaperclipIcon, RotateCcwIcon, SearchIcon, XIcon } from 'lucide-react';
 import { MessageResponse } from '@/components/ai-elements/message';
 import { CanopyWordmark, Logo } from '@/components/canopy/logo';
@@ -172,15 +172,14 @@ export function MonkeytypeThemeSection() {
   const { palettes, loading, failed, retry } = useMonkeytypeCatalog(selected);
   const [query, setQuery] = useState('');
   const results = useRef<HTMLDivElement>(null);
+  // The theme in use when the page opened leads the list. Picking another one leaves the order and scroll alone, so the next pick is where it was.
+  const [pinnedId] = useState(() => selected?.id);
   const matches = useMemo(() => searchMonkeytypePalettes(palettes, query), [palettes, query]);
-  const selectedMatch = matches.find(palette => palette.id === selected?.id);
-  const ordered = selectedMatch ? [selectedMatch, ...matches.filter(palette => palette !== selectedMatch)] : matches;
-  useLayoutEffect(() => {
-    results.current?.scrollTo(0, 0);
-  }, [selected?.id]);
+  const pinned = matches.find(palette => palette.id === pinnedId);
+  const ordered = pinned ? [pinned, ...matches.filter(palette => palette !== pinned)] : matches;
   return (
     <Section title="Additional themes" aside={<div className="flex h-7 items-center">
-      {selected && !selectedMatch && <span className="text-small text-muted-foreground">{paletteName(selected.id)}</span>}
+      {selected && <span className="text-small text-muted-foreground">{paletteName(selected.id)}</span>}
     </div>}>
       <div className="px-3 py-2.5">
         <SearchField value={query} onChange={value => { setQuery(value); results.current?.scrollTo(0, 0); }} placeholder="Search by name or color" />
@@ -194,7 +193,7 @@ export function MonkeytypeThemeSection() {
                 onClick={e => setMonkeytypeTheme(palette, e.currentTarget)}
                 className="flex min-w-0 items-center gap-2 rounded-md border border-transparent px-2 text-left text-ui text-foreground hover:bg-accent/60 focus-visible:border-ring focus-visible:outline-none aria-pressed:border-foreground/35 aria-pressed:bg-secondary aria-pressed:font-semibold">
                 <Swatch palette={palette} />
-                <span className="line-clamp-2 min-w-0 flex-1 leading-4">{paletteName(palette.id)}</span>
+                <span className="min-w-0 flex-1 truncate">{paletteName(palette.id)}</span>
                 {selected?.id === palette.id && <CheckIcon className="size-3.5 shrink-0" aria-hidden="true" />}
               </button>
             ))}

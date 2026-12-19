@@ -48,7 +48,7 @@ import { ActivityLine, ActivityMark } from './turn-activity-marks';
 import { InTaskCard, ToolLogos } from './tool-logos';
 import { CODE_TOOL, EDIT_TOOLS, FORGET_TOOL, GUIDE_TOOL, LOOK_TOOL, READ_CHAT_TOOL, RECALL_TOOL, REMEMBER_TOOL, SHOW_TOOL, TASK_TOOL, ToolInputView, ToolResultView, clip, codeTitle, editStats, isImageView, mcpInfo, toolActivity, toolSummary, toolTitle } from './tool-details';
 import { ComputerUseFixLine, ComputerUseFixes } from './computer-use-fix';
-import { ReceivedText, SentText, isSentText } from './chat-text';
+import { PeerMessages, ReceivedText, SentText, isSentText } from './chat-text';
 import { Wordmark } from './wordmark';
 import { MemoryRow } from './memory-row';
 
@@ -558,6 +558,18 @@ function ThoughtText({ item }: { item: ThinkingItem }) {
 type Work = ToolItem | ThinkingItem;
 type Seg = { kind: 'said'; item: AssistantItem } | { kind: 'work'; key: string; items: Work[] } | { kind: 'steer'; item: UserItem } | { kind: 'other'; item: Item };
 const isPeerMessage = (sg: Seg) => (sg.kind === 'other' && isSentText(sg.item)) || (sg.kind === 'steer' && sg.item.peer != null);
+// Messages between chats that follow one another are drawn as one block (chat-text.tsx PeerMessages), which folds a
+// long exchange; everything else is drawn as `render` draws it.
+function withPeerRuns(list: Seg[], render: (sg: Seg) => React.ReactNode): React.ReactNode[] {
+  const out: React.ReactNode[] = [];
+  for (let i = 0; i < list.length;) {
+    if (!isPeerMessage(list[i])) { out.push(render(list[i])); i++; continue; }
+    const run: (ToolItem | UserItem)[] = [];
+    for (let sg = list[i]; i < list.length && isPeerMessage(sg = list[i]); i++) if (sg.kind !== 'work') run.push(sg.item as ToolItem | UserItem);
+    out.push(<PeerMessages key={`peers-${run[0].key}`} items={run} />);
+  }
+  return out;
+}
 function segments(all: Item[]): Seg[] {
   const out: Seg[] = [];
   for (const it of all) {
@@ -1334,7 +1346,7 @@ const TurnView = memo(function TurnView({ turn, live, status, background, retry,
         ) : task ? (
           <TaskCard task={task} turn={turn} live={false} backgroundStatus={backgroundStatus}>{folded ? segments(turn.work.filter((it) => !isShow(it) && it.t !== 'user')).map(renderSeg) : null}</TaskCard>
         ) : folded && <WorkedFold turn={turn} renderSeg={renderSeg} />}
-        {outside.map(renderSeg)}
+        {withPeerRuns(outside, renderSeg)}
         {live && asking ? (
           <div data-paused className="enter-fade">
             <ActivityLine scene="doorbell" label="Ringing for your answer" />

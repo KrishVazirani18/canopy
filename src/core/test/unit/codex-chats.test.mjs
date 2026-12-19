@@ -109,7 +109,7 @@ test('a chat is recorded when its first turn starts, then kept in step with its 
   assert.equal(state.codexChats[ID].model, 'gpt-6-luna');
   assert.equal(state.codexChats[ID].lastPromptAt, created + 1000, 'a reply does not reorder the sidebar: only your own message does');
 
-  assert.deepEqual(chats.rows([work]), [{ id: ID, title: 'Tighten the spacing in the footer', updated: created + 1000, branch: null, cwd: work, preview: 'Done: the gap is 8px now.', engine: 'codex' }]);
+  assert.deepEqual(chats.rows([work]), [{ id: ID, title: 'Tighten the spacing in the footer', updated: created + 1000, branch: null, cwd: work, preview: 'Done: the gap is 8px now.', engine: 'codex', named: false }]);
   assert.equal(changes(), 3, 'each change tells the sidebar');
 
   // The same chat starting its process again says `init` again: nothing changes.
@@ -117,14 +117,17 @@ test('a chat is recorded when its first turn starts, then kept in step with its 
   assert.equal(changes(), 3);
 });
 
-test('a chat begun on a pasted key is remembered as that; one begun on Codex’s login is recorded exactly as before', () => {
+test('a chat begun on a pasted key is remembered as that; one begun on Codex’s login is recorded as such', () => {
   const { chats, state } = registry();
-  // On Codex's own login, whatever the session calls its account: the entry has the fields it always had.
-  for (const [id, session] of [[ID, { model: 'gpt-6.1-sol' }], [ID2, { model: 'gpt-6.1-sol', provider: null, accountId: 'codex-default' }]]) {
-    chats.onEvent({ kind: 'init', sessionId: id, engine: 'codex' }, { sessionId: id, cwd: work, title: 'on the login' }, session);
-    assert.deepEqual(Object.keys(state.codexChats[id]).sort(), ['createdAt', 'cwd', 'lastPromptAt', 'model', 'preview', 'title']);
-    assert.equal(chats.accountOf(id), null);
-  }
+  // A session that does not say what it was started on: the entry has the fields it always had.
+  chats.onEvent({ kind: 'init', sessionId: ID, engine: 'codex' }, { sessionId: ID, cwd: work, title: 'on the login' }, { model: 'gpt-6.1-sol' });
+  assert.deepEqual(Object.keys(state.codexChats[ID]).sort(), ['createdAt', 'cwd', 'lastPromptAt', 'model', 'preview', 'title']);
+  assert.equal(chats.loginOf(ID), null);
+  // On Codex's own login, whatever the session calls its account: that kind, and no account.
+  chats.onEvent({ kind: 'init', sessionId: ID2, engine: 'codex' }, { sessionId: ID2, cwd: work, title: 'on the login' }, { model: 'gpt-6.1-sol', provider: null, accountId: 'codex-default' });
+  assert.deepEqual(Object.keys(state.codexChats[ID2]).sort(), ['createdAt', 'cwd', 'lastPromptAt', 'login', 'model', 'preview', 'title']);
+  assert.deepEqual(chats.loginOf(ID2), { login: 'own', account: null });
+  assert.equal(chats.accountOf(ID2), null);
   // Its process was started on the pasted key's provider: the account is kept, by its id.
   const KEYED = '019a0000-0000-7000-8000-000000000003';
   chats.onEvent({ kind: 'init', sessionId: KEYED, engine: 'codex' }, { sessionId: KEYED, cwd: work, title: 'on the key' }, { model: 'gpt-6.1-sol', provider: 'canopy-openai', accountId: 'codex-key-1' });
@@ -464,8 +467,8 @@ test('history: a chat too long to read whole opens with a marker saying where it
   assert.deepEqual(await chats.history(ID, { session: { history: async () => ({ ok: true, events, truncated: false }) } }), events);
 });
 
-test('history: a failure is one plain notice, never an exception', async () => {
-  const notice = (text) => [{ kind: 'notice', level: 'warn', text }];
+test('history: a failure is one plain notice, never an exception, that says whether the chat is gone or unreadable', async () => {
+  const notice = (text) => [{ kind: 'notice', level: 'warn', text, code: text.startsWith('Could not') ? 'history-unavailable' : 'history-gone' }];
   const gone = registry({ service: fakeService({ turns: { ok: false, code: 'not-found', message: 'That chat is no longer on disk.' } }) });
   assert.deepEqual(await gone.chats.history(ID), notice('That chat is no longer on disk.'));
   assert.deepEqual(await gone.chats.history(ID, { session: { history: async () => ({ ok: false, code: 'not-found', message: 'x' }) } }), notice('That chat is no longer on disk.'));
@@ -931,4 +934,45 @@ test('models: Codex set to a model list file (model_catalog_json) says so, asked
   const quiet = fakeService({ account: SIGNED_IN, models: { ok: true, models: [row('gpt-6.1-sol')] } });
   quiet.call = async () => { throw new Error('boom'); };
   assert.deepEqual((await registry({ service: quiet }).chats.models()).codex, { installed: true, signedIn: true });
+});
+
+test('the login a chat began on is kept apart from its provider: a second login\'s folder too, through a restart', () => {
+  const { chats, state } = registry();
+  const FOLDER = '019a0000-0000-7000-8000-0000000000f1';
+  // A login kept in a folder of its own names no provider: its process was started in that folder.
+  chats.onEvent({ kind: 'init', sessionId: FOLDER, engine: 'codex' }, { sessionId: FOLDER, cwd: work, title: 'second' }, { model: 'gpt-6.1-sol', provider: null, home: '/data/codex-accounts/second', accountId: 'codex-0123ab' });
+  assert.deepEqual(chats.loginOf(FOLDER), { login: 'folder', account: 'codex-0123ab' });
+  assert.equal(chats.accountOf(FOLDER), 'codex-0123ab');
+  const KEYED = '019a0000-0000-7000-8000-0000000000f2';
+  chats.onEvent({ kind: 'init', sessionId: KEYED, engine: 'codex' }, { sessionId: KEYED, cwd: work, title: 'key' }, { provider: 'canopy-openai', home: null, accountId: 'codex-key-1' });
+  assert.deepEqual(chats.loginOf(KEYED), { login: 'key', account: 'codex-key-1' });
+  const again = registry({ saved: state.codexChats }).chats;
+  assert.deepEqual(again.loginOf(FOLDER), { login: 'folder', account: 'codex-0123ab' }, 'through a restart');
+  // A kind with no account named is not known.
+  const BARE = '019a0000-0000-7000-8000-0000000000f3';
+  chats.onEvent({ kind: 'init', sessionId: BARE, engine: 'codex' }, { sessionId: BARE, cwd: work, title: 'x' }, { provider: null, home: '/data/x', accountId: null });
+  assert.equal(chats.loginOf(BARE), null);
+  assert.equal('login' in state.codexChats[BARE], false);
+});
+
+test('a chat recorded before its login was kept is in doubt only if a second login was there when it began; your answer is kept once', () => {
+  const OLD = '019a0000-0000-7000-8000-0000000000e1', KEY = '019a0000-0000-7000-8000-0000000000e2', NEW = '019a0000-0000-7000-8000-0000000000e3';
+  const saved = {
+    [OLD]: { cwd: work, title: 'old', createdAt: 5000 },
+    [KEY]: { cwd: work, title: 'key', createdAt: 5000, account: 'codex-key-1' },
+    [NEW]: { cwd: work, title: 'new', createdAt: 5000, login: 'own' },
+  };
+  const { chats, state } = registry({ saved });
+  const logins = [{ id: 'codex-early', addedAt: 1000 }, { id: 'codex-late', addedAt: 9000 }, { id: 'codex-earlier', addedAt: 500 }];
+  assert.deepEqual(chats.loginsItMayBeOn(OLD, logins).map((a) => a.id), ['codex-early', 'codex-earlier'], 'added before it began, newest first');
+  assert.deepEqual(chats.loginsItMayBeOn(OLD, [{ id: 'codex-late', addedAt: 9000 }]), [], 'added after: it began on Codex’s own');
+  assert.deepEqual(chats.loginsItMayBeOn(KEY, logins), [], 'a pasted key was always recorded');
+  assert.deepEqual(chats.loginsItMayBeOn(NEW, logins), [], 'recorded');
+  assert.deepEqual(chats.loginsItMayBeOn('019a0000-0000-7000-8000-0000000000e9', logins), [], 'not one of Canopy’s own');
+  assert.equal(chats.setLogin(OLD, { login: 'folder' }), false, 'a login of its own folder needs its account');
+  assert.equal(chats.setLogin(OLD, { login: 'folder', account: 'codex-early' }), true);
+  assert.deepEqual(chats.loginOf(OLD), { login: 'folder', account: 'codex-early' });
+  assert.deepEqual(chats.loginsItMayBeOn(OLD, logins), []);
+  assert.equal(chats.setLogin(OLD, { login: 'own' }), false, 'set down once');
+  assert.equal(state.codexChats[OLD].login, 'folder');
 });

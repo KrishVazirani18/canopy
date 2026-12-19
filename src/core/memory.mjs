@@ -30,6 +30,7 @@ import { looksSecret, projectOf } from './memory-store.mjs';
 import { matchScore, terms } from './memory-match.mjs';
 import { eligible, replyDefault, restriction } from './memory-policy.mjs';
 import { withContext } from './notes.mjs';
+import { samePath } from './path-keys.mjs';
 
 /** Claude Code's project folder name for a path: every non-alphanumeric character becomes "-". */
 export const projectSlug = (dir) => path.resolve(dir).replace(/[^a-zA-Z0-9]/g, '-');
@@ -43,7 +44,7 @@ const MAX_CHARS = 12_000; // the index is one line per note; cap it so a runaway
  */
 export function personalMemoryNote(cwd, { home = os.homedir(), configDir = process.env.CLAUDE_CONFIG_DIR || path.join(home, '.claude') } = {}) {
   try {
-    if (!cwd || path.resolve(cwd) === path.resolve(home)) return undefined; // home chats load it natively
+    if (!cwd || samePath(cwd, home)) return undefined; // home chats load it natively
     const dir = path.join(configDir, 'projects', projectSlug(home), 'memory');
     const index = path.join(dir, 'MEMORY.md');
     if (!existsSync(index)) return undefined;
@@ -138,9 +139,10 @@ export function historyHint(text, { sessionId, otherChats, cwd, handoff }) {
   if (!root) return null;
   const matches = [];
   for (const r of otherChats.recent(cwd)) {
-    if ((r.project && r.project !== root) || r.id === sessionId || !/^[a-z0-9][a-z0-9_-]{7,79}$/i.test(r.id) || !r.cwd) continue;
+    // samePath: on Windows the same folder may come spelled in another case.
+    if ((r.project && !samePath(r.project, root)) || r.id === sessionId || !/^[a-z0-9][a-z0-9_-]{7,79}$/i.test(r.id) || !r.cwd) continue;
     const score = matchScore(asked, { title: r.title, text: r.preview }, true);
-    if (score && (r.project ?? projectOf(r.cwd)) === root) matches.push({ id: r.id, score, cwd: r.cwd });
+    if (score && samePath(r.project ?? projectOf(r.cwd), root)) matches.push({ id: r.id, score, cwd: r.cwd });
   }
   matches.sort((a, b) => b.score - a.score);
   if (!matches.length || matches[0].score === matches[1]?.score) return null;
@@ -290,7 +292,7 @@ const readCapped = (file, cap) => {
  * @param {string} cwd
  * @param {{ home?: string, codexHome?: string }} [o]
  */
-export function codexMemoryNote(cwd, { home, codexHome } = {}) {
+export function codexMemoryNote(cwd, { home, codexHome, platform = process.platform } = {}) {
   try {
     // A chat's own environment says where Codex lives; this process's is only asked when the chat's says nothing.
     const dir = codexHome || (home ? path.join(home, '.codex') : process.env.CODEX_HOME || path.join(os.homedir(), '.codex'));
@@ -307,12 +309,17 @@ export function codexMemoryNote(cwd, { home, codexHome } = {}) {
     const mine = [];
     if (root) {
       // A heading names one folder, or several joined by " and " (a folder's own name may hold those words too).
-      const here = [...new Set([root, path.resolve(cwd)])];
-      const names = (line, dir) => { const h = line.replace(/^#+\s*/, '').trim(); return h === dir || h.startsWith(`${dir} and `) || h.endsWith(` and ${dir}`) || h.includes(` and ${dir} and `); };
+      // On Windows Codex names a folder C:\Users\... (or \\server\share\...), and the same folder in any case and
+      // with either slash: both sides are compared with backslashes, in lower case.
+      const win = platform === 'win32';
+      const fold = (s) => (win ? s.replaceAll('/', '\\').toLowerCase() : s);
+      const here = [...new Set([root, path.resolve(cwd)])].map(fold);
+      const names = (line, dir) => { const h = fold(line.replace(/^#+\s*/, '').trim()); return h === dir || h.startsWith(`${dir} and `) || h.endsWith(` and ${dir}`) || h.includes(` and ${dir} and `); };
+      const heading = win ? /^(#{3,4}) (?:\/|[a-z]:[\\/]|\\\\)/i : /^(#{3,4}) \//;
       for (const index of sections.filter(isIndex)) {
         const lines = index.split('\n');
         for (let i = 0; i < lines.length; i++) {
-          const m = /^(#{3,4}) \//.exec(lines[i]);
+          const m = heading.exec(lines[i]);
           if (!m || !here.some((dir) => names(lines[i], dir))) continue;
           const level = m[1].length;
           let end = i + 1;

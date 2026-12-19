@@ -59,7 +59,7 @@ test('updateCodex runs Codex\'s own `codex update` and judges by the version bef
 
 test('updateCodex: an install Codex cannot update, a timeout and a broken command all fail cleanly with a reason', async () => {
   let f = fakeRun(['0.153.4', '0.153.4'], { ok: false, stderr: 'Updating Codex...\nerror: this install is manual or unknown; update it yourself\n' });
-  assert.deepEqual(await C.updateCodex({ codexPath: '/c', env: {}, runFn: f.runFn }), { result: 'failed', version: '0.153.4', detail: 'error: this install is manual or unknown; update it yourself' });
+  assert.deepEqual(await C.updateCodex({ codexPath: '/c', env: {}, runFn: f.runFn }), { result: 'failed', version: '0.153.4', detail: 'error: this install is manual or unknown; update it yourself', output: 'Updating Codex... ⏎ error: this install is manual or unknown; update it yourself' });
 
   f = fakeRun(['0.153.4', '0.153.4'], { ok: false, timedOut: true });
   assert.match((await C.updateCodex({ codexPath: '/c', env: {}, runFn: f.runFn })).detail, /took too long/);
@@ -68,7 +68,7 @@ test('updateCodex: an install Codex cannot update, a timeout and a broken comman
   assert.equal((await C.updateCodex({ codexPath: '/c', env: {}, runFn: f.runFn })).detail, 'Codex did not say why.');
 
   f = fakeRun([], { ok: false, stderr: 'no such file' });
-  assert.deepEqual(await C.updateCodex({ codexPath: '/c', env: {}, runFn: f.runFn }), { result: 'failed', version: null, detail: 'no such file' });
+  assert.deepEqual(await C.updateCodex({ codexPath: '/c', env: {}, runFn: f.runFn }), { result: 'failed', version: null, detail: 'no such file', output: 'no such file' });
 
   assert.deepEqual(await C.updateCodex({ codexPath: null, runFn: async () => assert.fail('nothing is run without Codex') }), { result: 'failed', version: null, detail: 'Codex is not installed.' });
   const thrown = await C.updateCodex({ codexPath: '/c', env: {}, runFn: async () => { throw new Error('spawn EACCES'); } });
@@ -188,7 +188,7 @@ test('the user\'s own "do not check for updates" in Codex blocks the schedule, s
   assert.equal(harness({ saved: other.saved }).upkeep.status().autoUpdate, false);
 });
 
-test('a failed update is one quiet status line, with nothing retried before the next six-hour check', async () => {
+test('a failed update is one quiet status line, tried again in an hour rather than six', async () => {
   const h = harness({ update: () => ({ result: 'failed', version: '0.153.4', detail: 'error: this install is manual or unknown' }) });
   h.upkeep.start();
   await h.fire();
@@ -196,7 +196,7 @@ test('a failed update is one quiet status line, with nothing retried before the 
   assert.deepEqual([s.lastCheck.result, s.lastCheck.detail], ['failed', 'error: this install is manual or unknown']);
   assert.deepEqual(h.notes, [], 'no toast for it');
   assert.equal(h.pending().length, 1);
-  assert.equal(h.pending()[0].ms, 6 * HOUR);
+  assert.equal(h.pending()[0].ms, HOUR);
   assert.equal(W.upkeepLine(s), 'Couldn’t update: error: this install is manual or unknown');
 });
 
@@ -298,7 +298,7 @@ test('the status line under "Version" says the same things for Codex as for Clau
   const at = NOW - 5 * MIN;
   assert.equal(W.upkeepLine(status({ version: '0.167.2', lastUpdate: { at, from: '0.153.4', to: '0.167.2' }, lastCheck: { at, result: 'updated', version: '0.167.2', detail: null, reason: 'scheduled' } }), false, NOW), 'Updated from 0.153.4 · 5 min ago');
   assert.equal(W.upkeepLine(status({ lastCheck: { at, result: 'failed', version: '0.153.4', detail: 'brew is not on your PATH', reason: 'manual' } }), false, NOW), 'Couldn’t update: brew is not on your PATH');
-  assert.equal(W.upkeepLine(status({ lastCheck: { at, result: 'failed', version: null, detail: null, reason: 'manual' } }), false, NOW), 'Couldn’t update: unknown error');
+  assert.equal(W.upkeepLine(status({ lastCheck: { at, result: 'failed', version: null, detail: null, reason: 'manual' } }), false, NOW), 'Couldn’t update');
   assert.equal(W.upkeepLine(status({ version: '0.150.0', behind: true }), false, NOW), 'Older than Canopy needs (0.153.4). Updating soon.');
   assert.equal(W.upkeepLine(status({ version: '0.150.0', behind: true, autoUpdate: false }), false, NOW), 'Older than Canopy needs (0.153.4). Check now to update.');
   assert.equal(W.upkeepLine(status({ version: '0.150.0', behind: true, blockedBy: C.CODEX_UPDATES_OFF }), false, NOW), 'Older than Canopy needs (0.153.4). Check now to update.');
@@ -338,4 +338,122 @@ test('the three toasts are the same for both tools, with the name swapped', () =
   assert.deepEqual(W.upkeepToast('Claude Code', { kind: 'updated', from: '2.1.321', to: '2.1.322' }), { id: 'upkeep', title: 'Claude Code updated to 2.1.322', description: 'New chats use it right away.', good: false });
   assert.deepEqual(W.upkeepToast('Claude Code', { kind: 'repaired', from: '2.1.321', to: '2.1.322' }), { id: 'upkeep', title: 'Claude Code updated to 2.1.322', description: 'It was too old for Canopy. Send your message again.', good: true });
   assert.equal(W.upkeepToast('Claude Code', { kind: 'drift', label: 'system/new_thing' }), null);
+});
+
+// ---- a Codex install missing one of its parts ----
+// The real Codex is never touched: each test builds a package in a temporary folder, and no reinstall is ever run.
+
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import nodePath from 'node:path';
+
+const tmps = [];
+after(() => { for (const d of tmps) rmSync(d, { recursive: true, force: true }); });
+
+/** A Homebrew prefix with Codex's package in its Caskroom, as 0.177.4 lays it out, and `bin/codex` linked to it. */
+function fakeInstall({ mentions = true, host = true, brew = true, pkg = true } = {}) {
+  // /var is /private/var on a Mac, and .native spells out a short name like RUNNER~1 on Windows, as Codex's own path is read.
+  const prefix = realpathSync.native(mkdtempSync(nodePath.join(tmpdir(), 'canopy-codex-install-')));
+  tmps.push(prefix);
+  const root = nodePath.join(prefix, 'Caskroom', 'codex', '0.177.4');
+  for (const d of ['bin', 'codex-path', 'codex-resources']) mkdirSync(nodePath.join(root, d), { recursive: true });
+  mkdirSync(nodePath.join(prefix, 'bin'));
+  if (pkg) writeFileSync(nodePath.join(root, 'codex-package.json'), JSON.stringify({ layoutVersion: 1, version: '0.177.4', entrypoint: 'bin/codex', execServer: 'bin/codex-exec-server', resourcesDir: 'codex-resources', pathDir: 'codex-path' }));
+  writeFileSync(nodePath.join(root, 'bin', 'codex'), `binary...${mentions ? 'failed to spawn codex-code-mode-host' : 'nothing of the sort'}...`);
+  writeFileSync(nodePath.join(root, 'bin', 'codex-exec-server'), '');
+  if (host) writeFileSync(nodePath.join(root, 'bin', 'codex-code-mode-host'), '');
+  if (brew) writeFileSync(nodePath.join(prefix, 'bin', 'brew'), '');
+  symlinkSync(nodePath.join(root, 'bin', 'codex'), nodePath.join(prefix, 'bin', 'codex'));
+  return { prefix, root, codex: nodePath.join(prefix, 'bin', 'codex') };
+}
+
+test('codexInstallGaps: a whole install has nothing missing, and the brew that owns it is found through the link', async () => {
+  const f = fakeInstall();
+  const g = await C.codexInstallGaps(f.codex);
+  assert.deepEqual(g.missing, []);
+  assert.equal(g.brew, nodePath.join(f.prefix, 'bin', 'brew'));
+  assert.match(g.root, /Caskroom[\\/]codex[\\/]0\.177\.4$/);
+});
+
+test('codexInstallGaps: the code-mode host deleted from beside Codex is missing (what broke Codex on Dec 13)', async () => {
+  const f = fakeInstall({ host: false });
+  assert.deepEqual((await C.codexInstallGaps(f.codex)).missing, ['bin/codex-code-mode-host']);
+  // A Codex that never mentions the helper does not need it: a release that drops it is never "repaired" in a loop.
+  assert.deepEqual((await C.codexInstallGaps(fakeInstall({ host: false, mentions: false }).codex)).missing, []);
+});
+
+test('codexInstallGaps: what codex-package.json names is checked too', async () => {
+  const f = fakeInstall();
+  rmSync(nodePath.join(f.root, 'bin', 'codex-exec-server'));
+  rmSync(nodePath.join(f.root, 'codex-path'), { recursive: true });
+  assert.deepEqual((await C.codexInstallGaps(f.codex)).missing, ['bin/codex-exec-server', 'codex-path']);
+});
+
+test('codexInstallGaps: not Codex\'s package, or no Codex, is never checked; a package without its brew is not Homebrew\'s to fix', async () => {
+  assert.deepEqual(await C.codexInstallGaps(fakeInstall({ pkg: false, host: false }).codex), { root: null, missing: [], brew: null });
+  assert.deepEqual(await C.codexInstallGaps('/no/such/codex'), { root: null, missing: [], brew: null });
+  assert.deepEqual(await C.codexInstallGaps(null), { root: null, missing: [], brew: null });
+  const g = await C.codexInstallGaps(fakeInstall({ host: false, brew: false }).codex);
+  assert.deepEqual([g.missing, g.brew], [['bin/codex-code-mode-host'], null]);
+});
+
+test('fileMentions finds text that straddles two reads of a large file', async () => {
+  const dir = mkdtempSync(nodePath.join(tmpdir(), 'canopy-mentions-'));
+  tmps.push(dir);
+  const file = nodePath.join(dir, 'big');
+  const pad = Buffer.alloc(4 * 1024 * 1024 - 5, 0x61); // the first read ends five bytes into the name
+  writeFileSync(file, Buffer.concat([pad, Buffer.from('codex-code-mode-host'), pad]));
+  assert.equal(await C.fileMentions(file, 'codex-code-mode-host'), true);
+  assert.equal(await C.fileMentions(file, 'codex-voice-host'), false);
+  assert.equal(await C.fileMentions(nodePath.join(dir, 'gone'), 'x'), false);
+});
+
+test('codexInstallBroken: Codex\'s own words for a helper it could not start', () => {
+  assert.equal(C.codexInstallBroken('failed to spawn code-mode host /opt/homebrew/Caskroom/codex/0.177.4/bin/codex-code-mode-host: host executable was not found'), true);
+  assert.equal(C.codexInstallBroken('command not found: foo'), false);
+  assert.equal(C.codexInstallBroken(null), false);
+});
+
+test('repairCodexInstall: a Homebrew install is reinstalled by its own brew, offline-friendly, and checked again after', async () => {
+  const seen = [];
+  let fixed = false;
+  const gapsFn = async () => (fixed ? { root: '/r', missing: [], brew: '/opt/homebrew/bin/brew' } : { root: '/r', missing: ['bin/codex-code-mode-host'], brew: '/opt/homebrew/bin/brew' });
+  const runFn = async (cmd, args, opts) => { seen.push({ cmd, args: args.join(' '), env: opts.env }); fixed = true; return { ok: true, stdout: '', stderr: '' }; };
+  assert.deepEqual(await C.repairCodexInstall({ codexPath: '/c', env: { PATH: '/usr/bin' }, gapsFn, runFn }), { result: 'fixed', missing: ['bin/codex-code-mode-host'] });
+  assert.deepEqual(seen.map((s) => `${s.cmd} ${s.args}`), ['/opt/homebrew/bin/brew reinstall --cask codex']);
+  assert.equal(seen[0].env.HOMEBREW_NO_AUTO_UPDATE, '1', 'no Homebrew refresh first: the chat is waiting');
+});
+
+test('repairCodexInstall: a whole install runs nothing; another kind of install is reported, never reinstalled on a guess', async () => {
+  const runFn = async () => assert.fail('nothing is run');
+  assert.deepEqual(await C.repairCodexInstall({ codexPath: '/c', gapsFn: async () => ({ root: '/r', missing: [], brew: '/b' }), runFn }), { result: 'whole' });
+  assert.deepEqual(await C.repairCodexInstall({ codexPath: '/c', gapsFn: async () => ({ root: null, missing: [], brew: null }), runFn }), { result: 'whole' });
+  assert.deepEqual(await C.repairCodexInstall({ codexPath: '/c', gapsFn: async () => ({ root: '/r', missing: ['bin/codex-code-mode-host'], brew: null }), runFn }),
+    { result: 'failed', missing: ['bin/codex-code-mode-host'], detail: 'Codex is missing codex-code-mode-host. Reinstall Codex to fix it.' });
+});
+
+test('repairCodexInstall: a reinstall that did not put it back fails with brew\'s last line; nothing throws', async () => {
+  const gapsFn = async () => ({ root: '/r', missing: ['bin/codex-code-mode-host'], brew: '/b' });
+  const r = await C.repairCodexInstall({ codexPath: '/c', gapsFn, runFn: async () => ({ ok: false, stdout: '', stderr: 'Error: Download failed\n' }) });
+  assert.deepEqual(r, { result: 'failed', missing: ['bin/codex-code-mode-host'], detail: 'Codex is missing codex-code-mode-host, and reinstalling failed: Error: Download failed' });
+  const t = await C.repairCodexInstall({ codexPath: '/c', gapsFn, runFn: async () => ({ ok: false, timedOut: true }) });
+  assert.match(t.detail, /took too long/);
+  assert.equal((await C.repairCodexInstall({ codexPath: '/c', gapsFn: async () => { throw new Error('boom'); } })).result, 'failed');
+});
+
+test('the loop: parts put back are logged and told as "repaired", in their own words', async () => {
+  const h = harness({ busy: true, update: () => ({ result: 'current', version: '0.153.4', fixed: ['bin/codex-code-mode-host'] }) });
+  await h.upkeep.repair();
+  assert.deepEqual(h.notes, [{ kind: 'fixed', parts: ['bin/codex-code-mode-host'] }]);
+  assert.equal(h.logs.includes('codex update (repair): current · put back bin/codex-code-mode-host'), true, h.logs.join(' | '));
+  assert.deepEqual(W.upkeepToast('Codex', h.notes[0]), { id: 'upkeep:codex', title: 'Codex repaired', description: 'Part of its install was missing and is back. Send your message again.', good: true });
+});
+
+test('a failed check reads in plain words: a server out of reach says so, a bare "run doctor" is never shown', () => {
+  assert.equal(W.failedLine('Couldn’t reach the update server.'), 'Couldn’t reach the update server');
+  // Saved by an older Canopy: the tool's own words.
+  assert.equal(W.failedLine('Error: failed to check for updates: failed to fetch manifest: Get "https://x.run.app/m.json": dial tcp: lookup x.run.app: no such host'), 'Couldn’t reach the update server');
+  assert.equal(W.failedLine('Try running "claude doctor" for diagnostics'), 'Couldn’t update');
+  assert.equal(W.failedLine(null), 'Couldn’t update');
+  assert.equal(W.failedLine('The update took too long and was stopped.'), 'Couldn’t update: The update took too long and was stopped.');
 });

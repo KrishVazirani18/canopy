@@ -10,6 +10,7 @@ import { toast } from 'sonner';
 import { markNoticeShown, noticeOnScreen, subscribeTelemetry, telemetryStatus } from '@/lib/telemetry';
 import { noticeDue } from '@/lib/telemetry-rules';
 import { ui } from '@/lib/ui';
+import { systemWords } from '@/lib/platform';
 
 const ID = 'usage-notice';
 const SETTLE_MS = 1500; // shown once the launch logo has gone and the window has settled
@@ -18,9 +19,9 @@ const SETTLE_MS = 1500; // shown once the launch logo has gone and the window ha
 export function UsageNotice({ onSettings, onOk }: { onSettings: () => void; onOk: () => void }) {
   return (
     <div className="w-[var(--width,356px)] rounded-lg border bg-popover p-4 text-popover-foreground shadow-[0_4px_12px_rgb(0_0_0/0.1)]">
-      <div className="text-ui font-medium">Your chats stay on your Mac</div>
+      <div className="text-ui font-medium">Your chats stay on your {systemWords().computer}</div>
       <p className="mt-0.5 text-small text-muted-foreground">
-        To get better, Canopy shares only counts, under a random ID for this Mac: which features you use, and how many messages you send in Canopy, Claude Code and Codex. Never what you write, your code or your files.
+        To get better, Canopy shares only counts, under a random ID for this {systemWords().computer}: which features you use, and how many messages you send in Canopy, Claude Code and Codex. Never what you write, your code or your files.
       </p>
       <div className="mt-3 flex justify-end gap-2">
         <button type="button" onClick={onSettings}

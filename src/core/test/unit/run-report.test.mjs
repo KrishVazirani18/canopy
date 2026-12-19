@@ -66,3 +66,14 @@ test('a block with no language has Run only when it is commands', () => {
   assert.equal(R.plainCommand(Array(13).fill('ls').join('\n')), null);
   assert.equal(R.plainCommand('   '), null);
 });
+
+test('a PowerShell or Command Prompt block (Windows) is reported in its own language and read back; a shell’s stays sh', () => {
+  const mac = R.runReport('ls', 0, 'a\r\n');
+  assert.equal(mac, R.runReport('ls', 0, 'a\r\n', 'sh')); // every block on a Mac, as before
+  assert.match(mac, /\n```sh\nls\n```\n/);
+  for (const fence of ['powershell', 'cmd']) {
+    const text = R.runReport('dir', 1, 'nope\r\n', fence);
+    assert.match(text, new RegExp(`\\n\`\`\`${fence}\\ndir\\n\`\`\`\\n`));
+    assert.deepEqual(R.parseRunReport(text), { code: 'dir', exitCode: 1, output: 'nope' });
+  }
+});

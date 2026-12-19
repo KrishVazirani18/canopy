@@ -1,7 +1,7 @@
 // Environment discovery: the user's shell environment, their real `claude`, login state,
 // their saved Claude Code preferences, and the file and git lookups the UI needs.
 // Everything here is defensive: nothing exported from this file throws or rejects.
-import { execFile, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { constants as FS, accessSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { access, readFile, readdir, realpath, stat } from 'node:fs/promises';
@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { makeRedactor } from './redact.mjs';
+import { envGet, findTool, mergeDirs, pathDirs, powerShell, registryPath, runTool, windowsInstallPlaces, withPath } from './processes.mjs';
 
 // ---------- small process helpers ----------
 
@@ -22,7 +23,8 @@ function neutralCwd() {
 function run(cmd, args, opts = {}) {
   return new Promise((resolve) => {
     try {
-      const child = execFile(cmd, args, { timeout: 8000, killSignal: 'SIGKILL', maxBuffer: 10 * 1024 * 1024, windowsHide: true, ...opts }, (err, stdout, stderr) => {
+      // runTool is execFile on a Mac; on Windows it also starts an npm `.cmd` launcher (see processes.mjs).
+      const child = runTool(cmd, args, { timeout: 8000, killSignal: 'SIGKILL', maxBuffer: 10 * 1024 * 1024, windowsHide: true, ...opts }, (err, stdout, stderr) => {
         resolve({
           ok: !err, stdout: stdout?.toString() ?? '', stderr: stderr?.toString() ?? '', err: err ?? null,
           timedOut: !!err && (err.killed === true || err.code === 'ETIMEDOUT'),
@@ -72,10 +74,23 @@ export function scrubEnv(env) {
 }
 
 const MINIMAL_KEYS = ['PATH', 'HOME', 'USER', 'LANG', 'LC_ALL', 'TMPDIR'];
+// What a program on Windows cannot start without (SystemRoot above all: without it even DNS and TLS fail), and where
+// it keeps the user's own files. None of these holds a secret.
+const WINDOWS_KEYS = ['SystemRoot', 'SystemDrive', 'windir', 'ComSpec', 'PATHEXT', 'USERPROFILE', 'USERNAME', 'APPDATA', 'LOCALAPPDATA',
+  'ProgramData', 'ProgramFiles', 'ProgramFiles(x86)', 'ProgramW6432', 'HOMEDRIVE', 'HOMEPATH', 'TEMP', 'TMP', 'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE'];
 /** The few variables a helper command (git) needs. Secrets in the session environment never reach it. */
-export function minimalEnv(env) {
+export function minimalEnv(env, platform = process.platform) {
   const out = {};
   const src = env && typeof env === 'object' ? env : {};
+  if (platform === 'win32') {
+    // Windows finds a variable whatever its case (`Path`, `SYSTEMROOT`): so does this, and hands it on as named here.
+    for (const k of [...MINIMAL_KEYS, ...WINDOWS_KEYS]) { const v = envGet(src, k, 'win32'); if (typeof v === 'string' && v) out[k] = v; }
+    const root = out.SystemRoot ?? 'C:\\Windows';
+    if (!out.PATH) out.PATH = `${root}\\System32;${root}`;
+    if (!out.SystemRoot) out.SystemRoot = root;
+    if (!out.HOME) out.HOME = os.homedir();
+    return out;
+  }
   for (const k of MINIMAL_KEYS) if (typeof src[k] === 'string' && src[k]) out[k] = src[k];
   if (!out.PATH) out.PATH = '/usr/bin:/bin:/usr/sbin:/sbin';
   if (!out.HOME) out.HOME = os.homedir();
@@ -156,9 +171,38 @@ function captureShellEnv(shell, flag, env, timeoutMs) {
   });
 }
 
+/**
+ * The environment sessions get on Windows. There is no login shell to ask: an app started from the Start menu
+ * already has the user's environment (PATH, keys set in System Properties), unlike a Mac app started from the Dock.
+ * What it may lack is what changed since: an installer that just added its folder to the user's PATH (Claude Code's
+ * adds %USERPROFILE%\.local\bin) changes the registry, not running programs. So the registry's PATH, machine
+ * then user, is added after this process's own, and so are the folders Claude Code and npm put tools in. PATH ends
+ * up under the one name `PATH` whatever Windows called it, so the rest of Canopy can read `env.PATH`.
+ * `registry` is the test seam (processes.mjs registryPath).
+ * @returns {Promise<{env: Record<string,string>, shellOk: boolean, tookMs: number, reason: string|null, shell: string}>}
+ */
+export async function windowsEnv(base, { registry = registryPath, home = os.homedir() } = {}) {
+  const t0 = Date.now();
+  const src = base && typeof base === 'object' ? base : {};
+  let fresh = [];
+  try { fresh = await registry({ env: src }); } catch { /* this process's PATH alone */ }
+  const w = path.win32;
+  const profile = str(envGet(src, 'USERPROFILE', 'win32')) ?? home;
+  const roaming = str(envGet(src, 'APPDATA', 'win32')) ?? w.join(profile, 'AppData', 'Roaming');
+  const dirs = mergeDirs(mergeDirs(pathDirs(src, 'win32'), fresh, 'win32'), [w.join(profile, '.local', 'bin'), w.join(roaming, 'npm')], 'win32');
+  const env = withPath(src, dirs, 'win32');
+  if (!env.HOME) env.HOME = profile;
+  if (!env.USER) { try { env.USER = os.userInfo().username; } catch { /* leave unset */ } }
+  // No locale variable is a Windows thing; Git Bash's tools (which Claude Code's Bash tool runs) read it for UTF-8.
+  if (!env.LANG && !env.LC_ALL && !env.LC_CTYPE) env.LANG = 'C.UTF-8';
+  // SHELL is left alone: on Windows it would tell Claude Code which shell to run its commands in.
+  return { env, shellOk: true, tookMs: Date.now() - t0, reason: null, shell: powerShell(env) };
+}
+
 async function loadShellEnvOnce(timeoutMs, shellOverride) {
   const t0 = Date.now();
   const base = scrubEnv(process.env);
+  if (process.platform === 'win32' && !shellOverride) return windowsEnv(base);
   const shell = shellOverride ?? pickShell();
   let vars = null, reason = null;
   if (process.platform === 'win32') reason = 'unsupported';
@@ -197,6 +241,7 @@ let shellMemo = null;
 // The environment the login shell gave, once it has been read: the one sessions run with (see configHome).
 let shellEnvSeen = null;
 /**
+ * On Windows, see windowsEnv: no shell is run.
  * Mac apps launched from the Dock don't inherit the terminal's environment (PATH, API keys…).
  * Load it from the user's login shell so Claude's tools see what they would in Terminal.
  * Memoized: pass `force` to run the shell again.
@@ -228,7 +273,8 @@ export function loadShellEnv(opts) {
  */
 export function configHome(env) {
   const e = env && typeof env === 'object' ? env : shellEnvSeen ?? process.env;
-  return str(e.CLAUDE_CONFIG_DIR) ?? path.join(os.homedir(), '.claude');
+  // envGet: on Windows the variable may be spelled in any case, and is still the one Claude Code reads.
+  return str(envGet(e, 'CLAUDE_CONFIG_DIR')) ?? path.join(os.homedir(), '.claude');
 }
 
 // ---------- finding claude ----------
@@ -258,9 +304,13 @@ async function isWorldWritable(p) { try { return ((await stat(p)).mode & 0o002) 
  * as the terminal would resolve it), then the standard install locations.
  * @returns {Promise<{path: string, realPath: string, source: 'override'|'path'|'default'} | null>}
  */
-export async function findClaudeDetailed(env) {
+export async function findClaudeDetailed(env, platform = process.platform) {
   try {
     const e = env && typeof env === 'object' ? env : process.env;
+    if (platform === 'win32') {
+      // claude.exe from Anthropic's installer or WinGet, or npm's claude.cmd (which runs its claude.exe: see processes.mjs).
+      return await findTool('claude', { env: e, override: e.CANOPY_CLAUDE_PATH, extra: windowsInstallPlaces('claude', e), platform });
+    }
     const tried = new Set();
     const attempt = async (p, source) => {
       if (tried.has(p)) return null;

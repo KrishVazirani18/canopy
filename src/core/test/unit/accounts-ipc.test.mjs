@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { registerAccounts } from '../../../accounts-ipc.mjs';
+import { fakeBin } from '../fake-bin.mjs';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'canopy-unit-accounts-ipc-'));
 after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -19,9 +20,8 @@ function wire({ codex = true, state = {} } = {}) {
   const folder = path.join(root, `w${++seq}`);
   fs.mkdirSync(folder, { recursive: true });
   const runs = path.join(folder, 'runs');
-  const bin = path.join(folder, 'claude');
-  fs.writeFileSync(bin, `#!/bin/sh\necho run >> '${runs}'\necho '{"loggedIn":true,"authMethod":"api_key","apiProvider":"firstParty","apiKeySource":"/login managed key","email":"me@example.com","orgId":"o1","orgName":"Acme","configDirectory":"/Users/someone/.claude"}'\n`);
-  fs.chmodSync(bin, 0o755);
+  // A stand-in for `claude`: a shell script, and on Windows an .exe that runs it (../fake-bin.mjs).
+  const bin = fakeBin(path.join(folder, 'claude'), `echo run >> '${runs}'\necho '{"loggedIn":true,"authMethod":"api_key","apiProvider":"firstParty","apiKeySource":"/login managed key","email":"me@example.com","orgId":"o1","orgName":"Acme","configDirectory":"/Users/someone/.claude"}'`);
   const channels = new Map(), sent = [], logs = [];
   const tool = { path: bin, env: ENV };
   const accounts = registerAccounts((channel, fn) => channels.set(channel, fn), {

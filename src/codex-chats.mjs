@@ -24,13 +24,17 @@
 //  - A chat leaves the rows only on evidence that it is gone (Codex lists it as archived, or says it is not on
 //    disk), never because Codex's list happens not to hold it. Even then it is not deleted from the list: it is
 //    marked `gone`, and comes back if Codex lists it again.
-//  - A chat begun on an API key pasted into Canopy is remembered as such (`account`, the account's id: never a
-//    key). Codex keeps a chat on the provider it began on, so that is what says how the chat can be opened again
-//    (core/accounts-codex.mjs `chatAccount`). A chat begun on Codex's own login has no such field.
+//  - The login a chat began on is remembered with it, apart from the model provider: `login` says which kind
+//    ('own': Codex's own login; 'key': an API key pasted into Canopy; 'folder': a login kept in a folder of its own)
+//    and `account` which one, for the two Canopy added (the account's id: never a key). That is what says how the
+//    chat can be opened again (core/accounts-codex.mjs `chatAccount`). A chat recorded before `login` was kept has
+//    only `account`, and only when it began on a pasted key: one with neither may have begun on any login.
 import path from 'node:path';
+import { DEFAULT_ID } from './core/accounts-codex.mjs';
 import { adaptHistory } from './core/codex-adapter.mjs';
 import { isEngine } from './core/engines.mjs';
 import { previewOf } from './last-active.mjs';
+import { samePath } from './core/path-keys.mjs';
 
 export const CODEX_CHATS_MAX = 500;
 const LIST_PAGE = 100;                // Codex hands out at most 100 chats a page, whatever is asked for
@@ -49,8 +53,19 @@ const ON_A_KEY = Object.freeze({ ok: true, signedIn: true, requiresAuth: false, 
 
 const isPlain = (o) => o !== null && typeof o === 'object' && !Array.isArray(o);
 const str = (v) => (typeof v === 'string' && v ? v : null);
+const LOGINS = new Set(['own', 'key', 'folder']);
+// The kind of login a live chat's process was started for (codex-session.mjs `provider`, `home`): null when that is
+// not known (no session to ask).
+const loginKind = (session) => {
+  if (!session || typeof session !== 'object') return null;
+  if (str(session.provider)) return 'key';
+  if (str(session.home)) return 'folder';
+  // Started with no account chosen: Codex's own login. An account that is neither is not one this can tell.
+  return 'accountId' in session && (!str(session.accountId) || session.accountId === DEFAULT_ID) ? 'own' : null;
+};
 const clip = (s, n) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n - 1) + '…' : t; };
-const sameDir = (a, b) => typeof a === 'string' && typeof b === 'string' && (a === b || path.resolve(a) === path.resolve(b));
+// One folder however it is spelled: on Windows in any case too (core/path-keys.mjs).
+const sameDir = (a, b) => samePath(a, b);
 const sleep = (ms) => new Promise((r) => { const t = setTimeout(r, ms); t.unref?.(); });
 /** A call to the helper that can neither throw nor reject: null stands for "Codex could not say". */
 const soft = async (fn) => { try { return await fn(); } catch { return null; } };
@@ -215,8 +230,45 @@ export class CodexChats {
     try { return str(this.listed?.folderOf(id)); } catch { return null; }
   }
 
-  /** The pasted key a chat began on, as an account's id, or null: it began on Codex's own login (or is not known here). */
+  /** The account a chat began on (a pasted key or a login in a folder of its own), as an account's id, or null: it
+   *  began on Codex's own login (or is not known here). */
   accountOf(id) { return str(this.get(id)?.account); }
+
+  /**
+   * The login a chat began on: { login: 'own' | 'key' | 'folder', account } (`account` null for 'own'). Null when it is
+   * not known: a chat Canopy did not start, or one recorded before the login was kept (see `legacyLogin`).
+   */
+  loginOf(id) {
+    const e = this.get(id);
+    return e && LOGINS.has(e.login) ? { login: e.login, account: e.login === 'own' ? null : str(e.account) } : null;
+  }
+
+  /**
+   * The logins a chat may have begun on when that was not recorded: a chat of Canopy's own from before `login` was
+   * kept, with no pasted key, may be on Codex's own login or on any of `logins` (logins kept in a folder of their own,
+   * as the registry has them) that was added before the chat began. Those, newest first; empty when it is not in doubt.
+   * @param {string} id
+   * @param {{ id: string, addedAt?: number | null }[]} logins
+   */
+  loginsItMayBeOn(id, logins) {
+    const e = this.get(id);
+    if (!e || LOGINS.has(e.login) || str(e.account) || !Array.isArray(logins)) return [];
+    const began = Number.isFinite(e.createdAt) ? e.createdAt : Infinity;
+    return logins.filter((a) => str(a?.id) && !(Number(a.addedAt) > began)).sort((a, b) => (Number(b.addedAt) || 0) - (Number(a.addedAt) || 0));
+  }
+
+  /**
+   * Set down the login a chat began on, as you said it: 'own', or the id of an account Canopy added with its kind.
+   * Only for a chat of Canopy's own whose login is not known yet. Returns whether it was kept.
+   */
+  setLogin(id, { login, account = null } = {}) {
+    const e = this.#own(id) ? this.#entries().get(id) : null;
+    if (!e || LOGINS.has(e.login) || !LOGINS.has(login) || (login !== 'own' && !str(account))) return false;
+    e.login = login;
+    if (login === 'own') delete e.account; else e.account = account;
+    this.#save({ quiet: true });
+    return true;
+  }
 
   rememberFork(id, fork) {
     this.#entries().set(id, { cwd: fork.runCwd, title: fork.title, createdAt: fork.at, named: 'you', model: fork.settings.model,
@@ -250,8 +302,11 @@ export class CodexChats {
           const sid = str(ev.sessionId);
           if (sid && !list.has(sid)) {
             const at = this.now();
-            // Begun on a pasted key: remembered, because Codex will only ever open this chat on such a key again.
-            const account = str(session?.provider) ? str(session?.accountId) : null;
+            // The login it began on: Codex will only open this chat on that provider again, and Canopy only on that
+            // login. Known from what its process was started for (a key's provider, a login's own folder).
+            const kind = loginKind(session);
+            const account = kind === 'key' || kind === 'folder' ? str(session?.accountId) : null;
+            const login = kind === 'own' || account ? kind : null; // a kind with no account named is not known
             // A chat Codex listed (started in the Codex app or the terminal) is opened here for the first time: it
             // keeps its name, its second line and its place in the sidebar, and a chat with no project keeps its folder.
             const from = this.#listedHas(sid) ? this.listed.get(sid) : null;
@@ -261,7 +316,7 @@ export class CodexChats {
               createdAt: Number.isFinite(ev.createdAt) && ev.createdAt > 0 ? ev.createdAt : from?.createdAt ?? at,
               lastPromptAt: Number.isFinite(from?.updatedAt) ? from.updatedAt : null, model,
               ...(from?.loose === true && { loose: true }),
-              ...(account && { account }),
+              ...(login && { login }), ...(account && { account }),
             });
             changed = true;
           }
@@ -342,7 +397,8 @@ export class CodexChats {
         if (want && !pinned?.has(id) && !want.some((d) => sameDir(d, at))) continue;
         out.push({
           id, title: str(e.title) ?? 'Untitled chat', updated: this.#updated(e) || this.now(), branch: null,
-          cwd: at, preview: str(e.preview), engine: 'codex', ...(loose && { loose: true }),
+          // `named: false` while the title is still your first message, so the window waits for the name (as agy's rows do).
+          cwd: at, preview: str(e.preview), engine: 'codex', ...(!e.named && { named: false }), ...(loose && { loose: true }),
         });
       }
       if (this.listed) out.push(...this.listed.rows(dirs, { pinned, chatsDir: chats, skip: (id) => this.#own(id) }));
@@ -435,11 +491,12 @@ export class CodexChats {
    * @returns {Promise<object[]>}
    */
   async history(id, { session, before } = {}) {
-    const notice = (text) => [{ kind: 'notice', level: 'warn', text }];
+    // `code` tells a chat that is gone from one that could not be read just now (src/handoffs.mjs goes by it).
+    const notice = (text, code) => [{ kind: 'notice', level: 'warn', text, code }];
     if (!str(id)) return [];
     const r = await this.#transcript(id, { session, before });
     if (r.ok) return r.events;
-    return notice(r.code === 'not-found' ? r.message : `Could not load history: ${r.message}`);
+    return r.code === 'not-found' ? notice(r.message, 'history-gone') : notice(`Could not load history: ${r.message}`, 'history-unavailable');
   }
 
   /**

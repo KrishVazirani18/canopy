@@ -10,8 +10,9 @@ test('each workflow reads its own agent journal during the run and from saved la
   const configDir = await mkdtemp(path.join(os.tmpdir(), 'canopy-workflows-'));
   t.after(() => rm(configDir, { recursive: true, force: true }));
   const cwd = '/project';
+  const bucket = path.resolve(cwd).replace(/[^a-zA-Z0-9]/g, '-'); // as Claude Code names the folder: D--project on Windows
   const add = async (sessionId, taskId, runId, label, saved) => {
-    const session = path.join(configDir, 'projects', '-project', sessionId);
+    const session = path.join(configDir, 'projects', bucket, sessionId);
     const dir = path.join(session, 'subagents', 'workflows', runId);
     await mkdir(dir, { recursive: true });
     await writeFile(path.join(dir, 'journal.jsonl'), JSON.stringify({ type: 'started', key: 'step-1', label }));

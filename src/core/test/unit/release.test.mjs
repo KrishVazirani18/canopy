@@ -7,17 +7,19 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
-import { parseFeed, judge } from '../../app-update.mjs';
+import { parseFeed as readFeed, judge } from '../../app-update.mjs';
 import * as info from '../../../app-info.mjs';
 import { draftNotes, makeFeed, nextVersion } from '../../../../scripts/release.mjs';
 import { notaryArgs } from '../../../../scripts/build-app.mjs';
 import { LAYOUT } from '../../../../scripts/make-dmg.mjs';
 import { aliasFor, binaryPlist, dsStore, windowStore } from '../../../../scripts/lib/ds-store.mjs';
 import * as W from '../../../../renderer/src/lib/app-update-words.ts';
+import { onlyOn } from '../helpers.mjs';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'canopy-release-test-'));
 after(() => fs.rmSync(tmp, { recursive: true, force: true }));
-const mac = process.platform === 'darwin';
+/** The feed as a Mac reads it, whatever computer runs the tests. */
+const parseFeed = (text, o = {}) => readFeed(text, { platform: 'darwin', ...o });
 
 // ---- versions, notes, the feed ----
 
@@ -138,7 +140,7 @@ test('the .DS_Store reads back: a header, a table, and the records in the order 
   assert.deepEqual(readStore(store).map((r) => `${r.name} ${r.key}`), ['. icvl', '. vSrn', 'Applications Iloc', 'Canopy.app Iloc']);
 });
 
-test('the window is the approved one: 640 wide, 400 under the title bar, icons level, the app on the left', { skip: !mac }, () => {
+test('the window is the approved one: 640 wide, 400 under the title bar, icons level, the app on the left', { skip: onlyOn('darwin') }, () => {
   const folder = path.join(tmp, 'volume', '.background');
   fs.mkdirSync(folder, { recursive: true });
   const picture = path.join(folder, 'background.tiff');
@@ -168,7 +170,7 @@ test('the window is the approved one: 640 wide, 400 under the title bar, icons l
   assert.equal(place('Canopy.app')[0] + place('Applications')[0], 640, 'the two sit the same distance from the middle');
 });
 
-test('the background\'s alias names the file by volume, folder and path', { skip: !mac }, () => {
+test('the background\'s alias names the file by volume, folder and path', { skip: onlyOn('darwin') }, () => {
   const folder = path.join(tmp, 'vol2', '.background');
   fs.mkdirSync(folder, { recursive: true });
   const picture = path.join(folder, 'background.tiff');
@@ -183,7 +185,7 @@ test('the background\'s alias names the file by volume, folder and path', { skip
   assert.equal(alias.readUInt16BE(alias.length - 4), 0xffff, 'and it ends with the end mark');
 });
 
-test('a plist is written in the binary form Finder keeps', { skip: !mac }, () => {
+test('a plist is written in the binary form Finder keeps', { skip: onlyOn('darwin') }, () => {
   const b = binaryPlist({ a: true, n: 3, r: { real: 128 }, s: 'x & y', d: Buffer.from('hi') });
   assert.equal(b.toString('latin1', 0, 6), 'bplist');
   const back = execFileSync('/usr/bin/plutil', ['-p', '-'], { input: b }).toString();
@@ -232,25 +234,50 @@ test('the card: Restart to update when it is ready, and it waits for chats that 
   assert.equal(W.updateCard(status({ available: '0.1.2', ready: '0.1.2', required: { version: '0.1.2', message: 'm' } }), 0, false), null, 'a required update has the whole window instead');
 });
 
-test('Update required: the release\'s words, one button, and a way out only when the update cannot be had', () => {
+test('Update required: the release\'s words, one button, and a way out when the update cannot be had or a chat needs you', () => {
   const required = { version: '0.1.2', message: 'This update fixes sign-in. Restart to continue.' };
   const s = (o) => status({ available: '0.1.2', required, ...o });
-  let v = W.requiredView(s({ ready: '0.1.2' }), false, 0);
+  const going = (count) => ({ count, waiting: 0 });
+  let v = W.requiredView(s({ ready: '0.1.2' }), false, going(0));
   assert.deepEqual([v.message, v.button, v.busy, v.escape], [required.message, 'Update Now', false, false]);
-  v = W.requiredView(s({ state: 'downloading', progress: 0.42 }), false, 0);
+  v = W.requiredView(s({ state: 'downloading', progress: 0.42 }), false, going(0));
   assert.deepEqual([v.button, v.busy, v.line], ['Update Now', false, ''], 'a download already going on in the background changes nothing until the button is pressed');
-  v = W.requiredView(s({ state: 'downloading', progress: 0.42 }), true, 0);
-  assert.deepEqual([v.button, v.busy, v.line, v.escape], ['Downloading… 42%', true, 'Canopy restarts when it is ready.', false]);
-  v = W.requiredView(s({ ready: '0.1.2' }), true, 2);
-  assert.deepEqual([v.button, v.busy, v.line], ['Waiting for chats…', true, 'Canopy restarts after 2 chats finish.'], 'working chats are waited for');
-  v = W.requiredView(s({ ready: '0.1.2', state: 'installing' }), true, 0);
+  v = W.requiredView(s({ state: 'downloading', progress: 0.42 }), true, going(0));
+  assert.deepEqual([v.button, v.busy, v.line, v.escape, v.escapeLabel], ['Downloading… 42%', true, 'Canopy restarts when it is ready.', true, 'Not now'], 'a download that hangs can be put off');
+  v = W.requiredView(s({ ready: '0.1.2' }), true, going(2));
+  assert.deepEqual([v.button, v.busy, v.line, v.escape], ['Waiting for chats…', true, 'Canopy restarts after 2 chats finish.', false], 'working chats are waited for');
+  v = W.requiredView(s({ ready: '0.1.2' }), true, { count: 2, waiting: 1 });
+  assert.deepEqual([v.button, v.busy, v.line, v.escape, v.escapeLabel, v.toChat], ['Waiting for chats…', true, 'A chat is waiting for your answer.', true, 'Go to Chat', true],
+    'a chat waiting on an approval is waited for too, and the screen lets you go and answer it');
+  v = W.requiredView(s({ ready: '0.1.2' }), true, { count: 1, waiting: 0, chats: [{ state: 'queued' }] });
+  assert.deepEqual([v.escape, v.toChat], [true, true], 'a message that could not go out is reachable too');
+  v = W.requiredView(s({ ready: '0.1.2' }), true, going(0));
+  assert.deepEqual([v.button, v.busy, v.escape], ['Restarting…', true, false]);
+  v = W.requiredView(s({ ready: '0.1.2', state: 'installing' }), true, going(0));
   assert.deepEqual([v.button, v.busy], ['Restarting…', true]);
-  v = W.requiredView(s({ error: 'OFFLINE' }), true, 0);
+  v = W.requiredView(s({ error: 'OFFLINE' }), true, going(0));
   assert.deepEqual([v.button, v.busy, v.escape], ['Try Again', false, true], 'a download that failed never leaves the app blocked');
-  v = W.requiredView(s({ failed: '0.1.2' }), false, 0);
+  v = W.requiredView(s({ failed: '0.1.2' }), false, going(0));
   assert.deepEqual([v.button, v.escape], ['Try Again', true]);
-  v = W.requiredView(s({ canInstall: false }), false, 0);
+  v = W.requiredView(s({ canInstall: false }), false, going(0));
   assert.deepEqual([v.button, v.elsewhere, v.escape], ['Download Canopy', true, true]);
+});
+
+test('on Windows the words say what a person there can do: reinstall, run the installer, this computer', () => {
+  const win = (o) => status({ platform: 'win32', ...o });
+  assert.equal(W.updateLine(win({ available: '0.1.1', canInstall: false }), false, NOW), 'Canopy 0.1.1 is out. Reinstall Canopy from the download to get updates.');
+  assert.equal(W.updateLine(win({ available: '0.1.1', failed: '0.1.1' }), false, NOW), 'Canopy 0.1.1 didn’t start on this computer. Check again to retry.');
+  assert.equal(W.updateCard(win({ available: '0.1.1', canInstall: false }), 0, false).body, 'Reinstall Canopy from the download to get updates.');
+  assert.equal(W.moveHint(win()), W.REINSTALL_HINT);
+  const required = { version: '0.1.2', message: 'm' };
+  assert.equal(W.requiredView(win({ available: '0.1.2', required, canInstall: false }), false, 0).line, 'Run the installer to replace this one.');
+  assert.equal(W.requiredView(win({ available: '0.1.2', required, failed: '0.1.2' }), false, 0).line, 'Canopy 0.1.2 didn’t start on this computer.');
+  for (const o of [{}, { platform: 'darwin' }]) {
+    assert.equal(W.moveHint(status(o)), W.MOVE_HINT, 'the Mac is as it was');
+    assert.equal(W.requiredView(status({ ...o, available: '0.1.2', required, canInstall: false }), false, 0).line, 'Open it and drag Canopy into Applications, replacing this one.');
+    assert.equal(W.requiredView(status({ ...o, available: '0.1.2', required, failed: '0.1.2' }), false, 0).line, 'Canopy 0.1.2 didn’t start on this Mac.');
+  }
+  for (const v of [W.updateLine(win({ available: '0.1.1', canInstall: false }), false, NOW), W.updateCard(win({ available: '0.1.1', canInstall: false }), 0, false).body]) assert.doesNotMatch(v, /Mac|Applications/);
 });
 
 test('the two toasts', () => {

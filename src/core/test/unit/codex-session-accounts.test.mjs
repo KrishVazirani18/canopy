@@ -29,9 +29,13 @@ const KEY2 = 'sk-proj-NOT-A-REAL-KEY-zyxwvutsrqponmlkjihgfedcba9876543210-m3Xw';
 const SHELL = Object.freeze({ PATH: '/usr/bin:/bin', HOME: home, CODEX_HOME: codexHome, OPENAI_API_KEY: 'sk-shell-own', MY_VAR: 'kept', CANOPY_OPENAI_API_KEY: 'from-the-shell' });
 const AS_CODEX_GETS_IT = Object.freeze({ PATH: '/usr/bin:/bin', HOME: home, CODEX_HOME: codexHome, OPENAI_API_KEY: 'sk-shell-own', MY_VAR: 'kept' });
 const PLAIN_ARGS = ['app-server', '--listen', 'stdio://'];
+// A key's process: logins kept in files, and the provider chats begun on a key used to run on, named but not chosen.
 const KEY_ARGS = [...PLAIN_ARGS,
-  '-c', 'model_providers.canopy-openai={ name = "OpenAI", base_url = "https://api.openai.com/v1", env_key = "CANOPY_OPENAI_API_KEY", wire_api = "responses", requires_openai_auth = false }',
-  '-c', 'model_provider="canopy-openai"'];
+  '-c', 'cli_auth_credentials_store="file"',
+  '-c', 'model_providers.canopy-openai={ name = "OpenAI", base_url = "https://api.openai.com/v1", env_key = "CANOPY_OPENAI_API_KEY", wire_api = "responses", requires_openai_auth = false }'];
+// Where a key's folder is (the host's part: src/codex-account-folders.mjs makes it and writes the key in it).
+const keyDir = (id) => path.join(root, 'accounts', id);
+const KEY_ENV = (id, key) => ({ ...AS_CODEX_GETS_IT, CODEX_HOME: keyDir(id), CODEX_SQLITE_HOME: codexHome, [KEY_VAR]: key });
 const PLAN = { ok: true, signedIn: true, requiresAuth: true, account: { type: 'chatgpt', email: 'me@example.com', plan: 'plus' } };
 
 const open = [];
@@ -47,7 +51,11 @@ async function world({ keys = { 'codex-key-1': KEY } } = {}) {
   const held = new Map(Object.entries(keys));
   const saved = [];
   const reg = new Accounts({
-    engines: { codex: codexAccounts({ account: async () => PLAN, installed: () => true, env: () => SHELL, checkKey: async () => ({ state: 'unknown' }) }) },
+    engines: { codex: codexAccounts({
+      account: async () => PLAN, installed: () => true, env: () => SHELL, checkKey: async () => ({ state: 'unknown' }),
+      keyHome: (a) => { fs.mkdirSync(keyDir(a.id), { recursive: true }); return { codexHome, dir: keyDir(a.id) }; },
+      keyDir: (a) => keyDir(a.id),
+    }) },
     keyFor: (a) => held.get(a.id) ?? null, save: (state) => { saved.push(JSON.stringify(state)); },
   });
   await reg.refresh();
@@ -57,7 +65,9 @@ async function world({ keys = { 'codex-key-1': KEY } } = {}) {
 
 // A chat as main makes one: on the account in use (or the one a saved chat began on), launched as the registry says.
 function chat(W, { resume = null, began = null, script = {}, fake = null, ...opts } = {}) {
-  fake ??= createFakeCodex(script);
+  // A key's folder holds an API-key login: that is what Codex says is signed in there.
+  const byHome = Object.fromEntries(['codex-key-1', 'codex-key-2'].map((id) => [keyDir(id), { type: 'apiKey' }]));
+  fake ??= createFakeCodex({ accountByHome: byHome, ...script });
   if (!fakes.includes(fake)) fakes.push(fake);
   const logs = [];
   const s = new CodexSession({
@@ -113,7 +123,7 @@ test('nothing chosen: a chat’s Codex is started exactly as before there were a
 
 // ---- on a pasted key ----
 
-test('a chat on a pasted key: the key is in its process’s environment, its provider is on its command line, and the key is nowhere else', async () => {
+test('a chat on a pasted key: its process runs in the key’s folder on Codex’s own provider, and the key is nowhere else', async () => {
   const W = await world();
   W.reg.setActive('codex', 'codex-key-1');
   const c = chat(W, { extended: ['send-state'] });
@@ -124,14 +134,13 @@ test('a chat on a pasted key: the key is in its process’s environment, its pro
   const { command, args, options } = c.fake.spawns[0];
   assert.equal(command, '/fake/codex');
   assert.deepEqual(args, KEY_ARGS);
-  assert.deepEqual(options.env, { ...AS_CODEX_GETS_IT, [KEY_VAR]: KEY }, 'the same environment, plus the one variable');
-  assert.equal(options.env.CODEX_HOME, codexHome, 'Codex’s folder is the user’s own: no other is made for the key');
+  assert.deepEqual(options.env, KEY_ENV('codex-key-1', KEY), 'its folder for the login, the user’s for the chat index, and the one variable');
   assert.ok(!args.join(' ').includes(KEY), 'never on the command line');
-  // The chat came up on the key's provider, and ran.
-  assert.deepEqual([c.s.provider, c.fake.providerOf[c.s.sessionId]], [KEY_PROVIDER, KEY_PROVIDER]);
+  // The chat came up on Codex's own provider (as every login's chats do), and ran.
+  assert.deepEqual([c.s.provider, c.s.home, c.fake.providerOf[c.s.sessionId]], [null, keyDir('codex-key-1'), 'openai']);
   assert.equal(c.w.find('turn-end').text, 'OK');
   assert.deepEqual(c.fake.received.map((m) => m.method), ['initialize', 'initialized', 'model/list', 'account/read', 'config/read', 'skills/extraRoots/set', 'thread/start', 'turn/start']);
-  assert.equal(c.s.account, null, 'Codex says nobody is signed in on such a process: its own login is not in play');
+  assert.equal(c.s.account?.type, 'apiKey', 'Codex says the key’s folder is on an API key');
   assert.equal(c.s.snapshot().accountId, 'codex-key-1');
   // No event, snapshot, log line, or line written to Codex holds the key. Nor does what the registry saved.
   assert.ok(c.w.events.length > 8 && c.fake.received.length === 8);
@@ -216,39 +225,47 @@ test('a message sent while a chat’s process is being started again goes to the
 
 // ---- choosing another account ----
 
-test('choosing another account moves a chat nobody has used yet, and no other', async () => {
+test('choosing another account moves every open chat: an idle one at once, one at work once its turn ends', async () => {
   const W = await world();
-  const fresh = chat(W);
+  const fake = createFakeCodex({ accountByHome: { [keyDir('codex-key-1')]: { type: 'apiKey' } } });
+  const fresh = chat(W, { fake });
   await fresh.s.warm();
-  assert.deepEqual([fresh.s.accountId, fresh.fake.spawns[0].args], [null, PLAIN_ARGS]);
-  const used = chat(W);
+  assert.deepEqual([fresh.s.accountId, fake.spawns[0].args], [null, PLAIN_ARGS]);
+  const used = chat(W, { fake });
   used.s.send('hello');
   await idle(used.w);
+  const busy = chat(W, { fake, script: {} });
+  fake.holdTurns = true;
+  busy.s.send('working');
+  await busy.w.waitFor('message-start', { ms: 3000 });
+  const busyChild = fake.last;
+  fake.holdTurns = false; // only that turn waits
+  const spawned = fake.spawns.length;
 
   W.reg.setActive('codex', 'codex-key-1');
-  assert.equal(fresh.s.moveAccount(W.reg.pin('codex')), true);
-  assert.equal(used.s.moveAccount(W.reg.pin('codex')), false, 'a chat with a conversation keeps the account it started on');
-  assert.deepEqual([fresh.s.accountId, used.s.accountId], ['codex-key-1', null]);
-  assert.deepEqual(fresh.w.of('meta').at(-1).accountId, 'codex-key-1', 'whoever shows the chat is told');
-  await until(() => fresh.fake.spawns.length === 2 && fresh.s.lifecycle === 'ready', 3000, 'the unused chat warmed up again on the key');
-  assert.deepEqual(fresh.fake.spawns[1].args, KEY_ARGS);
-  assert.equal(fresh.fake.spawns[1].options.env[KEY_VAR], KEY);
-  assert.equal(fresh.fake.alive().length, 1);
+  for (const c of [fresh, used, busy]) assert.equal(c.s.moveAccount(W.reg.pin('codex')), true);
+  assert.deepEqual([fresh.s.accountId, used.s.accountId, busy.s.accountId], ['codex-key-1', 'codex-key-1', 'codex-key-1']);
+  assert.deepEqual(used.w.of('meta').at(-1).accountId, 'codex-key-1', 'whoever shows the chat is told');
+  await until(() => fresh.s.lifecycle === 'ready' && used.s.lifecycle === 'ready' && fake.spawns.length === spawned + 2, 3000, 'the idle chats started again on the key');
+  for (const x of fake.spawns.slice(spawned)) assert.deepEqual([x.args, x.options.env], [KEY_ARGS, KEY_ENV('codex-key-1', KEY)]);
+  // The chat with a conversation carries it on there: the same chat, opened again on the key.
+  used.s.send('on the key now');
+  await idle(used.w, used.w.events.length);
+  assert.equal(fake.sent('thread/resume').filter((m) => m.params.threadId === used.s.sessionId).length, 1);
+  assert.equal(used.w.of('turn-end').at(-1).text, 'OK');
+  // The one at work finishes its turn where it began it, then moves.
+  assert.equal(fake.spawns.length, spawned + 2, 'never mid-turn');
+  busyChild.playText('done');
+  await until(() => fake.spawns.length === spawned + 3 && busy.s.lifecycle === 'ready', 3000, 'the busy chat restarted once free');
+  assert.equal(busy.w.find('turn-end').text, 'done');
+  assert.deepEqual(fake.spawns.at(-1).options.env, KEY_ENV('codex-key-1', KEY));
   assert.equal(fresh.s.moveAccount('codex-key-1'), false, 'already there');
 
   // And back: as Codex finds itself again, with nothing of the key left on its process.
   W.reg.setActive('codex', 'codex-default');
-  assert.equal(fresh.s.moveAccount(W.reg.pin('codex')), true);
-  await until(() => fresh.fake.spawns.length === 3 && fresh.s.lifecycle === 'ready', 3000, 'back on Codex’s own login');
-  assert.deepEqual([fresh.fake.spawns[2].args, fresh.fake.spawns[2].options.env, fresh.s.provider], [PLAIN_ARGS, AS_CODEX_GETS_IT, null]);
-  fresh.s.send('hello');
-  await idle(fresh.w);
-  assert.equal(fresh.s.moveAccount('codex-key-1'), false, 'used now: it stays');
-  // The used chat's next start is still the launch of the account it began on.
-  await used.s.stop();
-  used.s.send('again');
-  await idle(used.w, used.w.events.length);
-  assert.deepEqual(used.fake.spawns.map((x) => x.args), [PLAIN_ARGS, PLAIN_ARGS]);
+  assert.equal(used.s.moveAccount(W.reg.pin('codex')), true);
+  await until(() => fake.spawns.length === spawned + 4 && used.s.lifecycle === 'ready', 3000, 'back on Codex’s own login');
+  assert.deepEqual([fake.spawns.at(-1).args, fake.spawns.at(-1).options.env, used.s.home], [PLAIN_ARGS, AS_CODEX_GETS_IT, null]);
   // A chat that was never started moves without starting anything.
   const cold = chat(W);
   assert.equal(cold.s.moveAccount('codex-key-1'), true);
@@ -283,7 +300,7 @@ test('a chat whose account cannot be launched does not start: it says why, hands
   const W = await world();
   W.reg.setActive('codex', 'codex-key-1');
   const cases = [
-    ['account-locked', /could not be read from the Keychain/, () => W.held.delete('codex-key-1'), () => W.held.set('codex-key-1', KEY)],
+    ['account-locked', /could not be (read from the Keychain|unlocked on this computer)/, () => W.held.delete('codex-key-1'), () => W.held.set('codex-key-1', KEY)],
     ['account-invalid-key', /no longer works/, () => W.reg.note('codex-key-1', { state: 'invalid-key' }), () => W.reg.note('codex-key-1', { state: 'ok' })],
   ];
   for (const [code, words, breakIt, mendIt] of cases) {
@@ -317,12 +334,12 @@ test('a chat whose account cannot be launched does not start: it says why, hands
   assert.deepEqual(warm.w.of('notice').map((e) => [e.code, e.text]), [['account-missing', 'The account this chat uses is no longer in Canopy.']]);
 });
 
-// ---- Codex keeps a chat on the provider it began on ----
+// ---- a saved chat carries on with the account in use ----
 
-test('a saved chat opens on the kind of account it began on, whatever is in use now', async () => {
+test('a saved chat opens on the account in use, whatever it began on', async () => {
   const W = await world({ keys: { 'codex-key-1': KEY, 'codex-key-2': KEY2 } });
-  const fake = createFakeCodex();
-  // One chat begun on Codex's own login, one on a pasted key.
+  const fake = createFakeCodex({ accountByHome: { [keyDir('codex-key-1')]: { type: 'apiKey' }, [keyDir('codex-key-2')]: { type: 'apiKey' } } });
+  // One chat begun on Codex's own login, one on a pasted key: both on Codex's own provider.
   const own = chat(W, { fake });
   own.s.send('on the login');
   await idle(own.w);
@@ -331,82 +348,52 @@ test('a saved chat opens on the kind of account it began on, whatever is in use 
   keyed.s.send('on the key');
   await idle(keyed.w);
   const [ownId, keyedId] = [own.s.sessionId, keyed.s.sessionId];
-  assert.deepEqual([fake.providerOf[ownId], fake.providerOf[keyedId]], ['openai', KEY_PROVIDER]);
+  assert.deepEqual([fake.providerOf[ownId], fake.providerOf[keyedId]], ['openai', 'openai']);
   await own.s.dispose();
   await keyed.s.dispose();
 
-  // Reopened with the key in use: the login's chat is still launched as Codex finds itself.
+  // Reopened with the key in use: the login's chat carries on with the key.
   const ownAgain = chat(W, { fake, resume: ownId, began: null });
   ownAgain.s.send('more');
   await idle(ownAgain.w);
-  assert.deepEqual([ownAgain.s.accountId, fake.spawns.at(-1).args, fake.spawns.at(-1).options.env], [null, PLAIN_ARGS, AS_CODEX_GETS_IT]);
+  assert.deepEqual([ownAgain.s.accountId, fake.spawns.at(-1).args, fake.spawns.at(-1).options.env], ['codex-key-1', KEY_ARGS, KEY_ENV('codex-key-1', KEY)]);
   assert.equal(ownAgain.w.find('turn-end').text, 'OK');
   await ownAgain.s.dispose();
-  // Reopened with Codex's login in use: the key's chat is still launched on its key.
+  // Reopened with Codex's login in use: the key's chat carries on with the login.
   W.reg.setActive('codex', 'codex-default');
   const keyedAgain = chat(W, { fake, resume: keyedId, began: 'codex-key-1' });
   keyedAgain.s.send('more');
   await idle(keyedAgain.w);
-  assert.deepEqual([keyedAgain.s.accountId, fake.spawns.at(-1).args, fake.spawns.at(-1).options.env[KEY_VAR]], ['codex-key-1', KEY_ARGS, KEY]);
+  assert.deepEqual([keyedAgain.s.accountId, fake.spawns.at(-1).args, fake.spawns.at(-1).options.env], [null, PLAIN_ARGS, AS_CODEX_GETS_IT]);
+  assert.equal(keyedAgain.w.find('turn-end').text, 'OK');
   await keyedAgain.s.dispose();
-  // Its key gone, another key in use: it carries on there. Its key gone and no key in use: it says so, and starts nothing.
+  // Its key gone, another in use: that one.
   W.reg.remove('codex', 'codex-key-1');
   W.reg.setActive('codex', 'codex-key-2');
   const onOther = chat(W, { fake, resume: keyedId, began: 'codex-key-1' });
   onOther.s.send('more');
   await idle(onOther.w);
-  assert.deepEqual([onOther.s.accountId, fake.spawns.at(-1).options.env[KEY_VAR]], ['codex-key-2', KEY2]);
-  await onOther.s.dispose();
-  W.reg.setActive('codex', 'codex-default');
-  W.reg.remove('codex', 'codex-key-2');
-  const spawned = fake.spawns.length;
-  const stranded = chat(W, { fake, resume: keyedId, began: 'codex-key-1' });
-  stranded.s.send('more');
-  assert.equal((await stranded.w.waitFor('error', { ms: 3000 })).code, 'account-missing');
-  assert.equal(fake.spawns.length, spawned);
+  assert.deepEqual([onOther.s.accountId, fake.spawns.at(-1).options.env], ['codex-key-2', KEY_ENV('codex-key-2', KEY2)]);
 });
 
-test('the safety net: a chat that comes up on another provider than its account’s is not run, in either direction', async () => {
+test('a chat begun on a key before keys had folders carries on with any key in use, and says so on a plan', async () => {
   const W = await world();
-  const fake = createFakeCodex({ known: ['own-chat', 'key-chat'], providerOf: { 'own-chat': 'openai', 'key-chat': KEY_PROVIDER } });
-
-  // A chat begun on Codex's login, opened by a process started for a key (Canopy's record of it was wrong). Codex
-  // would bring it up on the login, and the turn would be billed there: it is not sent.
-  W.reg.setActive('codex', 'codex-key-1');
-  const wrong = chat(W, { fake, resume: 'own-chat', account: 'codex-key-1' });
-  const sent = wrong.s.send('hello');
-  const err = await wrong.w.waitFor('error', { ms: 3000 });
-  assert.deepEqual([err.code, err.prompts], ['account-kept', [{ id: sent.id, text: 'hello' }]]);
-  assert.match(err.message, /began on Codex’s own login.*can’t carry on with an API key/);
-  await until(() => fake.alive().length === 0, 3000, 'its process to be gone');
-  assert.deepEqual([fake.sent('turn/start').length, wrong.s.busy], [0, false], 'nothing was sent on the wrong login');
-
-  // A chat begun on a key, opened as Codex finds itself: Codex refuses it, and the chat says what would open it.
-  const other = chat(W, { fake, resume: 'key-chat', account: null });
-  other.s.send('hello');
-  const refused = await other.w.waitFor('error', { ms: 3000 });
-  assert.equal(refused.code, 'account-kept');
-  assert.match(refused.message, /began on an API key added in Canopy.*Choose an API key in Settings/);
+  const fake = createFakeCodex({ known: ['old-key-chat'], providerOf: { 'old-key-chat': KEY_PROVIDER }, accountByHome: { [keyDir('codex-key-1')]: { type: 'apiKey' } } });
+  // A plan in use: Codex refuses it (its provider is not set up there), and the chat says what would open it.
+  const onPlan = chat(W, { fake, resume: 'old-key-chat' });
+  const sent = onPlan.s.send('hello');
+  const refused = await onPlan.w.waitFor('error', { ms: 3000 });
+  assert.deepEqual([refused.code, refused.prompts], ['account-kept', [{ id: sent.id, text: 'hello' }]]);
+  assert.match(refused.message, /began on an API key.*Set an API key as In use in Settings → Codex/);
   assert.equal(fake.sent('turn/start').length, 0);
-  // Opened on a key, it runs.
-  const right = chat(W, { fake, resume: 'key-chat', began: 'codex-key-1' });
-  right.s.send('hello');
-  await idle(right.w);
-  assert.equal(right.w.find('turn-end').text, 'OK');
-
-  // A new chat that Codex starts on another provider than the key's (the user's settings forced one) is not run either.
-  const forced = createFakeCodex({ handlers: { 'thread/start': () => ({ thread: { id: 'forced' }, model: 'm', modelProvider: 'their-own' }) } });
-  const off = chat(W, { fake: forced });
-  off.s.send('hello');
-  const blocked = await off.w.waitFor('error', { ms: 3000 });
-  assert.equal(blocked.code, 'account-kept');
-  assert.match(blocked.message, /did not start this chat on its API key/);
-  assert.equal(forced.sent('turn/start').length, 0);
-  // A Codex too old to say which provider a chat is on is not held to anything it cannot say.
-  const silent = createFakeCodex({ handlers: { 'thread/start': () => ({ thread: { id: 'silent', cliVersion: '0.1.0' }, model: 'm' }) } });
-  const quiet = chat(W, { fake: silent, script: {} });
-  await quiet.s.warm();
-  assert.equal(quiet.s.lifecycle, 'ready');
+  await onPlan.s.dispose();
+  // A key in use: the provider is named on that process, and the chat runs on it, with the key in use.
+  W.reg.setActive('codex', 'codex-key-1');
+  const onKey = chat(W, { fake, resume: 'old-key-chat' });
+  onKey.s.send('hello');
+  await idle(onKey.w);
+  assert.equal(onKey.w.find('turn-end').text, 'OK');
+  assert.equal(fake.spawns.at(-1).options.env[KEY_VAR], KEY);
 });
 
 // ---- what a chat says about its account ----
@@ -422,7 +409,7 @@ test('a chat says which account it is on when its first turn starts, in the host
   await idle(c.w);
   c.s.send('two');
   await idle(c.w, c.w.events.length);
-  assert.deepEqual(asked, [[{ provider: KEY_PROVIDER }, 'codex-key-1']], 'asked once, with the provider its process was started on');
+  assert.deepEqual(asked, [[{ provider: null }, 'codex-key-1']], 'asked once: no provider of Canopy’s own, a key runs on Codex’s');
   assert.deepEqual(c.w.of('notice').filter((e) => e.code === 'account').map((e) => e.text), ['This chat uses API key ••••9zQx.']);
   const order = c.w.events.map((e) => (e.kind === 'notice' ? e.code : e.kind));
   assert.ok(order.indexOf('account') > order.indexOf('init') && order.indexOf('account') < order.indexOf('message-start'), 'before the turn it belongs to');

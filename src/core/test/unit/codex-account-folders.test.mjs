@@ -206,3 +206,49 @@ test('only a login Canopy added in a folder can be removed here', async () => {
   const t = world();
   assert.equal((await t.folders.remove('codex-default')).code, 'account-missing');
 });
+
+// ---- a pasted OpenAI key: a folder of its own too, with the key in it as Codex's API-key login ----
+
+const OKEY = ['sk', 'proj', 'NOT-A-REAL-KEY-0123456789abcdefghijklmnopqrstu_T3BlbkFJ', '7Hq2'].join('-'); // made up, split for secret scanners
+const OKEY2 = ['sk', 'proj', 'NOT-A-REAL-KEY-zyxwvutsrqponmlkjihgfedcba987654_T3BlbkFJ', 'm3Xw'].join('-');
+
+test('a pasted key: its folder is made and put in order at every launch, with the key written in for Codex alone', async () => {
+  const t = world();
+  const before = snapshot(t.W.base);
+  const key = { engine: 'codex', id: 'codex-key-f51907a7', kind: 'key', label: 'Work key' };
+  assert.throws(() => t.folders.guardKey(key, OKEY), (e) => e.code === 'no-env' && e.canopy.recoverable === true, 'not before the user’s Codex folder is known');
+  await t.folders.learnHome();
+  const dir = t.folders.keyDir(key);
+  assert.equal(dir, path.join(t.W.root, 'codex-keyf51907a7'), 'beside the logins’ folders, named after the key’s account');
+  assert.deepEqual(t.folders.guardKey(key, OKEY), { codexHome: t.W.base, dir });
+  assert.ok(fs.lstatSync(path.join(dir, 'sessions')).isSymbolicLink(), 'the chats are the user’s own');
+  const file = path.join(dir, 'auth.json');
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { auth_mode: 'apikey', OPENAI_API_KEY: OKEY, tokens: null, last_refresh: null });
+  // Windows reports synthesized mode bits for files in the user's profile, which inherits its access controls.
+  if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600, 'readable by the user alone');
+  // A replaced key is the one the next launch writes; nothing is left half-written beside it.
+  t.folders.guardKey(key, OKEY2);
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).OPENAI_API_KEY, OKEY2);
+  assert.deepEqual(fs.readdirSync(dir).filter((n) => n.startsWith('auth')), ['auth.json']);
+  assert.deepEqual(snapshot(t.W.base), before, 'nothing in the user’s own Codex folder changed');
+  // Only a pasted key, with a key.
+  for (const [a, k] of [[{ id: 'codex-default', kind: 'key' }, OKEY], [{ id: 'codex-0001ab', kind: 'plan', dir }, OKEY], [key, ''], [key, null]]) {
+    assert.throws(() => t.folders.guardKey(a, k), (e) => e.code === 'account-unsupported');
+  }
+  assert.equal(t.folders.keyDir({ id: 'codex-0001ab', kind: 'plan' }), null);
+});
+
+test('a removed key: its login file goes at once, and its folder once no chat is filed there', async () => {
+  const t = world();
+  await t.folders.learnHome();
+  const key = { engine: 'codex', id: 'codex-key-aa11bb22', kind: 'key' };
+  const dir = t.folders.guardKey(key, OKEY).dir;
+  t.own.filed = true;
+  assert.deepEqual(await t.folders.dropKey(key), { ok: true });
+  assert.ok(!fs.existsSync(path.join(dir, 'auth.json')), 'the key is off disk');
+  assert.ok(fs.lstatSync(path.join(dir, 'sessions')).isSymbolicLink(), 'the links to the chats filed there stay');
+  t.own.filed = false;
+  assert.deepEqual(await t.folders.dropKey(key), { ok: true });
+  assert.ok(!fs.existsSync(dir), 'nothing is left');
+  assert.deepEqual(await t.folders.dropKey({ id: 'codex-default', kind: 'key' }), { ok: false });
+});

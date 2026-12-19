@@ -42,7 +42,7 @@ function codex(opts = {}, script = {}) {
 
 test('the kit is its own folder, named canopy-kit, with the design skills', { skip: missing }, () => {
   assert.equal(P.kitDir(), KIT);
-  assert.equal(P.kitDir('/Applications/Canopy.app/Contents/Resources/app.asar'), '/Applications/Canopy.app/Contents/Resources/app.asar.unpacked/resources/canopy-kit');
+  assert.equal(P.kitDir('/Applications/Canopy.app/Contents/Resources/app.asar'), path.join('/Applications/Canopy.app/Contents/Resources/app.asar.unpacked', 'resources', 'canopy-kit'));
   const manifest = JSON.parse(fs.readFileSync(path.join(KIT, '.claude-plugin', 'plugin.json'), 'utf8'));
   assert.equal(manifest.name, P.KIT_NAME);
   assert.equal(manifest.name, 'canopy-kit');

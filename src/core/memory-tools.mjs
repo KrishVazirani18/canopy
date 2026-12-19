@@ -24,7 +24,7 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { engineFrom } from './engines.mjs';
 import { STOP, looksSecret, projectOf, titleFrom } from './memory-store.mjs';
-import { negative, numbers, titleKey } from './memory-match.mjs';
+import { matchesWord, negative, numbers, terms, titleKey } from './memory-match.mjs';
 import { admission, declinedSave, permission, retracted } from './memory-policy.mjs';
 import { defineTool, sdkTool } from './tool-registry.mjs';
 
@@ -120,6 +120,26 @@ function sameConditions(clause, statement) {
   return true;
 }
 
+// Which value goes with which subject. "Tabs in Python and spaces in JavaScript" is not "spaces in Python and tabs in
+// JavaScript", though every word of it is the user's. Each part of the clause (split where a list or a contrast
+// splits it) is set against the part of the statement it shares the most words with: a word it takes from another
+// part, while that part has a word of its own the clause left out, is a pairing swapped.
+const PARTS = /\s*(?:[,;]|\b(?:and|but|while|whereas|or)\b)\s*/i;
+function samePairs(clause, statement) {
+  const parts = typed(statement).split(PARTS).map((p) => [...saidWords(p)]).filter((p) => p.length);
+  if (parts.length < 2) return true;
+  const has = (part, w) => part.some((h) => sameWord(h, w));
+  for (const piece of typed(clause).split(PARTS)) {
+    const w = [...saidWords(piece)].filter((x) => parts.some((p) => has(p, x)));
+    if (w.length < 2) continue;
+    const shared = (p) => w.filter((x) => has(p, x)).length;
+    const best = parts.reduce((a, p) => (shared(p) > shared(a) ? p : a));
+    const taken = w.some((x) => !has(best, x));
+    if (taken && best.some((h) => !w.some((x) => sameWord(h, x)))) return false;
+  }
+  return true;
+}
+
 /**
  * A note the model files as said by the user, cut down to what the user did write. `messages` are the user's own
  * messages in this chat. Each clause of the note counts as said when most of its words are words the user used and
@@ -152,6 +172,7 @@ export function saidByUser(note, messages, evidence = new Set()) {
       // A qualifying clause is part of the rule. Keep its conditions and
       // bounds, even if the rest of a long sentence matches word for word.
       if (!sameConditions(clause, statement)) return false;
+      if (!samePairs(clause, statement)) return false;
       if (/\balways\b/i.test(clause) && !/\balways\b/i.test(statement)) return false;
       if (numbers(statement).some((n) => !digits.includes(n))) return false;
       // Both sides can be negative: "use A, not B" is not "use B, not A".
@@ -294,6 +315,39 @@ export function remember(args, ctx) {
   }
 }
 
+// The words of a request to forget that say it is one, not which note: "forget the note about pnpm" names pnpm.
+const ASKING = new Set(('forget delete drop stop remembering note memory memorie saved rule about please want then longer true applie ' +
+  'wrong incorrect outdated worth saving even one thing').split(' '));
+const named = (n) => [...terms(`${n.title ?? ''} ${n.text ?? ''} ${n.trigger ?? ''}`)];
+
+/**
+ * Did the user ask to forget this note? The model names the note (`note`), but which note goes is the user's to say:
+ * one of their requests has to name it, by words of its own, and fit no other note as well (every word it shares
+ * with this note shared with another too is two notes the user could mean). A request that names no note at all
+ * ("forget that") can only mean the note this chat saved last.
+ * @returns {{ ok: true } | { ok: false, several?: object[] }}
+ */
+export function askedToForget(note, requests, seen, chat) {
+  let several = null;
+  let unnamed = false;
+  for (const request of requests) {
+    const asked = [...terms(request)].filter((w) => !ASKING.has(w));
+    if (!asked.length) { unnamed = true; continue; }
+    const hits = (n) => { const mine = named(n); return asked.filter((q) => mine.some((w) => matchesWord(w, q))); };
+    const own = hits(note);
+    if (!own.length) continue;
+    const rivals = seen.filter((n) => n.id !== note.id && own.every((q) => hits(n).includes(q)));
+    if (!rivals.length) return { ok: true };
+    several ??= [note, ...rivals].slice(0, 6);
+  }
+  if (several) return { ok: false, several };
+  if (unnamed && chat) {
+    const last = seen.filter((n) => n.chat === chat).sort((a, b) => b.updated - a.updated)[0];
+    if (last?.id === note.id) return { ok: true };
+  }
+  return { ok: false };
+}
+
 /** The handler of forget. Never throws. */
 export function forget(args, ctx) {
   try {
@@ -310,7 +364,12 @@ export function forget(args, ctx) {
       return result(seen.length ? `No saved note fits "${ref.slice(0, 80)}". The notes this chat can remove: ${listed(seen)}.` : 'Canopy memory has no notes about the user or this project, so there is nothing to remove.', true);
     }
     const messages = ctx.said?.();
-    if (!Array.isArray(messages) || !messages.some((m) => retracted(userText(m)))) return result('Keep this note unless the user asks to forget it or withdraws it.', true);
+    const requests = Array.isArray(messages) ? messages.map(userText).filter((m) => retracted(m)) : [];
+    if (!requests.length) return result('Keep this note unless the user asks to forget it or withdraws it.', true);
+    const { me, project } = store.relevant(root);
+    const asked = askedToForget(found.note, requests, [...me, ...project], ctx.sessionId);
+    if (asked.several) return result(`Not removed: what the user asked to forget fits more than one note: ${listed(asked.several)}. Ask the user which one they mean. Do not choose for them.`, true);
+    if (!asked.ok) return result(`Not removed: what the user asked to forget does not name "${found.note.title}". Ask the user which note they mean. Do not choose for them.`, true);
     if (found.note.basis === 'edited' && !(ctx.startedAt >= found.note.updated)) return result('This note was edited in Settings. Check its current wording before removing it.', true);
     const gone = store.remove(found.note.id);
     if (!gone) return result('That note could not be removed. Carry on without it.', true);

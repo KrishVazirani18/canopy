@@ -275,7 +275,7 @@ function WorkCard({ c, title, project, now, i, hot }: CardProps) {
       </>}>
       {/* The message box's stop button (round, filled square), shown on hover. A reply stops at once; background work
           (a workflow, agents) asks first, since stopping it throws that work away. */}
-      {!navigation && (replying || ids.length > 0) && <StopOnHover onStop={() => (replying ? homeStop(c.sid) : homeStopTasks(c.sid, ids))} confirm={!replying} />}
+      {!navigation && (replying || ids.length > 0) && <StopOnHover onStop={() => (replying ? homeStop(c) : homeStopTasks(c.sid, ids))} confirm={!replying} />}
       <div className="mt-2 flex min-w-0 items-center text-small">
         <span key={line} className="roll-in min-w-0 truncate"><span className="shimmer-text">{line}</span></span>
       </div>

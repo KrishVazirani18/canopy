@@ -2,6 +2,7 @@
 // Electron is a stand-in: these check what the icon and menu say, not how macOS draws them.
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import path from 'node:path';
 import { test } from 'node:test';
 import { ANIMATION, MenuBar, menuSections, summarize } from '../../../tray.mjs';
 import { ChatHost } from '../../../chats.mjs';
@@ -68,21 +69,21 @@ function menuBar(calls = []) {
 test('MenuBar: icon follows the chats; the tree animates only while working', async (t) => {
   const { bar, tray } = menuBar();
   t.after(() => bar.destroy());
-  assert.equal(tray.image.path, '/a/idleTemplate.png');
+  assert.equal(tray.image.path, path.join('/a', 'idleTemplate.png'));
   bar.update([chat({ state: 'working' })]);
-  assert.equal(tray.image.path, '/a/working-0Template.png');
+  assert.equal(tray.image.path, path.join('/a', 'working-0Template.png'));
   assert.ok(bar.timer, 'animating');
   await new Promise((r) => setTimeout(r, 900));
-  assert.notEqual(tray.image.path, '/a/working-0Template.png', 'moved to another frame');
+  assert.notEqual(tray.image.path, path.join('/a', 'working-0Template.png'), 'moved to another frame');
   bar.update([chat({ sessionId: 'a', state: 'working' }), chat({ sessionId: 'b', state: 'working' })]);
   assert.equal(tray.title, '2');
   assert.ok(bar.timer, 'still animating: same icon, only the count changed');
   bar.update([chat({ sessionId: 'a', state: 'needs-you' })]);
-  assert.equal(tray.image.path, '/a/needs-youTemplate.png');
+  assert.equal(tray.image.path, path.join('/a', 'needs-youTemplate.png'));
   assert.equal(bar.timer, null);
   assert.equal(tray.title, '');
   bar.update([]);
-  assert.equal(tray.image.path, '/a/idleTemplate.png');
+  assert.equal(tray.image.path, path.join('/a', 'idleTemplate.png'));
   bar.destroy();
   assert.ok(tray.destroyed);
 });
@@ -109,7 +110,7 @@ test('MenuBar: Reduce Motion holds one frame', (t) => {
   t.after(() => bar.destroy());
   electron.reduceMotion = true;
   bar.update([chat({ state: 'working' })]);
-  assert.equal(tray.image.path, `/a/working-${ANIMATION.grow + 18}Template.png`);
+  assert.equal(tray.image.path, path.join('/a', `working-${ANIMATION.grow + 18}Template.png`));
   assert.equal(bar.timer, null);
 });
 

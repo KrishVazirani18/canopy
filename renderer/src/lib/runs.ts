@@ -6,6 +6,7 @@ import { useSyncExternalStore } from 'react';
 import { api } from './api';
 import { chats } from './chats';
 import { runReport } from './run-report';
+import type { RunFamily } from './run-langs';
 import type { Store } from './store';
 
 export type RunStatus = 'running' | 'done' | 'stopped' | 'error';
@@ -16,6 +17,8 @@ const MAX_FINISHED = 50; // finished runs kept across long sessions so 256 KB bu
 const noop = () => {};
 
 type Entry = Run & {
+  /** How it ran, so the report to Claude fences the command in its own language (always 'sh' off Windows). */
+  family: RunFamily;
   out: string;
   stopping: boolean;
   store: Store;
@@ -103,7 +106,7 @@ function wire() {
 
 /** What it printed goes to Claude, as you'd have pasted it. */
 function tell(e: Entry) {
-  const text = runReport(e.code, e.exitCode, e.out);
+  const text = runReport(e.code, e.exitCode, e.out, e.family);
   if (e.pane || e.store.shown === e.shown) {
     if (e.store.meta.busy) e.store.enqueue(text, []);
     else e.store.dispatch(text, [], false);
@@ -120,8 +123,9 @@ function tell(e: Entry) {
 
 export const canRun = () => !!api.run;
 
-/** Start `code` in the chat's folder (again, if it ran before). */
-export async function startRun(store: Store, code: string, size: { cols: number; rows: number }): Promise<Run | null> {
+/** Start `code` in the chat's folder (again, if it ran before). `lang`: the block's language, for main to pick the
+ *  shell (Windows only: left out on a Mac, where main is told exactly what it always was). `family`: how it runs. */
+export async function startRun(store: Store, code: string, size: { cols: number; rows: number }, lang?: string, family: RunFamily = 'sh'): Promise<Run | null> {
   if (!api.run) return null;
   wire();
   const key = runKey(store, code);
@@ -134,7 +138,7 @@ export async function startRun(store: Store, code: string, size: { cols: number;
   const sessionId = store.meta.sessionId;
   const originSid = resolveSid(store, pane, sessionId);
   const e: Entry = {
-    key, id: crypto.randomUUID(), code, status: 'running', exitCode: null, out: '', stopping: false,
+    key, id: crypto.randomUUID(), code, family, status: 'running', exitCode: null, out: '', stopping: false,
     store, shown, pane, originSid, sessionId, untrack: noop,
   };
   if (!originSid) {
@@ -157,7 +161,7 @@ export async function startRun(store: Store, code: string, size: { cols: number;
   byId.set(e.id, e);
   trimFinished();
   changed();
-  const r = await api.run.start(e.id, { sid: e.originSid, cwd: store.cwd, code, cols: size.cols, rows: size.rows }).catch((err) => ({ error: String(err?.message ?? err) }));
+  const r = await api.run.start(e.id, { sid: e.originSid, cwd: store.cwd, code, cols: size.cols, rows: size.rows, ...(lang !== undefined && { lang }) }).catch((err) => ({ error: String(err?.message ?? err) }));
   if (r?.error) {
     e.untrack();
     byId.delete(e.id);

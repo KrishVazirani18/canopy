@@ -11,6 +11,7 @@ import { registerAccounts } from '../../../accounts-ipc.mjs';
 import { recheckModels, registerAccountActions } from '../../../account-actions.mjs';
 import { Secrets } from '../../../secrets.mjs';
 import { core } from '../helpers.mjs';
+import { assertMode } from '../modes.mjs';
 
 const U = await core('upkeep.mjs');
 
@@ -43,7 +44,7 @@ function wire({ codex = false, state = {} } = {}) {
   const dir = path.join(root, `w${++seq}`);
   fs.mkdirSync(dir, { recursive: true });
   const h = {
-    dir, state, channels: new Map(), sent: [], logs: [], asked: [], replies: [], switched: [], rekeyed: [],
+    dir, state, channels: new Map(), sent: [], logs: [], asked: [], replies: [], switched: [], rekeyed: [], removed: [],
     safe: fakeSafe(), anthropic: () => answer(200), openai: () => answer(200), clock: 1_000_000, ids: 0, tool: { path: '/usr/bin/true', env: ENV },
     outranked: () => false, askedAbout: [],
   };
@@ -51,7 +52,12 @@ function wire({ codex = false, state = {} } = {}) {
   h.secrets = new Secrets({ file: path.join(dir, 'secrets.json'), safe: h.safe, log: (m) => h.logs.push(`secrets: ${m}`) });
   h.accounts = registerAccounts(handle, {
     claude: () => h.tool,
-    ...(codex && { codex: { installed: () => true, env: () => ENV, account: async () => ({ ok: true, signedIn: true, requiresAuth: true, account: { type: 'chatgpt', email: 'me@example.com', plan: 'plus' } }) } }),
+    ...(codex && { codex: {
+      installed: () => true, env: () => ENV, account: async () => ({ ok: true, signedIn: true, requiresAuth: true, account: { type: 'chatgpt', email: 'me@example.com', plan: 'plus' } }),
+      // The host's part for a key's folder (src/codex-account-folders.mjs), outside `dir`: nothing of a key is written here.
+      keyHome: (a) => { fs.mkdirSync(KEY_HOME(a.id), { recursive: true }); return { codexHome: CODEX_OWN, dir: KEY_HOME(a.id) }; },
+      keyDir: (a) => KEY_HOME(a.id),
+    } }),
     load: () => h.state.accounts ?? null, save: (s) => { h.state.accounts = JSON.parse(JSON.stringify(s)); },
     send: (channel, payload) => h.sent.push([channel, payload]), log: (m) => h.logs.push(m),
     keyFor: (account) => h.secrets.get(account.id), checkKey: (account) => h.actions.verifyKey(account),
@@ -60,7 +66,7 @@ function wire({ codex = false, state = {} } = {}) {
     accounts: h.accounts, secrets: h.secrets,
     // Each maker answers for its own address, so a key sent to the wrong one would show.
     fetch: async (url, init) => { h.asked.push({ url, init }); const a = await (new URL(url).host === 'api.openai.com' ? h.openai : h.anthropic)(url, init); if (a instanceof Error) throw a; return a; },
-    onSwitch: (engine) => h.switched.push(engine), onRekeyed: (engine, id) => h.rekeyed.push([engine, id]),
+    onSwitch: (engine) => h.switched.push(engine), onRekeyed: (engine, id) => h.rekeyed.push([engine, id]), onRemoved: (engine, id) => h.removed.push([engine, id]),
     outranked: (engine) => { h.askedAbout.push(engine); return h.outranked(engine); },
     log: (m) => h.logs.push(m), now: () => h.clock, newId: () => `t${++h.ids}`,
   });
@@ -97,7 +103,7 @@ test('the window gets five more calls, and a pasted key becomes an account witho
 
   // Where the key is: in the vault, encrypted, in a file only you can read. Where it is not: anywhere else.
   assert.deepEqual(h.kept(), ['claude-key-t1']);
-  assert.equal(fs.statSync(path.join(h.dir, 'secrets.json')).mode & 0o777, 0o600);
+  assertMode(path.join(h.dir, 'secrets.json'), 0o600);
   assert.equal(h.secrets.get('claude-key-t1'), KEY);
   assert.deepEqual(h.state.accounts.list.find((a) => a.id === 'claude-key-t1').keyHint, '4f2a');
   assert.ok(!h.everything().includes(KEY) && !h.everything().includes('sk-ant-api'));
@@ -277,7 +283,7 @@ test('choosing an account switches new chats to it, says so once, and never move
   h.safe.locked = true;
   const locked = await h.call('accounts:use', 'claude', id);
   assert.deepEqual([locked.ok, locked.code], [false, 'account-locked']);
-  assert.match(locked.message, /API key ••••4f2a could not be read from the Keychain/);
+  assert.match(locked.message, /API key ••••4f2a could not be (read from the Keychain|unlocked on this computer)/);
   h.safe.locked = false;
   h.anthropic = () => answer(401);
   h.clock += 10 * 60_000;
@@ -463,6 +469,8 @@ test('a key Codex holds itself is Codex’s: Canopy does not replace it, remove 
 
 const PROVIDER = { name: 'OpenAI', base_url: 'https://api.openai.com/v1', env_key: 'CANOPY_OPENAI_API_KEY', wire_api: 'responses', requires_openai_auth: false };
 const AS_FOUND = { env: ENV, config: {}, provider: null };
+const CODEX_OWN = path.join(root, 'codex-own');
+const KEY_HOME = (id) => path.join(root, 'codex-keys', id);
 
 test('an OpenAI key pasted for Codex becomes an account beside Codex’s login: checked with OpenAI, kept in the vault, not switched to', { timeout: 60000 }, async () => {
   const h = wire({ codex: true });
@@ -482,7 +490,7 @@ test('an OpenAI key pasted for Codex becomes an account beside Codex’s login: 
 
   // Where the key is: in the vault, encrypted, in a file only you can read. Where it is not: anywhere else.
   assert.deepEqual(h.kept(), ['codex-key-t1']);
-  assert.equal(fs.statSync(path.join(h.dir, 'secrets.json')).mode & 0o777, 0o600);
+  assertMode(path.join(h.dir, 'secrets.json'), 0o600);
   assert.equal(h.secrets.get('codex-key-t1'), OKEY);
   assert.ok(!h.everything().includes(OKEY) && !h.everything().includes('sk-proj') && !h.everything().includes('NOT-A-REAL-KEY'));
   assert.deepEqual(fs.readdirSync(h.dir), ['secrets.json'], 'and nothing else was written anywhere');
@@ -494,10 +502,13 @@ test('a Codex key in use is in the launch of Codex’s new chats and nowhere els
   const { id } = await h.call('accounts:add-key', 'codex', OKEY);
   assert.deepEqual(await h.call('accounts:use', 'codex', id), { ok: true });
   assert.deepEqual([h.accounts.pin('codex'), h.accounts.view().inUse.codex, h.accounts.view().own.codex, h.switched], [id, id, 'codex-default', ['codex']]);
-  const onKey = (secret) => ({ env: { ...ENV, CANOPY_OPENAI_API_KEY: secret }, config: { 'model_providers.canopy-openai': PROVIDER, model_provider: 'canopy-openai' }, provider: 'canopy-openai' });
+  const onKey = (secret) => ({
+    env: { ...ENV, CODEX_HOME: KEY_HOME(id), CODEX_SQLITE_HOME: CODEX_OWN, CANOPY_OPENAI_API_KEY: secret },
+    config: { cli_auth_credentials_store: 'file', 'model_providers.canopy-openai': PROVIDER }, provider: null, home: KEY_HOME(id),
+  });
   assert.deepEqual(h.accounts.launchFor('codex'), onKey(OKEY));
   assert.ok(!JSON.stringify(h.accounts.launchFor('codex').config).includes(OKEY), 'the key is in the environment only, never in a setting');
-  assert.deepEqual(h.accounts.launchFor('codex', { account: null }), AS_FOUND, 'a chat that began on Codex’s login is launched as before');
+  assert.deepEqual(h.accounts.launchFor('codex', { account: null }), AS_FOUND, 'Codex’s own login, named outright, is launched as before');
   assert.deepEqual(h.accounts.envFor('claude'), ENV, 'and nothing of it reaches Claude’s chats');
 
   await h.call('accounts:rename', 'codex', id, 'Work key');
@@ -530,6 +541,7 @@ test('a Codex key in use is in the launch of Codex’s new chats and nowhere els
   // Removed while in use: its key leaves this Mac, and new chats are back on Codex's own login.
   assert.deepEqual(await h.call('accounts:remove', 'codex', id), { ok: true });
   assert.deepEqual([h.kept(), h.row(id), h.accounts.pin('codex'), h.switched], [[], null, null, ['codex', 'codex', 'codex', 'codex']]);
+  assert.deepEqual(h.removed, [['codex', id]], 'main hears of it, to take the key’s folder away');
   assert.deepEqual(h.accounts.launchFor('codex'), AS_FOUND);
   assert.throws(() => h.accounts.launchFor('codex', { account: id }), (err) => err.code === 'account-missing', 'a chat still on it does not start on another login');
   assert.equal((await h.call('accounts:remove', 'codex', 'codex-default')).code, 'not-removable');

@@ -64,3 +64,17 @@ test('Codex resolves saved and live prompt ids across pages and preserves their 
   await assert.rejects(codex({ before: 'steer' }).result, /started this reply/);
   await assert.rejects(codex({ before: 'unknown' }).result, /found/);
 });
+test('Codex reads a message\'s picture back from its file only when that file is on this computer, or in the chat\'s folders', async () => {
+  const withPicture = (p) => [turn('t2', { id: 'u2', type: 'userMessage', content: [{ type: 'text', text: 'Two' }, { type: 'localImage', path: p }] }), turn('t1', user('u1', 'One'))];
+  const asked = [];
+  const loadImage = async (p) => { asked.push(p); return image; };
+  const fork = (p, o = {}) => codex({ before: 'u2', loadImage, home: '/home/me', ...o }, withPicture(p)).result;
+  assert.deepEqual((await fork('/p/shot.png')).draft, { text: 'Two', images: [image] });
+  // On Windows a path on another computer is never read (reading it offers the server the user's sign-in).
+  for (const p of ['\\\\attacker\\share\\x.png', '//attacker/share/x.png', '\\\\?\\UNC\\attacker\\share\\x.png']) {
+    await assert.rejects(fork(p, { platform: 'win32' }), /attachment from this message is unavailable/, p);
+  }
+  // One inside a chat folder that is itself on a server is the user's own.
+  assert.deepEqual((await fork('\\\\server\\proj\\shot.png', { cwd: '\\\\server\\proj', platform: 'win32' })).draft.images, [image]);
+  assert.deepEqual(asked, ['/p/shot.png', '\\\\server\\proj\\shot.png']);
+});

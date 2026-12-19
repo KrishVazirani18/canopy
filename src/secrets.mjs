@@ -1,19 +1,29 @@
-// Secrets: the API keys you paste into Canopy, kept encrypted on this Mac.
+// Secrets: the API keys you paste into Canopy, kept encrypted on this computer.
 //
 // A key is encrypted by Electron's safeStorage, whose own key lives in the macOS Keychain ("Canopy Safe Storage"),
-// and only the ciphertext is written down: <userData>/secrets.json, readable by you alone (mode 0600). Nothing in
+// and only the ciphertext is written down: <userData>/secrets.json, readable by you alone (mode 0600). On Windows,
+// safeStorage is DPAPI: the ciphertext can only be read back by the same Windows user on the same computer, and the
+// file sits in that user's own profile (%APPDATA%\Canopy), which nobody else can open; the mode is not a thing there.
+// Nothing in
 // here is a login of Claude Code's or Codex's: only keys typed into Canopy. A key leaves this file one way, `get`,
 // for the launch environment of a chat (accounts.mjs `keyFor`) or a check with the maker's API. It is never
 // logged, never sent to the window and never written anywhere else.
 //
-//   Secrets    the vault: available / has / get / set / delete / keep, by account id
+//   Secrets    the vault: available / has / get / set / delete / keep, by account id; problem, when the file
+//              is there but cannot be read
 //
 // `safe` is injected (main.mjs passes Electron's safeStorage, tests pass a stand-in), so this file imports no
 // Electron and runs under plain node. The Keychain is only touched for an account that has a key: with no key
-// pasted, nothing here asks macOS for anything.
+// pasted, nothing here asks macOS for anything. What the user is told when a key cannot be kept or read names the
+// right place per system (core/accounts.mjs `keyLockedText`, `noVaultText`).
+//
+// Only a missing file is an empty vault. A file that is there but cannot be read (no permission, a disk error) or
+// understood is never written over: the keys in it are as good as before once it reads again, so nothing is kept,
+// replaced or forgotten until it does. It is read again at the next use, and one that cannot be understood is first
+// copied aside (secrets.json.bak), byte for byte.
 //
 // Contract: nothing here throws. A failure is `null`, `false` or a coded answer, and the log never carries a secret.
-import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 const MAX_SECRET = 4096;   // far above any API key: a paste of something else entirely is not kept
@@ -37,7 +47,16 @@ export class Secrets {
     this.safe = safe ?? null;
     this.logFn = typeof log === 'function' ? log : () => {};
     this.items = null;   // id -> base64 ciphertext, read from the file on first use
+    this.trouble = null; // why the file there could not be read: { code, backup }. Read again at every use until it is
   }
+
+  /**
+   * Why the vault cannot be used right now, or null. `unreadable`: the file is there but could not be read (it is
+   * read again at the next use). `damaged`: it was read and is not a vault; `backup` is the copy of it, or null when
+   * none could be made. Either way nothing is written until it reads.
+   * @returns {{code: 'unreadable' | 'damaged', backup: string | null} | null}
+   */
+  problem() { this.#all(); return this.trouble ? { ...this.trouble } : null; }
 
   log(msg) { try { this.logFn(msg); } catch { /* logging never breaks a call */ } }
 
@@ -62,7 +81,7 @@ export class Secrets {
    *   or refused, or the file was written on another Mac).
    */
   read(id) {
-    if (!this.has(id)) return { ok: false, code: 'none' };
+    if (!this.has(id)) return { ok: false, code: this.trouble && isId(id) ? 'locked' : 'none' }; // may be in the file it cannot read
     try {
       if (!this.available()) return { ok: false, code: 'locked' };
       const secret = this.safe.decryptString(Buffer.from(this.#all()[id], 'base64'));
@@ -75,11 +94,14 @@ export class Secrets {
 
   /**
    * Keep a secret under an id (replacing what was there). It is on disk, encrypted, before this returns.
-   * @returns {{ok: true} | {ok: false, code: 'invalid' | 'unavailable' | 'write-failed'}}
+   * `unreadable`: the vault on disk could not be read, so it is left exactly as it is.
+   * @returns {{ok: true} | {ok: false, code: 'invalid' | 'unavailable' | 'unreadable' | 'write-failed'}}
    */
   set(id, secret) {
     if (!isId(id) || typeof secret !== 'string' || !secret || secret.length > MAX_SECRET) return { ok: false, code: 'invalid' };
     if (!this.available()) return { ok: false, code: 'unavailable' };
+    this.#all();
+    if (this.trouble) return { ok: false, code: 'unreadable' };
     let sealed;
     try {
       const data = this.safe.encryptString(secret);
@@ -98,7 +120,7 @@ export class Secrets {
 
   /** Forget what is kept under an id. Returns whether it is gone from the disk (true too when nothing was kept). */
   delete(id) {
-    if (!this.has(id)) return true;
+    if (!this.has(id)) return !this.trouble; // unreadable: it may be in there, and is not gone
     const items = this.#all();
     const had = items[id];
     delete items[id];
@@ -111,6 +133,7 @@ export class Secrets {
   keep(ids) {
     const wanted = new Set(Array.isArray(ids) ? ids : []);
     const items = this.#all();
+    if (this.trouble) return 0;
     const gone = Object.keys(items).filter((id) => !wanted.has(id));
     if (!gone.length) return 0;
     const had = gone.map((id) => [id, items[id]]);
@@ -122,26 +145,56 @@ export class Secrets {
 
   // ---- the file ----
 
-  // The ciphertexts, read once. A file that is missing or cannot be understood starts empty: its keys cannot be
-  // read back either way, and the accounts that used them say so (see `read`).
+  // The ciphertexts, read once. Only a missing file starts empty. One that is there but cannot be read, or is not a
+  // vault, is left alone: `trouble` says why, nothing is written, and it is read again at the next use (the
+  // Keychain's key still opens what is in it once it reads).
   #all() {
-    if (this.items) return this.items;
+    if (this.items && !this.trouble) return this.items;
     const items = Object.create(null);
     let raw = null;
-    try { raw = readFileSync(this.fileOf(), 'utf8'); } catch { /* no key has been kept yet */ }
-    if (raw !== null) {
-      try {
-        const saved = JSON.parse(raw);
-        for (const [id, v] of Object.entries(isPlain(saved?.keys) ? saved.keys : {})) if (isId(id) && typeof v === 'string' && v) items[id] = v;
-      } catch { this.log('secrets.json could not be read; keys kept in it have to be pasted again'); }
+    try { raw = readFileSync(this.fileOf(), 'utf8'); } catch (err) {
+      if (err?.code !== 'ENOENT') return this.#cannotRead('unreadable', err?.code);
     }
+    if (raw !== null) {
+      let saved;
+      try { saved = JSON.parse(raw); } catch { saved = null; }
+      if (!isPlain(saved) || (saved.keys !== undefined && !isPlain(saved.keys))) return this.#cannotRead('damaged');
+      for (const [id, v] of Object.entries(saved.keys ?? {})) if (isId(id) && typeof v === 'string' && v) items[id] = v;
+    }
+    if (this.trouble) this.log('secrets.json reads again');
+    this.trouble = null;
     this.items = items;
     return items;
+  }
+
+  #cannotRead(code, why) {
+    const first = !this.trouble || this.trouble.code !== code;
+    let backup = this.trouble?.backup ?? null;
+    if (code === 'damaged' && !backup) backup = this.#copyAside();
+    this.trouble = { code, backup };
+    if (first) this.log(code === 'damaged' ? `secrets.json is not a vault; left as it is${backup ? ', with a copy beside it' : ''}` : `secrets.json could not be read (${why ?? 'error'}); left as it is`);
+    this.items = Object.create(null);
+    return this.items;
+  }
+
+  // A copy of a file that cannot be understood, byte for byte and only you can read it: secrets.json.bak, or
+  // secrets.json.<time>.bak beside an older copy. Null when no copy could be made.
+  #copyAside() {
+    try {
+      const file = this.fileOf();
+      const bytes = readFileSync(file);
+      let to = `${file}.bak`;
+      if (existsSync(to) && !readFileSync(to).equals(bytes)) to = `${file}.${Date.now()}.bak`;
+      copyFileSync(file, to);
+      chmodSync(to, 0o600);
+      return readFileSync(to).equals(bytes) ? to : null;
+    } catch { return null; }
   }
 
   // Written whole, through a file of its own that only you can read, then renamed: a crash mid-write leaves the
   // previous file, never half of one, and the file is never readable by anyone else even for a moment.
   #write() {
+    if (this.trouble) return false; // never over a file that could not be read
     let tmp = null;
     try {
       const file = this.fileOf();

@@ -113,7 +113,7 @@ test('hasSavedName: a rename counts, Claude Code’s automatic title doesn’t, 
   const config = mkdtempSync(path.join(os.tmpdir(), 'titles-'));
   try {
     const dir = '/p/my app';
-    const folder = path.join(config, 'projects', '-p-my-app');
+    const folder = path.join(config, 'projects', path.resolve(dir).replace(/[^a-zA-Z0-9]/g, '-')); // -p-my-app, and D--p-my-app on Windows
     mkdirSync(folder, { recursive: true });
     writeFileSync(path.join(folder, 'auto.jsonl'), '{"type":"user"}\n{"type":"ai-title","aiTitle":"Casual greeting"}\n');
     writeFileSync(path.join(folder, 'mine.jsonl'), '{"type":"ai-title","aiTitle":"x"}\n{"type":"custom-title","customTitle":"Mine","sessionId":"mine"}\n');

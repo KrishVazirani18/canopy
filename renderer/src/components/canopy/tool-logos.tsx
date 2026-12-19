@@ -5,7 +5,7 @@ import { brandKey, chooseIcon, type ToolIcon } from '@/lib/tool-branding';
 import { cn } from '@/lib/utils';
 import { isComputerUse } from '@/lib/computer-use';
 import { CODE_TOOL, FORGET_TOOL, GUIDE_TOOL, LOOK_TOOL, READ_CHAT_TOOL, RECALL_TOOL, REMEMBER_TOOL, SHOW_FILE_TOOL, SHOW_TOOL, TASK_TOOL, canopySkill, mcpInfo } from './tool-details';
-import { SEND_TOOL } from './chat-text';
+import { MESSAGE_CHAT_TOOL, SEND_TOOL } from './chat-text';
 import { Logo } from './logo';
 import chromeLogo from './assets/chrome.svg';
 
@@ -13,7 +13,7 @@ type Step = Pick<ToolItem | CodeCall, 'name' | 'input' | 'icons'> & { calls?: Co
 const INTERNAL = new Set([CODE_TOOL, FORGET_TOOL, GUIDE_TOOL, LOOK_TOOL, READ_CHAT_TOOL, RECALL_TOOL, REMEMBER_TOOL, SHOW_FILE_TOOL, SHOW_TOOL, TASK_TOOL]);
 // Canopy's own tools and skills carry the Canopy mark. Not a Code Mode script (its row shows the apps it called) and
 // not a widget (drawn in place, no row).
-const CANOPY_TOOLS = new Set([FORGET_TOOL, GUIDE_TOOL, LOOK_TOOL, READ_CHAT_TOOL, RECALL_TOOL, REMEMBER_TOOL, SEND_TOOL, SHOW_FILE_TOOL]);
+const CANOPY_TOOLS = new Set([FORGET_TOOL, GUIDE_TOOL, LOOK_TOOL, READ_CHAT_TOOL, RECALL_TOOL, REMEMBER_TOOL, SEND_TOOL, MESSAGE_CHAT_TOOL, SHOW_FILE_TOOL]);
 const isCanopy = (t: Step) => CANOPY_TOOLS.has(t.name) || (t.name === 'Skill' && !!canopySkill(t.input));
 const CANOPY = 'Canopy';
 // Canopy's background Chrome: the Chrome mark and the Canopy mark side by side, as the row reads "Canopy Chrome".

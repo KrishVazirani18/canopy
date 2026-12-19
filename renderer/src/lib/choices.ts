@@ -8,6 +8,7 @@
 // `engine` says which maker's model you picked last, so new chats start there; unset means Claude.
 // The proxy only sees top-level writes, so `codex` is always replaced whole: choices.codex = { ...choices.codex, effort }.
 import type { Engine } from './api';
+import { isRecord, readStored } from './stored.ts';
 
 export type CodexChoices = { model?: string; effort?: string; fast?: boolean };
 export type Choices = {
@@ -15,7 +16,28 @@ export type Choices = {
   engine?: Exclude<Engine, 'claude'>; codex?: CodexChoices; antigravity?: CodexChoices;
 };
 const KEY = 'canopy.choices';
-const initial: Choices = (() => { try { return JSON.parse(localStorage.getItem(KEY) ?? '{}'); } catch { return {}; } })();
+
+// What was saved, read before anything is drawn: a value of the wrong shape (null, an array) is set aside whole, and
+// a field of the wrong type is left out, so the rest of a choice saved by an older Canopy still counts. Fields this
+// version does not know are kept as they are.
+const TEXT = ['model', 'effort', 'mode', 'engine'] as const;
+const FLAGS = ['fast', 'ultracode', 'codeMode'] as const;
+function makerPicks(v: unknown): CodexChoices | undefined {
+  if (!isRecord(v)) return undefined;
+  const out: Record<string, unknown> = { ...v };
+  for (const k of ['model', 'effort'] as const) if (out[k] !== undefined && typeof out[k] !== 'string') delete out[k];
+  if (out.fast !== undefined && typeof out.fast !== 'boolean') delete out.fast;
+  return out as CodexChoices;
+}
+export function readChoices(v: unknown): Choices | undefined {
+  if (!isRecord(v)) return undefined;
+  const out: Record<string, unknown> = { ...v };
+  for (const k of TEXT) if (out[k] !== undefined && typeof out[k] !== 'string') delete out[k];
+  for (const k of FLAGS) if (out[k] !== undefined && typeof out[k] !== 'boolean') delete out[k];
+  for (const k of ['codex', 'antigravity'] as const) if (out[k] !== undefined) { const p = makerPicks(out[k]); if (p) out[k] = p; else delete out[k]; }
+  return out as Choices;
+}
+const initial: Choices = readStored(KEY, readChoices, () => ({}));
 // Code Mode is Canopy's own, so it has no Claude Code setting to fall back on: unset means on. Benchmarked on real
 // connectors (Nov 15): 16–29% cheaper and 2–3× fewer round trips on multi-call work, same answers, a tie otherwise.
 // Turning it off is remembered; a Claude Code that can't run it turns it off for you (controls.tsx).

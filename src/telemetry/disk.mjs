@@ -21,11 +21,25 @@ export function once(log) {
   };
 }
 
+// On Windows a file cannot be replaced while anything has it open: a reader, the search indexer, an antivirus scan.
+// The rename then fails with EPERM, EACCES or EBUSY for the few milliseconds that lasts, so it is tried again a few
+// times, briefly. The Mac has no such lock, and there an error is final at once, as before.
+const LOCKED = new Set(['EPERM', 'EACCES', 'EBUSY']);
+export async function renameOver(from, to, { platform = process.platform, tries = 8, waitMs = 10, renameFn = rename } = {}) {
+  for (let i = 1; ; i++) {
+    try { return await renameFn(from, to); }
+    catch (err) {
+      if (platform !== 'win32' || i >= tries || !LOCKED.has(err?.code)) throw err;
+      await new Promise((resolve) => setTimeout(resolve, waitMs * i));
+    }
+  }
+}
+
 /** Replace a file in one step: readers see the old text or the new, never a mix. */
 async function replaceFile(file, text) {
   await mkdir(path.dirname(file), { recursive: true });
   await writeFile(`${file}.tmp`, text);
-  await rename(`${file}.tmp`, file);
+  await renameOver(`${file}.tmp`, file);
 }
 
 /**

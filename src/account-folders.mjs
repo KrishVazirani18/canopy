@@ -16,7 +16,7 @@
 // Claude Code's own `claude auth logout`, and it is never run without the account's folder named.
 //
 // Contract: nothing here throws or rejects except `guard`, which throws `refuse(...)` on purpose.
-import { execFile } from 'node:child_process';
+import { runTool } from './core/processes.mjs';
 import { randomBytes } from 'node:crypto';
 import { lstatSync, statSync } from 'node:fs';
 import os from 'node:os';
@@ -73,7 +73,7 @@ export function runSignOut({ claudePath, env, dir } = {}) {
   return new Promise((resolve) => {
     if (!isAbs(claudePath) || !isAbs(dir) || !isPlain(env) || env.CLAUDE_CONFIG_DIR !== dir) return resolve({ ok: false });
     try {
-      const child = execFile(claudePath, ['auth', 'logout'], { env, cwd: neutral(), timeout: 30_000, killSignal: 'SIGKILL', windowsHide: true }, (err) => resolve({ ok: !err }));
+      const child = runTool(claudePath, ['auth', 'logout'], { env, cwd: neutral(), timeout: 30_000, killSignal: 'SIGKILL', windowsHide: true }, (err) => resolve({ ok: !err }));
       child.stdin?.on('error', () => {});
       child.stdin?.end();
     } catch { resolve({ ok: false }); }

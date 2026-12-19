@@ -2,7 +2,7 @@
 // (settings/claude-page.tsx), Codex's on the Codex page (settings/codex-page.tsx), Antigravity's on its own
 // (settings/antigravity-page.tsx). The logins Canopy found and the accounts added in it (a second
 // Claude sign-in, a pasted API key), and which one new chats use. One account per maker at a time: the one in use
-// has a check at the end of its row, and "Use" on another row chooses that one, for new chats.
+// has a check at the end of its row, and "Use" on another row chooses that one, for every chat.
 //
 // The section is Settings' own (settings/kit.tsx `Section`), and a row has the measure of its `Row`: the same
 // padding, the same two lines of words, between the same hairlines. What a row adds is its lead, the maker's mark,
@@ -28,6 +28,7 @@ import { AddAccount, RenameField, ROW, ROW_BTN, RowActions, RowMark, useAccountR
 import { RowSignIn } from './account-prompt';
 import { AgySignOutConfirm } from './agy-signin';
 import { PageFrame, Section } from './settings/kit';
+import { systemWords } from '@/lib/platform';
 
 /** The section. Its card holds one list, named for the tool so a screen reader says whose accounts these are. */
 function Accounts({ tool, id, footer, children }: { tool: string; id?: string; footer?: string; children: React.ReactNode }) {
@@ -167,7 +168,7 @@ export function CodexAccounts({ installed, id }: { installed: boolean; id?: stri
     <Accounts tool="Codex" id={id}>
       {waiting && <Checking />}
       {signedOut && (
-        <Standing engine="codex" title="Not signed in" detail="Codex is on this Mac, with nobody signed in">
+        <Standing engine="codex" title="Not signed in" detail={`Codex is on this ${systemWords().computer}, with nobody signed in`}>
           <button type="button" onClick={() => { signInToCodex(); }} disabled={!login?.canSignIn} className={ROW_BTN}><LogInIcon className="size-3.5" />{SIGN_IN}</button>
         </Standing>
       )}
@@ -206,7 +207,7 @@ export function AgyAccounts({ installed, id }: { installed: boolean; id?: string
     <Accounts tool="Antigravity" id={id}>
       {waiting && <Checking />}
       {signedOut && (
-        <Standing engine="antigravity" title="Not signed in" detail="Antigravity is on this Mac, with nobody signed in">
+        <Standing engine="antigravity" title="Not signed in" detail={`Antigravity is on this ${systemWords().computer}, with nobody signed in`}>
           <button type="button" onClick={() => { signInToAntigravity(); }} disabled={!canSignIn} className={ROW_BTN}><LogInIcon className="size-3.5" />Sign in…</button>
         </Standing>
       )}

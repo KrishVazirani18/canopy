@@ -23,6 +23,59 @@ export const LOCK_DIR = '/tmp/canopy-test.lock';
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// ---- tests for one platform ----
+
+// The skip for a test that only makes sense on Windows or only on the Mac: `{ skip: onlyOn('win32') }`. It runs on
+// that platform's CI, and on the other one it is skipped with exactly one of these two reasons, which
+// scripts/check-skips.mjs lets through; every other skip fails CI, since a skip usually means a test could not load
+// its code. With another reason to skip, put that one first so it still reports as a plain skip:
+// `{ skip: missing || onlyOn('win32') }`.
+export const onlyOn = (platform) => (process.platform === platform ? false : (platform === 'win32' ? 'runs on Windows only' : 'runs on macOS only'));
+
+// ---- files the disk refuses ----
+
+// A file that cannot be read, or a folder whose files cannot be saved, for tests of what Canopy does then. On a Mac
+// its mode does it (chmod). On Windows a mode only sets the read-only flag, which stops neither, and an ACL that
+// denies the user does not bind an elevated runner (Node opens files with backup semantics, which an administrator's
+// backup privilege lets through), so there the file or the save is blocked by a folder in its place: reading a folder
+// as a file fails (EISDIR), as does writing the temporary file Canopy saves through (`<file>.tmp`) when a folder of
+// that name is there. Each is taken back off exactly, the file byte for byte.
+const WIN = process.platform === 'win32';
+const HELD = '.held-by-test';
+/** Makes `file` unreadable. */
+export function denyRead(file) {
+  if (!WIN) { fs.chmodSync(file, 0); return; }
+  fs.renameSync(file, file + HELD);
+  fs.mkdirSync(file);
+}
+/** Makes `file` readable again (and writable by its owner only, as Canopy keeps it). Safe to call twice. */
+export function allowRead(file) {
+  if (!WIN) { fs.chmodSync(file, 0o600); return; }
+  if (!fs.existsSync(file + HELD)) return;
+  fs.rmSync(file, { recursive: true, force: true });
+  fs.renameSync(file + HELD, file);
+}
+/** Makes the files now in `dir` impossible to save (on Windows, through their temporary file: what Canopy writes). */
+export function denyWrite(dir) {
+  if (!WIN) { fs.chmodSync(dir, 0o500); return; }
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (!e.isFile()) continue;
+    const blocker = path.join(dir, `${e.name}.tmp`);
+    fs.mkdirSync(blocker, { recursive: true });
+    fs.writeFileSync(path.join(blocker, HELD), ''); // marks it as this helper's, and makes it a folder that is not empty
+  }
+}
+/** Lets `dir` take writes again. Safe to call twice. */
+export function allowWrite(dir) {
+  if (!WIN) { fs.chmodSync(dir, 0o700); return; }
+  let entries = [];
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+  for (const e of entries) {
+    const blocker = path.join(dir, e.name);
+    if (e.isDirectory() && e.name.endsWith('.tmp') && fs.existsSync(path.join(blocker, HELD))) fs.rmSync(blocker, { recursive: true, force: true });
+  }
+}
+
 // ---- core module loading ----
 
 const coreCache = new Map();
@@ -136,6 +189,34 @@ export function findClaudeBin(env = scrubbedEnv()) {
   }
   return null;
 }
+
+// ---- stand-in tools ----
+
+const GIT_BASH = ['ProgramFiles', 'ProgramW6432', 'ProgramFiles(x86)'].map((k) => process.env[k]).filter(Boolean)
+  .map((r) => path.join(r, 'Git', 'bin', 'bash.exe')).find((p) => { try { return fs.statSync(p).isFile(); } catch { return false; } }) ?? null;
+
+/**
+ * A stand-in for a command-line tool (`claude`, `codex`), written as a shell script, and the path to start it by.
+ * On a Mac that is the script itself. Windows cannot start a file with no extension, so there the script is run by
+ * Git Bash through a `.cmd` launcher of the same name beside it, and the launcher's path is returned: the route a
+ * real `.cmd` launcher Canopy cannot read takes (cmd.exe, quoted for it: see processes.mjs toolLaunch).
+ * `mode` only means something on a Mac.
+ */
+export function shTool(file, body, mode = 0o755) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `#!/bin/sh\n${body}\n`);
+  fs.chmodSync(file, mode);
+  if (process.platform !== 'win32') return file;
+  const bash = GIT_BASH ?? 'bash.exe';
+  fs.writeFileSync(`${file}.cmd`, `@echo off\r\n"${bash}" "%~dp0${path.basename(file)}" %*\r\n`);
+  return `${file}.cmd`;
+}
+
+/** A path as it goes between the quotes of a JSON string: a Windows path's backslashes doubled. */
+export const jsonText = (s) => JSON.stringify(String(s)).slice(1, -1);
+
+/** PATH folders joined as this computer joins them. */
+export const joinPath = (...dirs) => dirs.join(path.delimiter);
 
 export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 

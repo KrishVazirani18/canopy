@@ -7,8 +7,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
-import { AppUpdater, REQUIRED_MESSAGE, SWAP_HELPER, installProblem, judge, localFeed, parseFeed, removeTree } from '../../app-update.mjs';
+import { AppUpdater, REQUIRED_MESSAGE, SWAP_HELPER, installProblem as installProblemOn, judge, localFeed, parseFeed as readFeed, removeTree as removeTreeOn } from '../../app-update.mjs';
 import * as info from '../../../app-info.mjs';
+
+// Everything above the Windows tests at the end is the Mac's updater, whatever computer runs the tests.
+const parseFeed = (text, o = {}) => readFeed(text, { platform: 'darwin', ...o });
+const installProblem = (appPath, access) => installProblemOn(appPath, access, 'darwin');
+const removeTree = (target, within, runFn) => removeTreeOn(target, within, runFn, 'darwin');
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'canopy-update-test-'));
 after(() => fs.rmSync(tmp, { recursive: true, force: true }));
@@ -30,7 +35,7 @@ function make(o = {}) {
   const appPath = path.join(dir, 'Applications', 'Canopy.app');
   fs.mkdirSync(appPath, { recursive: true });
   const updater = new AppUpdater({
-    current: '0.1.0', bundleId: info.APP_ID, feedUrl: FEED_URL, dir: path.join(dir, 'updates'), appPath, downloadUrl: info.downloadUrl(),
+    platform: 'darwin', current: '0.1.0', bundleId: info.APP_ID, feedUrl: FEED_URL, dir: path.join(dir, 'updates'), appPath, downloadUrl: info.downloadUrl(),
     fetch: async (url) => {
       world.fetched.push(String(url));
       if (world.offline) throw new TypeError('fetch failed');
@@ -315,6 +320,7 @@ test('a version that did not start is not downloaded again by itself, only when 
   s = await updater.check();
   assert.equal(s.ready, '0.1.2', 'the next version is taken as usual');
   const again = make({ world: { saved: { failed: { version: '0.1.1', at: 1 } } } });
+  assert.equal((await again.updater.check({ download: true })).ready, null, 'a download nobody asked for again is not one');
   assert.equal((await again.updater.check({ manual: true })).ready, '0.1.1', 'Check for Updates tries it again');
 });
 
@@ -327,18 +333,170 @@ test('an install that was never carried out is not held against the version', as
   assert.equal(updater.status().failed, null);
 });
 
-test('at start, a download that is ready is kept and everything older or unfinished is cleared away', async () => {
-  const { updater } = make();
-  const stage = (v, ready) => {
-    fs.mkdirSync(path.join(updater.dir, v, 'app', 'Canopy.app', 'Contents'), { recursive: true });
-    fs.writeFileSync(path.join(updater.dir, v, 'app', 'Canopy.app', 'Contents', 'Info.plist'), 'x');
-    if (ready) fs.writeFileSync(path.join(updater.dir, v, 'ready.json'), JSON.stringify({ version: v }));
-  };
-  stage('0.0.9', true); stage('0.1.0', true); stage('0.1.1', true); stage('0.1.2', false);
+/** A finished download left by an earlier run: its app, and (when `ready`) the ready.json naming the zip it came from. */
+function stageOf(updater, v, ready, zipSha = sha(ZIP)) {
+  fs.mkdirSync(path.join(updater.dir, v, 'app', 'Canopy.app', 'Contents'), { recursive: true });
+  fs.writeFileSync(path.join(updater.dir, v, 'app', 'Canopy.app', 'Contents', 'Info.plist'), 'x');
+  if (ready) fs.writeFileSync(path.join(updater.dir, v, 'ready.json'), JSON.stringify({ version: v, sha256: zipSha }));
+}
+
+test('at start, a download that is ready and still offered is kept and everything older or unfinished is cleared away', async () => {
+  const { updater } = make({ world: { saved: { offered: { version: '0.1.1', sha256: sha(ZIP) } } } });
+  stageOf(updater, '0.0.9', true); stageOf(updater, '0.1.0', true); stageOf(updater, '0.1.1', true); stageOf(updater, '0.1.2', false);
   await updater.start();
   updater.stop();
   assert.equal(updater.status().ready, '0.1.1');
+  assert.equal(updater.installsOnQuit, true);
   assert.deepEqual(fs.readdirSync(updater.dir).sort(), ['0.1.1']);
+});
+
+test('at start, a download the last feed no longer offered, or no feed ever vouched for, is cleared away', async () => {
+  for (const offered of [{ version: '0.1.0', sha256: sha(ZIP) }, { version: '0.1.1', sha256: 'a'.repeat(64) }, undefined]) {
+    const { updater, world } = make({ world: { saved: offered ? { offered } : null } });
+    stageOf(updater, '0.1.1', true);
+    await updater.start();
+    updater.stop();
+    assert.equal(updater.status().ready, null, JSON.stringify(offered));
+    assert.equal(updater.installsOnQuit, false);
+    assert.equal(updater.install({ relaunch: false }), false);
+    assert.deepEqual(world.helpers, []);
+    assert.deepEqual(fs.readdirSync(updater.dir), []);
+  }
+});
+
+// ---- withdrawn, replaced, passed by (B07) ----
+
+test('a staged version the feed withdraws is put aside: never installed, on quit or on restart', async () => {
+  const { updater, world } = make();
+  assert.equal((await updater.check()).ready, '0.1.1');
+  world.feed = feedOf({ version: '0.1.0' }); // the release was pulled: latest points at the one before
+  const s = await updater.check();
+  assert.equal(s.lastCheck.result, 'current');
+  assert.equal(s.ready, null);
+  assert.equal(s.available, null);
+  assert.equal(updater.installsOnQuit, false);
+  assert.equal(updater.install({ relaunch: false }), false);
+  assert.equal(updater.install({ relaunch: true }), false);
+  assert.deepEqual(world.helpers, []);
+  assert.ok(!fs.existsSync(path.join(updater.dir, '0.1.1')), 'its folder is removed');
+  assert.deepEqual(world.saved.offered, { version: '0.1.0', sha256: sha(ZIP) });
+});
+
+test('a staged version replaced by another build of the same version is downloaded again, and only the new one goes in', async () => {
+  const { updater, world } = make();
+  await updater.check();
+  const zip2 = Buffer.from('the rebuilt 0.1.1');
+  world.feed = feedOf({ zipSha256: sha(zip2), zipSize: zip2.length });
+  world.zip = zip2;
+  const s = await updater.check();
+  assert.equal(s.ready, '0.1.1');
+  assert.equal(world.fetched.filter((u) => u.endsWith('.zip')).length, 2, 'the replacement was fetched');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(updater.dir, '0.1.1', 'ready.json'), 'utf8')).sha256, sha(zip2));
+  assert.equal(updater.install({ relaunch: false }), true);
+});
+
+test('a replacement that fails to download leaves nothing to install, not the build it replaced', async () => {
+  const { updater, world } = make();
+  await updater.check();
+  world.feed = feedOf({ zipSha256: 'b'.repeat(64) });
+  world.zipStatus = 503;
+  const s = await updater.check();
+  assert.equal(s.ready, null);
+  assert.equal(s.error, 'DOWNLOAD_HTTP');
+  assert.equal(updater.installsOnQuit, false);
+  assert.equal(updater.install({ relaunch: true }), false);
+  assert.deepEqual(world.helpers, []);
+});
+
+test('a newer required version never brings the older staged one in while it downloads', async () => {
+  const { updater, world } = make();
+  await updater.check();
+  world.feed = feedOf({ version: '0.1.2', minVersion: '0.1.2', zipUrl: 'https://github.com/o/r/releases/download/v0.1.2/Canopy-0.1.2-mac.zip' });
+  const fetch = updater.fetch;
+  let release;
+  updater.fetch = (url, init) => (String(url).endsWith('.zip') ? new Promise((r) => { release = () => r(fetch(url, init)); }) : fetch(url, init));
+  const p = updater.check();
+  while (!release) await new Promise((r) => setTimeout(r, 5));
+  assert.equal(updater.status().state, 'downloading');
+  assert.equal(updater.status().ready, null, '0.1.1 was put aside before 0.1.2 started');
+  assert.equal(updater.install({ relaunch: true }), false);
+  release();
+  const s = await p;
+  assert.equal(s.ready, '0.1.2');
+  assert.equal(updater.install({ relaunch: true }), true);
+  assert.equal(world.helpers.length, 1);
+  assert.equal(world.helpers[0].args[6], '0.1.2');
+});
+
+test('right before the swap, a staged copy whose ready.json no longer matches is refused', async () => {
+  const { updater, world } = make();
+  await updater.check();
+  fs.writeFileSync(path.join(updater.dir, '0.1.1', 'ready.json'), JSON.stringify({ version: '0.1.1', sha256: 'c'.repeat(64) }));
+  assert.equal(updater.install({ relaunch: false }), false);
+  assert.deepEqual(world.helpers, []);
+  assert.equal(updater.status().ready, null);
+});
+
+// ---- a version that did not start (B08) ----
+
+test('a required version that did not start is never downloaded again by a check on its own, across launches', async () => {
+  const feed = feedOf({ minVersion: '0.1.1' });
+  const { updater, world } = make({ world: { feed } });
+  fs.mkdirSync(updater.dir, { recursive: true });
+  fs.writeFileSync(updater.resultFile, JSON.stringify({ ok: false, version: '0.1.1', reason: 'did-not-start' }));
+  await updater.confirmStarted();
+  for (const opts of [{}, { download: true }]) {
+    const s = await updater.check(opts);
+    assert.equal(s.failed, '0.1.1');
+    assert.ok(s.required);
+    assert.equal(s.ready, null, JSON.stringify(opts));
+  }
+  // The next launch reads what was saved: still held back.
+  const next = make({ world: { feed, saved: world.saved } });
+  assert.equal((await next.updater.check({ download: true })).ready, null);
+  assert.equal([...world.fetched, ...next.world.fetched].filter((u) => u.endsWith('.zip')).length, 0, 'zero automatic downloads');
+  // Until a person asks.
+  assert.equal((await next.updater.check({ download: true, retry: true })).ready, '0.1.1');
+});
+
+// ---- downloads that fail or stall (N10) ----
+
+test('a download whose headers never arrive is given up (OFFLINE), and the next attempt starts fresh', async () => {
+  const { updater, world } = make({ opts: { stallMs: 20 } });
+  const fetch = updater.fetch;
+  let hold = true;
+  updater.fetch = (url, init) => (hold && String(url).endsWith('.zip')
+    ? new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason)))
+    : fetch(url, init));
+  const s = await updater.check();
+  assert.equal(s.state, 'idle');
+  assert.equal(s.error, 'OFFLINE');
+  assert.equal(s.ready, null);
+  hold = false;
+  const before = world.fetched.length;
+  assert.equal((await updater.check({ download: true, retry: true })).ready, '0.1.1');
+  assert.ok(world.fetched.length > before);
+});
+
+test('a download that trickles on past the deadline is given up', async () => {
+  const { updater } = make({ opts: { stallMs: 1000, deadlineMs: 60 } });
+  const fetch = updater.fetch;
+  updater.fetch = async (url, init) => {
+    if (!String(url).endsWith('.zip')) return fetch(url, init);
+    let n = 0;
+    const body = new ReadableStream({
+      async pull(c) {
+        if (init.signal.aborted) { c.error(init.signal.reason); return; }
+        await new Promise((r) => setTimeout(r, 10));
+        if (n++ > 1000) c.close(); else c.enqueue(new Uint8Array([1]));
+      },
+    });
+    return new Response(body, { status: 200 });
+  };
+  const t0 = Date.now();
+  const s = await updater.check();
+  assert.equal(s.error, 'OFFLINE');
+  assert.ok(Date.now() - t0 < 1000);
 });
 
 test('folders are cleared by /bin/rm, and only ever inside the updates folder', async () => {
@@ -427,4 +585,33 @@ test('a feed with a zip for this kind of Mac uses it; the universal one is for M
   assert.equal(intel.zipSize, 230);
   const broken = JSON.stringify({ ...JSON.parse(text), zips: { arm64: { url: 'https://example.com/x.zip', sha256: 'nope' } } });
   assert.equal(parseFeed(broken, { arch: 'arm64' }).zipSha256, sha('a'), 'an incomplete entry is passed over');
+});
+
+// ---- "Update required" asking for its update (main's app-update:required) ----
+
+test('the required screen opening by itself never downloads a version that did not start; only its button does', async () => {
+  const { updater, world } = make({ world: { feed: feedOf({ minVersion: '0.1.1' }) } });
+  fs.mkdirSync(updater.dir, { recursive: true });
+  fs.writeFileSync(updater.resultFile, JSON.stringify({ ok: false, version: '0.1.1', reason: 'did-not-start' }));
+  await updater.confirmStarted();
+  await updater.check();
+  const zips = () => world.fetched.filter((u) => u.endsWith('.zip')).length;
+  for (let launch = 0; launch < 3; launch++) assert.equal((await updater.fetchRequired()).ready, null);
+  assert.equal(zips(), 0, 'zero automatic downloads after a rollback, with the same required feed');
+  assert.equal((await updater.fetchRequired({ retry: true })).ready, '0.1.1', 'Try Again');
+  assert.equal(zips(), 1);
+});
+
+test('Try Again after a failed required download always makes a fresh attempt', async () => {
+  const { updater, world } = make({ world: { feed: feedOf({ minVersion: '0.1.1' }), zipStatus: 503 } });
+  let s = await updater.check();
+  assert.equal(s.error, 'DOWNLOAD_HTTP');
+  world.zipStatus = 200;
+  const before = world.fetched.length;
+  s = await updater.fetchRequired(); // the screen re-rendering: not a retry, and the failure stands
+  assert.equal(world.fetched.length, before);
+  s = await updater.fetchRequired({ retry: true });
+  assert.ok(world.fetched.length > before, 'the button reaches the network');
+  assert.equal(s.ready, '0.1.1');
+  assert.equal(s.error, null);
 });

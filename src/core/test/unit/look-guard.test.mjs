@@ -7,7 +7,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { after, test } from 'node:test';
 import { canonicalFilePath, createLookCapture, createLookGuard } from '../../../look-capture.mjs';
-import { core } from '../helpers.mjs';
+import { core, onlyOn } from '../helpers.mjs';
 
 const L = await core('look.mjs');
 const missingLook = L.__missing ? `look.mjs: ${L.__missing}` : false;
@@ -364,4 +364,40 @@ test('render() isolates partitions per capture, denies window.open, cleans webRe
   assert.equal(checks.awsSubresource.cancel, true);
   assert.equal(checks.dotEnvSubresource.cancel, true);
   assert.equal(checks.localCss.cancel, false);
+});
+
+// Windows: resolving file://host/share/x makes Windows connect to that computer and offer it the user's sign-in.
+// A page look opens can name any, so none is looked up unless the page the user approved is itself in that folder.
+test('Windows: a page\'s file address on another computer is refused before it is looked up', () => {
+  const asked = [];
+  const spy = (p) => { asked.push(String(p)); return fs.realpathSync(p); };
+  const page = path.join(tmpRoot, 'remote-check', 'index.html');
+  fs.mkdirSync(path.dirname(page), { recursive: true });
+  fs.writeFileSync(page, 'x');
+  const g = createLookGuard(pathToFileURL(page).href, { realpath: spy, platform: 'win32' });
+  assert.equal(g.valid, true);
+  asked.length = 0;
+  for (const url of ['file://attacker/share/x.png', 'file://attacker@SSL/share/x.png', 'file:////attacker/share/x.png', 'file:///%5C%5Cattacker/share/x.png']) {
+    assert.equal(g.allowRequest({ url, resourceType: 'image' }), false, url);
+    assert.equal(g.allowRequest({ url, resourceType: 'mainFrame' }), false, url);
+    assert.equal(g.allowNavigation(url), false, url);
+  }
+  assert.deepEqual(asked.filter((p) => /attacker/.test(p)), [], 'never looked up');
+  // A Mac has no such addresses: the guard is as it was.
+  const mac = createLookGuard(pathToFileURL(page).href, { platform: 'darwin' });
+  assert.equal(mac.allowRequest({ url: pathToFileURL(page).href, resourceType: 'mainFrame' }), true);
+});
+
+test('Windows: a page the user approved on another computer may load files from its own folder there, and nothing else remote', { skip: onlyOn('win32') }, () => {
+  const asked = [];
+  const ident = (p) => { asked.push(String(p)); return String(p); }; // never the network in a test
+  const g = createLookGuard('file://fileserver/site/docs/index.html', { realpath: ident, platform: 'win32' });
+  assert.equal(g.valid, true);
+  assert.equal(g.allowRequest({ url: 'file://fileserver/site/docs/app.css', resourceType: 'stylesheet' }), true);
+  assert.equal(g.allowRequest({ url: 'file://FILESERVER/site/docs/img/a.png', resourceType: 'image' }), true);
+  asked.length = 0;
+  for (const url of ['file://fileserver/site/other/a.png', 'file://fileserver/site/docs/../other/a.png', 'file://attacker/site/docs/a.png']) {
+    assert.equal(g.allowRequest({ url, resourceType: 'image' }), false, url);
+  }
+  assert.deepEqual(asked, [], 'refused before any lookup');
 });

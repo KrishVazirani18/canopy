@@ -15,6 +15,9 @@
 //     `computer_use.macos.bundle_ids` ({ <bundle id>: "allow" | "deny" }), shown here as they are. The apps you
 //     said "Always allow" to are kept by Computer Use itself, in a store with no call to list or change it, so
 //     those are changed in the Codex app (bundle id com.openai.codex).
+//   - Only on a Mac. What is above (the helper app, its privacy permissions, bundle ids) is all macOS, and Codex
+//     installs no Computer Use helper on Windows. So off a Mac `status()` is null, which leaves the Settings section
+//     out altogether, and nothing opens a pane: there is nothing to set up, and no button that leads nowhere.
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -64,11 +67,13 @@ export function summary({ installed, on }) {
  *   openExternal: (url: string) => Promise<unknown> | unknown, openApp: (bundleId: string) => Promise<unknown> | unknown,
  *   version?: (plist: string) => Promise<string | null>, log?: (msg: string) => void }} deps
  */
-export function createComputerUse({ service, codexHome, openExternal, openApp, version = async () => null, log = () => {} }) {
+export function createComputerUse({ service, codexHome, openExternal, openApp, version = async () => null, log = () => {}, platform = process.platform }) {
   const call = async (method, params) => { try { const r = await service.call(method, params); return r?.ok === true ? r.result : null; } catch { return null; } };
+  const mac = platform === 'darwin';
   return {
-    /** Everything the Settings section shows. Never throws; what Codex did not answer is null. */
+    /** Everything the Settings section shows. Never throws; what Codex did not answer is null. Null off a Mac. */
     async status() {
+      if (!mac) return null;
       let installed = false;
       let helperVersion = null;
       try {
@@ -92,11 +97,12 @@ export function createComputerUse({ service, codexHome, openExternal, openApp, v
     },
     /** Open one privacy pane of System Settings. An unknown key opens nothing. */
     async openPane(key) {
-      const url = Object.hasOwn(PANES, key) ? PANES[key] : null;
+      const url = mac && Object.hasOwn(PANES, key) ? PANES[key] : null;
       if (!url) return { ok: false };
       try { await openExternal(url); return { ok: true }; } catch { return { ok: false }; }
     },
     async openCodexApp() {
+      if (!mac) return { ok: false };
       try { await openApp(CODEX_APP_ID); return { ok: true }; } catch { return { ok: false }; }
     },
   };

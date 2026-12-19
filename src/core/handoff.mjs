@@ -19,6 +19,7 @@
 //  - The same events and the same `about` always give the same bytes.
 //  - Every string that leaves goes through `redact` (pattern rules unless the caller hands in its own).
 //  - The first request, the last request and the last reply are never dropped, only cut.
+import { fromFolder } from './path-keys.mjs';
 import { redact as plainRedact } from './redact.mjs';
 
 export const HANDOFF_OPEN = '<canopy_handoff>';
@@ -154,7 +155,7 @@ export function editOf(name, input) {
   return { file, ...lineChanges(i.old_string, i.new_string) };
 }
 
-const stepPath = (file, cwd) => (cwd && file.startsWith(`${cwd}/`) ? file.slice(cwd.length + 1) : file);
+const stepPath = (file, cwd) => fromFolder(file, cwd);
 
 /** A step in a few words: "Ran npm test", "Edited src/a.ts (+3 -1)". */
 export function stepTitle(name, input, cwd) {

@@ -32,7 +32,7 @@ test('a note is one Markdown file with a small header, readable and writable by 
   assert.equal(note.title, 'Uses pnpm, not npm', 'a note given no title is named by its first sentence');
   assert.deepEqual(fs.readdirSync(s.dir), [`${note.id}.md`]);
   assert.equal(fs.readFileSync(path.join(s.dir, `${note.id}.md`), 'utf8'), [
-    '---', `id: ${note.id}`, 'title: Uses pnpm, not npm', 'scope: project', 'project: /work/site', 'source: user-said', 'engine: claude', 'chat: chat-1',
+    '---', `id: ${note.id}`, 'title: Uses pnpm, not npm', 'scope: project', `project: ${path.resolve(SITE)}`, 'source: user-said', 'engine: claude', 'chat: chat-1',
     'created: 2026-11-19T10:00:01.000Z', 'updated: 2026-11-19T10:00:01.000Z', '---', 'Uses pnpm, not npm. Run pnpm install and pnpm test.', '',
   ].join('\n'));
   assert.deepEqual(s.get(note.id), note, 'what was written is what is read back');
