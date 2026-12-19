@@ -65,7 +65,8 @@ test('a path from a chat: ~ is the home folder, a relative one is inside the cha
   const cwd = path.join(home, 'app');
   const absolute = path.join(root, 'etc', 'hosts');
   assert.equal(resolveClicked('~', cwd, home), home);
-  assert.equal(resolveClicked('~/notes/todo.md', cwd, home), path.join(home, 'notes', 'todo.md'));
+  // A typed slash remains valid after replacing ~ with a Windows home path.
+  assert.equal(path.normalize(resolveClicked('~/notes/todo.md', cwd, home)), path.join(home, 'notes', 'todo.md'));
   assert.equal(resolveClicked('src/main.js', cwd, home), path.join(cwd, 'src', 'main.js'));
   assert.equal(resolveClicked('./src/../README.md', cwd, home), path.join(cwd, 'README.md'));
   assert.equal(resolveClicked(absolute, cwd, home), absolute);
