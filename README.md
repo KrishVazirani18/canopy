@@ -8,8 +8,8 @@
 <h1 align="center">Canopy</h1>
 
 <p align="center">
-  <b>Keep all your coding agents moving.</b><br>
-  Canopy runs on the Claude Code and Codex you already have.
+  <b>The easiest way to use Claude Code and Codex.</b><br>
+  No setup, no upkeep.
 </p>
 
 <p align="center">
@@ -32,10 +32,10 @@ It is free and open source, and it comes with no usage of its own. You bring a C
 
 ## What you get
 
-- **Every chat keeps working.** Start as many as you like. Home sorts them into Needs you, Working and Done today, and a notification tells you when one finishes or has a question.
+- **No upkeep.** Canopy installs Claude Code and Codex if they are missing, using their makers' own installers. It keeps them up to date and picks up new models when they ship.
+- **See which chat needs you.** Start as many as you like. Home sorts them into Needs you, Working and Done today, and a notification tells you when one finishes or has a question.
 - **Up to four side by side.** Multi mode puts chats next to each other, each with its own message box.
 - **Claude and OpenAI models in one menu.** Pick a model for each chat. A chat can move to the other maker and carry on from a summary of where it was.
-- **No upkeep.** Canopy installs Claude Code and Codex if they are missing, using their makers' own installers. It keeps them up to date and picks up new models when they ship.
 - **Accounts and usage in view.** See which sign-in a chat runs on, how much of your plan's limit is used, and what a pay-per-use key has spent.
 - **Answers you can look at.** Tables, charts, diffs and mockups are drawn in the chat.
 - **You decide what runs.** Choose how much a chat may do without asking, from approving every edit to full access. Changes lists every file it touched.

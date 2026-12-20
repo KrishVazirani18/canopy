@@ -2,7 +2,7 @@
   "name": "canopy",
   "version": "0.1.7",
   "private": true,
-  "description": "Keep all your coding agents moving. Canopy runs on the Claude Code and Codex you already have.",
+  "description": "The easiest way to use Claude Code and Codex. No setup, no upkeep.",
   "license": "MIT",
   "author": "Krish Vazirani",
   "homepage": "https://github.com/KrishVazirani18/canopy#readme",
