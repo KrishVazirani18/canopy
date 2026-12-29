@@ -1,4 +1,4 @@
-name: Verify Canopy 0.1.8 on Intel
+name: Verify Canopy 0.1.8 on Intel (macOS 26)
 on:
   push:
     branches: [release-018-intel-check]
@@ -8,7 +8,7 @@ permissions:
 
 jobs:
   signed-app:
-    runs-on: macos-15-intel
+    runs-on: macos-26-intel
     timeout-minutes: 12
     steps:
       - name: Download the checksummed signed release candidate
