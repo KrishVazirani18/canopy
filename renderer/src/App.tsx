@@ -413,7 +413,7 @@ export default function App() {
     const permissionMode = switched?.mode ?? choices.mode;
     const slow = resumeId ? setTimeout(() => { if (here.current === mine) enter(true); }, 220) : undefined;
     if (!resumeId && !opts.move) enter(true);
-    const back = resumeId && opts.back && opts.back.from !== resumeId ? { from: opts.back.from, fromModel: opts.back.fromModel, toModel: opts.back.toModel, engine: opts.back.engine } : undefined;
+    const back = resumeId && opts.back ? { from: opts.back.from, fromModel: opts.back.fromModel, toModel: opts.back.toModel, engine: opts.back.engine } : undefined;
     const ask: OpenOpts = { ...(!resumeId && asked !== 'claude' && { engine: asked }), ...(opts.swap && { replaceEmpty: true }), ...(!resumeId && opts.move && { move: opts.move }), ...(back && { back }), ...(permissionMode && { permissionMode }) };
     let r: Awaited<ReturnType<typeof api.open>>;
     try { r = await api.open(dir, resumeId, Object.keys(ask).length ? ask : undefined); } catch (err) { r = { error: String((err as Error)?.message ?? err) }; }
@@ -444,17 +444,19 @@ export default function App() {
     if (live) {
       toChat(); reattach({ ...live, sid: sid ?? undefined, engine: r.engine ?? live.engine }, asked, draftCwd);
       // Gone back to a session still open: it takes the model you picked, as a new chat would.
-      if (opts.back) { applyChoices(store, r.engine ?? live.engine, null, opts.back.mode); moveDone(opts.back.ticket, true); }
+      if (opts.back) {
+        if (opts.back.mode && opts.back.mode !== store.meta.mode) store.set('permissionMode', opts.back.mode);
+        applyChoices(store, r.engine ?? live.engine);
+        moveDone(opts.back.ticket, true);
+      }
       return;
     }
     enter(true);
     store.bind(sid); // calls made while it opened go to it now
-    // Another engine than Claude Code (Codex) is started in the mode asked for, and its open says the mode it took.
-    const ownMode = !!r.engine && r.engine !== 'claude';
-    store.setMeta({ sessionId: resumeId, mode: (ownMode ? r.defaults?.mode : permissionMode ?? r.defaults?.mode) ?? null, accountId: r.accountId });
+    store.setMeta({ sessionId: resumeId, mode: r.defaults?.mode ?? null, accountId: r.accountId });
     ctxFromBefore(resumeId);
     // Your choices for the maker the chat really runs on. A chat gone back to takes the model you just picked.
-    applyChoices(store, r.engine, resumeId && !opts.back ? r.history ?? [] : null, permissionMode, r.defaults?.picks);
+    applyChoices(store, r.engine, resumeId && !opts.back ? r.history ?? [] : null, r.defaults?.picks);
     store.loadHistory(r.history ?? []);
     store.setMeta({ loading: false }); // only after the conversation is in place: no empty-screen flash
     release(sid); // what the chat said while it opened (its start-up notices) goes after its history

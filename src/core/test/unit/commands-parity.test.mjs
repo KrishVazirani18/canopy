@@ -159,6 +159,17 @@ test('a message that is not a command is never handled here', async () => {
   }
 });
 
+test('opening a chat leaves its permission mode as reported by the host', () => {
+  for (const engine of ['claude', 'codex', 'antigravity']) {
+    const store = chat(engine), sent = [];
+    store.set = (key, value) => sent.push([key, value]);
+    store.setMeta({ mode: 'auto' });
+    E.applyChoices(store, engine, [], { model: 'saved-model' });
+    assert.ok(!sent.some(([key]) => key === 'permissionMode'), engine);
+    assert.equal(store.meta.mode, 'auto');
+  }
+});
+
 test('resuming a chat does not apply new-chat defaults and changing another pane leaves its controls alone', async () => {
   const { choices } = await lib('choices.ts');
   const previous = choices.codex;
@@ -167,7 +178,7 @@ test('resuming a chat does not apply new-chat defaults and changing another pane
   saved.set = next.set = (key, value) => sent.push([key, value]);
   try {
     choices.codex = { model: 'gpt-6.1-sol', effort: 'high', fast: true };
-    E.applyChoices(saved, 'codex', [], undefined, { model: 'gpt-6-luna', effort: 'medium', fast: false });
+    E.applyChoices(saved, 'codex', [], { model: 'gpt-6-luna', effort: 'medium', fast: false });
     assert.deepEqual(sent, []);
     E.applyChoices(next, 'codex', null);
     assert.deepEqual(sent, [['model', 'gpt-6.1-sol'], ['effort', 'high'], ['fast', true]]);

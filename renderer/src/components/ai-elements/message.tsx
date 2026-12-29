@@ -28,7 +28,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { Streamdown, defaultComponents, defaultRehypePlugins, defaultRemarkPlugins, type Components, type LinkSafetyModalProps } from "streamdown";
+import { Streamdown, defaultComponents, defaultRemarkPlugins, type Components, type LinkSafetyModalProps } from "streamdown";
 import { RunnableCode, RunnableReplies } from "@/components/canopy/run-block";
 import { runsLanguage } from "@/lib/run-langs";
 import { plainCommand } from "@/lib/run-report";
@@ -37,7 +37,8 @@ import { ReplySources, splitSources } from "@/components/canopy/reply-sources";
 import { normalizeMath } from "@/lib/math-delimiters";
 import { ChatFolderContext } from "@/lib/pane";
 import { openReplyPath } from "@/lib/rich-reply";
-import { localReplyPath, rehypeLocalFileLinks } from "@/lib/reply-file-links";
+import { localReplyPath, repairFilePaths, replyImageUrl } from "@/lib/reply-file-links";
+import { replySafety } from "@/lib/reply-safety";
 import { remarkVisualizeReferences } from "@/lib/visualize-reference";
 import { systemWords } from "@/lib/platform";
 
@@ -368,8 +369,24 @@ function ReplyLink(props: ComponentProps<typeof DefaultLink>) {
   }
   return <DefaultLink {...props} />;
 }
-const COMPONENTS: Components = { code: Code as Components["code"], a: ReplyLink };
-const SOURCE_COMPONENTS: Components = { a: ReplyLink };
+const DefaultImage = defaultComponents.img as React.ComponentType<ComponentProps<"img">>;
+// A picture on this computer, served by main (src/preview.mjs). Click opens it. One that isn't there is named, with
+// where it was meant to be, rather than left as a broken picture.
+function LocalImage({ path, alt }: { path: string; alt?: string }) {
+  const [missing, setMissing] = useState(false);
+  if (missing) {
+    return <span className="text-muted-foreground text-[0.92em] wrap-anywhere">{alt ? `${alt} · ` : ""}Couldn’t show {path}</span>;
+  }
+  return <img src={replyImageUrl(path)} alt={alt ?? ""} title={path} className="my-4 block h-auto max-w-full cursor-pointer rounded-lg"
+    onError={() => setMissing(true)}
+    onClick={(e) => { if (!e.currentTarget.closest("a")) void openReplyPath(path, e.altKey, e.currentTarget); }} />;
+}
+function ReplyImage(props: ComponentProps<"img"> & { node?: unknown }) {
+  const path = typeof props.src === "string" ? localReplyPath(props.src) : null;
+  return path ? <LocalImage key={path} path={path} alt={props.alt} /> : <DefaultImage {...props} />;
+}
+const COMPONENTS: Components = { code: Code as Components["code"], a: ReplyLink, img: ReplyImage as Components["img"] };
+const SOURCE_COMPONENTS: Components = { a: ReplyLink, img: ReplyImage as Components["img"] };
 const REMARK_PLUGINS = [...Object.values(defaultRemarkPlugins), remarkVisualizeReferences];
 // Links ask first in Canopy's own dialog; sites you've chosen to trust open straight away.
 const LINK_SAFETY = { enabled: true, onLinkCheck: opensTrusted, renderModal: (p: LinkSafetyModalProps) => <LinkConfirm {...p} /> };
@@ -478,7 +495,7 @@ type SettledChunk = { text: string; startsHeading: boolean };
 /** Incrementally splits completed top-level markdown blocks from an active streaming tail, never splitting inside
  *  open ``` / ~~~ fences, $$ math blocks, HTML blocks, headings + their first body block, loose lists, blockquotes,
  *  reference links/footnotes, or a closing Sources: section. */
-function extractSettledChunks(slice: string): { chunks: SettledChunk[]; consumed: number } {
+function extractSettledChunks(slice: string, cwd: string | null | undefined): { chunks: SettledChunk[]; consumed: number } {
   if (!slice.includes("\n")) return { chunks: [], consumed: 0 };
   const chunks: SettledChunk[] = [];
   let chunkStart = 0;
@@ -543,7 +560,7 @@ function extractSettledChunks(slice: string): { chunks: SettledChunk[]; consumed
       if (!keepGlued) {
         const body = candidateRaw.trimEnd();
         if (body) {
-          const normalized = normalizeMath(body);
+          const normalized = normalizeMath(repairFilePaths(body, cwd));
           chunks.push({
             text: normalized,
             startsHeading: ATX_HEADING.test(normalized.trimStart()),
@@ -640,7 +657,7 @@ const SettledMarkdownBlock = memo(function SettledMarkdownBlock({
 export const MessageResponse = memo(
   ({ className, ...props }: MessageResponseProps) => {
     const cwd = useContext(ChatFolderContext);
-    const rehypePlugins = useMemo(() => [rehypeLocalFileLinks(cwd), ...Object.values(defaultRehypePlugins)], [cwd]);
+    const rehypePlugins = useMemo(() => replySafety(cwd), [cwd]);
     const ref = useRef<HTMLDivElement>(null);
     useFitFigures(ref);
     const splitCache = useRef<{ settledRaw: string; chunks: SettledChunk[] } | null>(null);
@@ -651,7 +668,7 @@ export const MessageResponse = memo(
       if (!cur || !raw.startsWith(cur.settledRaw)) {
         cur = { settledRaw: "", chunks: [] };
       }
-      const { chunks: added, consumed } = extractSettledChunks(raw.slice(cur.settledRaw.length));
+      const { chunks: added, consumed } = extractSettledChunks(raw.slice(cur.settledRaw.length), cwd);
       if (consumed > 0) {
         cur = {
           settledRaw: raw.slice(0, cur.settledRaw.length + consumed),
@@ -662,7 +679,7 @@ export const MessageResponse = memo(
 
       if (cur.chunks.length > 0) {
         const { children: _children, isAnimating, ...rest } = props;
-        const tailText = normalizeMath(raw.slice(cur.settledRaw.length));
+        const tailText = normalizeMath(repairFilePaths(raw.slice(cur.settledRaw.length), cwd));
         const tailSplit = splitSources(tailText);
         const tailBody = tailSplit ? tailSplit.body : tailText;
         const tailHasContent = tailBody.trim().length > 0;
@@ -715,7 +732,7 @@ export const MessageResponse = memo(
 
     // A closing "Sources:" list folds to its first few links (reply-sources.tsx).
     // \( … \) and \[ … \] become dollar math the plugin can draw (math-delimiters.ts).
-    const text = typeof props.children === "string" ? normalizeMath(props.children) : null;
+    const text = typeof props.children === "string" ? normalizeMath(repairFilePaths(props.children, cwd)) : null;
     const split = text !== null ? splitSources(text) : null;
     return (
       <div ref={ref} className="contents" data-chat-cwd={cwd ?? undefined}>

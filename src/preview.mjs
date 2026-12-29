@@ -19,7 +19,9 @@
 //                                    same one File Explorer shows), first page only, when it is big enough to read
 //     .text(file)                    a Markdown, CSV or text file's words (up to TEXT_CAP)
 //     .watch(file)                   tells the window ('preview:changed') when the file on screen changes; one at a time
-//     .serve(url)                    a canopy-preview:// address, as the file it stands for (or null)
+//     .serve(url)                    a canopy-preview:// address, as the file it stands for (or null):
+//                                    canopy-preview://local/<path>, or canopy-preview://reply/?path=<path> for a
+//                                    picture in a reply (pictures only, never one on another computer)
 //
 // Pages (HTML, and Office files as Quick Look's HTML) are framed from canopy-preview://local/<path>, an address of
 // their own: a different origin from the window's file:// one, so a page can run its scripts and load its pictures
@@ -268,7 +270,15 @@ export function createPreview({ dir, run, send, thumbnail = null, home = os.home
   function serve(url) {
     let u;
     try { u = new URL(url); } catch { return null; }
-    if (u.protocol !== `${PREVIEW_SCHEME}:` || u.host !== 'local') return null;
+    if (u.protocol !== `${PREVIEW_SCHEME}:`) return null;
+    if (u.host === 'reply') {
+      const asked = u.searchParams.get('path') ?? '';
+      // Windows: looking at \\server\share offers that server the user's sign-in, so a reply can't make it happen.
+      if (platform === 'win32' && /^\s*(?:[\\/]{2}|[\\/]\?\?[\\/]|file:)/i.test(asked)) return null;
+      const file = /^(?:[\\/]|~[\\/]|[a-z]:[\\/])/i.test(asked) ? resolve(asked) : null;
+      return file && !remotePath(file, platform) && kindOf(file) === 'image' ? file : null;
+    }
+    if (u.host !== 'local') return null;
     let full;
     // On Windows the address's path is /C:/Users/…: read back as a file address, it is the path it was made from.
     try { full = platform === 'win32' ? fileURLToPath(`file://${u.pathname}`) : path.normalize(decodeURIComponent(u.pathname)); } catch { return null; }

@@ -3,7 +3,6 @@
 // tour is over (onboarding:done). The app is drawn underneath from the start, so it's ready the moment onboarding
 // finishes: Continue on the last step fades onboarding away and the tour begins.
 import { useCallback, useState } from 'react';
-import { openWhatsNew, rememberWhatsNew } from '@/lib/new-look';
 import { WindowsWelcome } from './windows-welcome';
 import { api } from '@/lib/api';
 import { platform } from '@/lib/platform';
@@ -35,10 +34,6 @@ export function FirstRun({ design = false, onDone, appReady = true, showWindowsW
   };
   const finished = () => {
     if (typeof api?.onboarding?.done === 'function') void api.onboarding.done();
-    if (!design && platform() === 'win32') {
-      rememberWhatsNew();
-      window.setTimeout(openWhatsNew, 900);
-    }
     onDone?.();
   };
   if (phase === 'welcome') return <WindowsWelcome onDone={welcomeDone} />;

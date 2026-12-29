@@ -318,6 +318,7 @@ export class Session extends EventEmitter {
     this.turn = [];
     this.tasks = new Map();
     this.bg = [];
+    this.bgAmbient = false; // a housekeeping task is running: never shown, and never a reason to look busy
     this.timers = {};
     this.holds = 0;
     this.holdWaiters = [];
@@ -1358,6 +1359,7 @@ export class Session extends EventEmitter {
   rememberMode(mode, explicit = false) {
     if (!MODES.has(mode)) return;
     this.mode = mode;
+    if (this.run) this.run.sawMode = true;
     if (explicit) this.modeExplicit = true;
     if (this.lastMeta) this.lastMeta.mode = mode;
   }
@@ -2080,7 +2082,7 @@ export class Session extends EventEmitter {
     const restricted = !trust.trusted;
     const run = {
       gen: ++this.gen, q: null, input: null, proc: null, stderr: '', startedAt: Date.now(), ready: false,
-      sawInit: false, startup: null, hasStateEvents: false, sawLifecycle: false, inputDead: false, coldSend: null,
+      sawInit: false, sawMode: false, startup: null, hasStateEvents: false, sawLifecycle: false, inputDead: false, coldSend: null,
       caps: new Set(), control: null, code: null, codeServing: false, widgets: null,
       turns: 0, turnErrorShown: false, lastResult: null, lastFrameAt: Date.now(), stallPinged: false, meta: null, adapter: null,
     };
@@ -2151,10 +2153,11 @@ export class Session extends EventEmitter {
       if (!current()) return null;
       this.markReady(run);
       for (const c of r?.capabilities ?? []) { this.caps.add(c); run.caps.add(c); }
-      if (r?.current_permission_mode) this.rememberMode(r.current_permission_mode);
+      // An init/status frame or a completed setting change can arrive while the startup RPC is in flight.
+      if (!run.sawMode) this.rememberMode(r?.current_permission_mode);
       const acct = r?.account;
       const meta = {
-        commands, models, mode: r?.current_permission_mode ?? this.mode ?? null, sessionId: this.sessionId,
+        commands, models, mode: this.mode, sessionId: this.sessionId,
         fastState: r?.fast_mode_state ?? null, fastReason: r?.fast_mode_disabled_reason ?? null,
         agents: r?.agents ?? null, outputStyle: r?.output_style ?? null, outputStyles: r?.available_output_styles ?? null,
         capabilities: r?.capabilities ?? (this.caps.size ? [...this.caps] : null), version: r?.claude_code_version ?? null,
@@ -2277,6 +2280,7 @@ export class Session extends EventEmitter {
     }
     if (sys === 'background_tasks_changed') {
       this.bg = (m.tasks ?? []).filter((t) => !t.ambient).map(toBg);
+      this.bgAmbient = (m.tasks ?? []).some((t) => t.ambient);
       this.emitTasks();
       this.syncBusy();
       return;
@@ -2284,6 +2288,7 @@ export class Session extends EventEmitter {
     if (m.type === 'command_lifecycle') {
       this.adoptSessionId(m.session_id);
       this.onLifecycle(m, run);
+      this.syncBusy(); // it can close the last send after the reply's result: with only background work left, the chat is free now
       return;
     }
     // A start that carried an edit's cut and failed before any turn: the cut was refused (see cutRefused).
@@ -2453,7 +2458,7 @@ export class Session extends EventEmitter {
     this.rejectAllPending('The conversation was cleared.');
     try { this.run?.adapter?.reset?.(); } catch { /* optional */ }
     this.turn = [];
-    this.tasks.clear(); this.bg = [];
+    this.tasks.clear(); this.bg = []; this.bgAmbient = false;
     this.contextTokens = null; this.ctxCache = null;
     this.rateLimit = null; this.lastApiError = null;
     this.emitTasks();
@@ -2519,7 +2524,15 @@ export class Session extends EventEmitter {
   }
 
   /** Busy only because background work is running: no turn, send or question is waiting on anyone. */
-  onlyBackground() { return this.busy && !this.turnInFlight() && !this.pending.size && !this.outbox.unstarted().length && this.backgroundWork(); }
+  onlyBackground() { return this.busy && !this.turnInFlight() && !this.pending.size && !this.outbox.unstarted().length && this.heldByTasks(); }
+
+  /** Something other than a turn keeps Claude Code 'running': the work people see (backgroundWork), or a task they
+   *  don't, or one that is paused. None of it is a reply, so none of it may hold back a message. */
+  heldByTasks() {
+    if (this.backgroundWork() || this.bgAmbient) return true;
+    for (const t of this.tasks.values()) if (liveTask(t) || t.status === 'paused') return true;
+    return false;
+  }
 
   /** Workflows, agents or background commands still running in this chat. */
   backgroundWork() {
@@ -2548,6 +2561,7 @@ export class Session extends EventEmitter {
     const run = this.run;
     this.run = null; this.q = null; this.input = null;
     this.restartWhenIdle = null;
+    this.bgAmbient = false;
     if (run && (this.bg.length || this.backgroundWork())) {
       const endedAt = Date.now();
       for (const t of this.visibleTasks()) {

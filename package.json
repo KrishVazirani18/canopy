@@ -1,6 +1,6 @@
 {
   "name": "canopy",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "private": true,
   "description": "The easiest way to use Claude Code and Codex. No setup, no upkeep.",
   "license": "MIT",

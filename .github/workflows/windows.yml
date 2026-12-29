@@ -172,8 +172,53 @@ jobs:
           $exe = Join-Path $env:LOCALAPPDATA 'Programs\Canopy\Canopy.exe'
           node scripts/check-windows-welcome.mjs "$exe"
 
+      - name: Set up a required update from the published Windows release
+        if: matrix.arch == 'x64' && github.ref == 'refs/heads/windows'
+        id: published
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = node -p "require('./package.json').version"
+          $previousTag = gh release view --repo $env:GITHUB_REPOSITORY --json tagName --jq .tagName
+          if ($LASTEXITCODE -ne 0 -or $previousTag -notmatch '^v\d+\.\d+\.\d+$') { throw 'Could not find the current public release' }
+          $previous = $previousTag.Substring(1)
+          if ([version]$previous -ge [version]$version) { return }
+
+          $old = Join-Path $env:RUNNER_TEMP 'published-canopy'
+          gh release download $previousTag --repo $env:GITHUB_REPOSITORY --pattern Canopy-Setup.exe --dir $old
+          if ($LASTEXITCODE -ne 0) { throw "Could not download the $previous Windows installer" }
+
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs\Canopy\Canopy.exe'
+          $uninstaller = Join-Path $env:LOCALAPPDATA 'Canopy\Uninstall\unins000.exe'
+          $uninstalled = Start-Process -FilePath $uninstaller -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -PassThru -Wait
+          for ($i = 0; $i -lt 30 -and (Test-Path $exe); $i++) { Start-Sleep -Seconds 1 }
+          if ($uninstalled.ExitCode -ne 0 -or (Test-Path $exe)) { throw 'Could not clear the candidate before installing the published version' }
+
+          $installed = Start-Process -FilePath (Join-Path $old 'Canopy-Setup.exe') -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-' -PassThru -Wait
+          if ($installed.ExitCode -ne 0 -or -not (Test-Path $exe) -or (Get-Item $exe).VersionInfo.ProductVersion -ne $previous) {
+            throw "Could not install the published Canopy $previous"
+          }
+
+          New-Item -Path dist/update -ItemType Directory -Force | Out-Null
+          Copy-Item "dist/release-win/Canopy-$version-win-x64.zip" dist/update
+          @'
+          import fs from 'node:fs';
+          import { makeFeed, withWindows } from './scripts/release.mjs';
+          const manifest = JSON.parse(fs.readFileSync('dist/release-win/windows.json', 'utf8'));
+          const { version, x64 } = manifest;
+          const required = 'Update to Canopy ' + version + ' to continue.';
+          const feed = makeFeed({ version, notes: 'Required update rehearsal', zip: { sha256: '0'.repeat(64), size: 1 }, required });
+          fs.writeFileSync('dist/update/latest.json', JSON.stringify(withWindows(feed, { version, builds: { x64 } })));
+          '@ | node --input-type=module
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "NEXT=$version" >> $env:GITHUB_ENV
+          'REQUIRED_UPGRADE=1' >> $env:GITHUB_ENV
+          'rehearsal=true' >> $env:GITHUB_OUTPUT
+          "Rehearsing the required update from $previous to $version with the tested x64 package"
+
       - name: Build the next version, for x64 and Arm, as the release does
-        if: matrix.arch == 'x64'
+        if: matrix.arch == 'x64' && steps.published.outputs.rehearsal != 'true'
         id: next
         shell: pwsh
         run: |
@@ -201,12 +246,16 @@ jobs:
           $env:CANOPY_UPDATE_FEED = 'http://127.0.0.1:18765/latest.json'
           try {
             Start-Process -FilePath $exe | Out-Null
-            $ready = Join-Path $updates "$env:NEXT\ready.json"
-            for ($i = 0; $i -lt 180 -and -not (Test-Path $ready); $i++) { Start-Sleep -Seconds 1 }
-            if (-not (Test-Path $ready)) { Get-Content (Join-Path $data 'canopy.log') -Tail 40; throw "Canopy did not download and check $env:NEXT" }
-            "$env:NEXT downloaded and checked after $i s"
-            # Quit as a person would, by closing the window: an update that is ready installs when Canopy quits.
-            Get-Process -Name Canopy | Where-Object { $_.MainWindowHandle -ne 0 } | ForEach-Object { [void]$_.CloseMainWindow() }
+            if ($env:REQUIRED_UPGRADE -ne '1') {
+              $ready = Join-Path $updates "$env:NEXT\ready.json"
+              for ($i = 0; $i -lt 180 -and -not (Test-Path $ready); $i++) { Start-Sleep -Seconds 1 }
+              if (-not (Test-Path $ready)) { Get-Content (Join-Path $data 'canopy.log') -Tail 40; throw "Canopy did not download and check $env:NEXT" }
+              "$env:NEXT downloaded and checked after $i s"
+            }
+            # An ordinary update installs on quit. A required update must restart on its own.
+            if ($env:REQUIRED_UPGRADE -ne '1') {
+              Get-Process -Name Canopy | Where-Object { $_.MainWindowHandle -ne 0 } | ForEach-Object { [void]$_.CloseMainWindow() }
+            }
             $result = Join-Path $updates 'result.json'
             for ($i = 0; $i -lt 240 -and -not (Test-Path $result); $i++) {
               if ($i % 30 -eq 0) { "after $i s:"; Get-CimInstance Win32_Process | Where-Object { $_.Name -in 'Canopy.exe', 'powershell.exe' } | ForEach-Object { "  $($_.ProcessId) $($_.Name) $($_.CommandLine)".Substring(0, [Math]::Min(200, "  $($_.ProcessId) $($_.Name) $($_.CommandLine)".Length)) } }
@@ -222,7 +271,7 @@ jobs:
             if ($listed -ne $env:NEXT) { throw "Installed apps lists $listed" }
             "installed: Canopy.exe and Installed apps say $env:NEXT"
             # The new one opens, says it started, and the old folder goes.
-            Start-Process -FilePath $exe | Out-Null
+            if ($env:REQUIRED_UPGRADE -ne '1') { Start-Process -FilePath $exe | Out-Null }
             $started = Join-Path $updates 'started.json'
             for ($i = 0; $i -lt 90 -and -not ((Test-Path $started) -and (Get-Content $started -Raw) -like "*`"version`":`"$env:NEXT`"*"); $i++) { Start-Sleep -Seconds 1 }
             Start-Sleep -Seconds 8

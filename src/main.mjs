@@ -64,7 +64,7 @@ import { chatTotals } from './chat-totals.mjs';
 import { chatCost } from './chat-cost.mjs';
 import { rememberTools, startedWith, startsWithMemory } from './chat-tools.mjs';
 import { dayActivity } from './day-activity.mjs';
-import { chatPicks, rememberPicks, savedPicks } from './chat-picks.mjs';
+import { chatPicks, chatStartMode, rememberPicks, savedPicks } from './chat-picks.mjs';
 import { codexActivity, lastCodexPicks } from './codex-activity.mjs';
 import { usageHistoryReader } from './usage-history.mjs';
 import { searchChats } from './chat-search.mjs';
@@ -393,6 +393,7 @@ function chatHost() {
     create: (o) => {
       const fork = forkInfo(o.resume);
       const picks = fork?.settings ?? savedPicks(loadState().chatSettings, o.engine ?? 'claude', o.resume);
+      const permissionMode = chatStartMode(picks, o);
       const draftId = fork?.draftId === o.resume ? o.resume : null;
       if (draftId) o = { ...o, resume: null };
       // An Antigravity chat (src/core/agy-session.mjs): the same surface again, the user's own `agy` underneath, spoken
@@ -410,7 +411,7 @@ function chatHost() {
           // environment), and its plan's limits read through the one reader.
           launch: (base, account) => agy.launch(base, account), usage: (account) => agy.usageFor(account),
           accountNotice: (reported, id) => chatLine('antigravity', id, reported),
-          ...picks, permissionMode: fork?.settings.permissionMode ?? o.startMode, allowBypass: !!hostPrefs.allowBypass, appVersion: app.getVersion(),
+          ...picks, permissionMode, allowBypass: !!hostPrefs.allowBypass, appVersion: app.getVersion(),
           extended: ['tasks', 'elicitation'],
           tools: toolRelay, look: lookCapture(), shots, otherChats, chrome: chromeHost.configuration(),
           widgetReport: (callId) => widgetReports.wait(callId),
@@ -445,7 +446,7 @@ function chatHost() {
             if (refused) codexHeld.refresh({ wide: !by });
             return by ? heldText(by.app) : refused ? heldText(null) : null;
           },
-          ...picks, permissionMode: fork?.settings.permissionMode ?? o.startMode, allowBypass: !!hostPrefs.allowBypass, appVersion: app.getVersion(),
+          ...picks, permissionMode, allowBypass: !!hostPrefs.allowBypass, appVersion: app.getVersion(),
           // Canopy Kit (src/core/plugin.mjs): on unless turned off in Settings > General; read as the chat is made.
           canopyKit: kitOn(),
           // 'tasks': the chat's agents, listed for the agents drawer as a Claude chat's are.
@@ -476,7 +477,7 @@ function chatHost() {
       const pinned = startedWith(loadState().chatTools, o.resume);
       const s = new Session({
         ...o, ...picks, claudePath: envInfo.claudePath, findClaudePath: () => envInfo?.claudePath ?? null, env: () => accounts.envFor('claude', { account: s.accountId }), account: accounts.pin('claude'), appVersion: app.getVersion(),
-        allowBypass: !!hostPrefs.allowBypass, extended: ['tasks', 'task-stop', 'elicitation'],
+        permissionMode, allowBypass: !!hostPrefs.allowBypass, extended: ['tasks', 'task-stop', 'elicitation'],
         // Canopy Kit (src/core/plugin.mjs): on unless turned off in Settings > General; read as the chat is made.
         canopyKit: kitOn(),
         // A chat that is reopened gets the tools it started with, whatever the Code Mode switch says now.
@@ -542,8 +543,11 @@ function chatHost() {
         send('sessions:changed');
       }
       const fork = forkInfo(entry.sessionId);
-      if (!fork && (ev.kind === 'init' || ev.kind === 'turn-end' || ev.kind === 'setting' || ev.kind === 'setting-failed')) {
-        savePicks(entry.engine ?? 'claude', ev.sessionId ?? entry.sessionId, session?.settings);
+      if (!fork && session && (ev.kind === 'init' || ev.kind === 'turn-end' || ev.kind === 'setting' ||
+        ev.kind === 'setting-failed' || (ev.kind === 'status' && ev.permissionMode))) {
+        savePicks(entry.engine ?? 'claude', ev.sessionId ?? entry.sessionId, {
+          ...session.settings, permissionMode: session.mode ?? session.settings?.permissionMode,
+        });
       }
       if (fork && ev.kind === 'setting' && !ev.error && ['permissionMode', 'model', 'effort', 'fast', 'codeMode', 'ultracode'].includes(ev.key) && fork.settings[ev.key] !== ev.value) {
         saveState({ chatForks: { ...loadState().chatForks, [entry.sessionId]: { ...fork, settings: { ...fork.settings, [ev.key]: ev.value } } } });
@@ -922,7 +926,7 @@ async function startMove(cwd, resume, opts) {
  */
 async function startBack(cwd, resume, opts) {
   const back = resume && opts?.back && typeof opts.back === 'object' ? opts.back : null;
-  if (!back) return null;
+  if (!back || back.from === resume) return null;
   // Only ever back to a session of the maker that was picked: a chat of another maker is not opened in its place.
   if (typeof back.engine === 'string' && engineToOpen(resume, null) !== back.engine) return { error: MOVE_FAILED };
   const old = typeof back.from === 'string' ? chats?.manager.find({ sessionId: back.from })?.session ?? null : null;
@@ -1366,7 +1370,9 @@ async function openSession(cwd, resume, opts) {
   hostPrefs = prefs;
   const engine = engineToOpen(resume, opts);
   const r = await chatHost().open(cwd, resume, {
-    ...(engine !== 'claude' && { engine, startMode: opts?.permissionMode ?? prefs.defaultMode }),
+    ...(engine !== 'claude' && { engine }),
+    startMode: opts?.permissionMode ?? (engine !== 'claude' ? prefs.defaultMode : undefined),
+    ...(opts?.back && { handoffMode: opts.permissionMode }),
     ...(opts?.handoffKey && { handoffKey: opts.handoffKey }), ...(opts?.handBack && { handBack: opts.handBack }),
   }, { isCurrent });
   if (!r) return null;
@@ -2357,13 +2363,13 @@ handle('session:open', async (cwd, resume, opts) => {
   saveState({ lastFolder: cwd, lastSession: resume || null, lastEngine: engine });
   if (before && before !== r.sid) chats.discardIfUntouched(before);
   const prefs = hostPrefs;
-  const defaults = { picks: chatPicks(r.session.settings), mode: engine !== 'claude' ? r.session.mode : prefs.defaultMode ?? 'default' };
+  const defaults = { picks: chatPicks(r.session.settings), mode: r.session.mode ?? r.session.settings.permissionMode ?? prefs.defaultMode ?? 'default' };
   if (r.reused) {
     // Still live (maybe mid-turn): hand back its state, like a reattach, instead of restarting it.
     const snap = { ...r.session.snapshot(), ...queueSnap(r.sid) };
     const [history, held] = await Promise.all([historyOf(snap.sessionId, cwd, r.sid), heldAsk]);
     if (!isCurrent()) return { error: 'Another chat was opened.' };
-    if (!snap.settings.permissionMode) snap.settings.permissionMode = prefs.defaultMode ?? 'default';
+    if (!snap.settings.permissionMode) snap.settings.permissionMode = defaults.mode;
     return { ok: true, sid: r.sid, reused: true, engine, live: { cwd, ...snap, engine, history }, defaults, held, ...keptFor(r.sid, snap.sessionId, history) };
   }
   const [history, held] = await Promise.all([historyOf(resume, cwd, r.sid), heldAsk]);
@@ -2451,7 +2457,9 @@ handle('pane:open', async (cwd, resume, opts) => {
   const asked = engineToOpen(resume, opts);
   await recoverPicks(asked, resume);
   const r = await chatHost().openPane(cwd, resume, {
-    ...(asked !== 'claude' && { engine: asked, startMode: opts?.permissionMode ?? hostPrefs.defaultMode }),
+    ...(asked !== 'claude' && { engine: asked }),
+    startMode: opts?.permissionMode ?? (asked !== 'claude' ? hostPrefs.defaultMode : undefined),
+    ...(opts?.back && { handoffMode: opts.permissionMode }),
     ...(moved && { handoffKey: moved.key }), ...(back?.text && { handBack: back.text }),
   });
   if (back?.text && r.reused) r.session.handBack?.(back.text);
@@ -2462,7 +2470,7 @@ handle('pane:open', async (cwd, resume, opts) => {
   else if (resume && engine === 'antigravity') chats.setTitle(resume, agyChats.titleOf(resume));
   else if (resume) nameChat(resume, cwd);
   if (typeof opts?.replace === 'string' && opts.replace !== r.sid) chats.discardIfUntouched(opts.replace, { pane: true });
-  const defaults = { picks: chatPicks(r.session.settings), mode: engine !== 'claude' ? r.session.mode : hostPrefs.defaultMode ?? 'default' };
+  const defaults = { picks: chatPicks(r.session.settings), mode: r.session.mode ?? r.session.settings.permissionMode ?? hostPrefs.defaultMode ?? 'default' };
   const heldAsk = heldCheck(resume);
   if (r.reused) {
     // Still live (maybe mid-turn, maybe the chat on the main screen): its state as it is, like a reattach.

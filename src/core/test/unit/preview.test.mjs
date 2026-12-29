@@ -294,3 +294,18 @@ test('show_file on Windows: a file on another computer is refused before it is l
   const mac = await runShowFile({ path: '//host/share/x.pdf' }, { cwd: '/Users/sam/app', platform: 'darwin', home: '/Users/sam' });
   assert.match(mac.content[0].text, /There is no file at \/\/host\/share\/x\.pdf/, 'a Mac: an ordinary path that is not there');
 });
+
+test('serve: a picture a reply names, wherever it is; nothing else, and never one on another computer', async () => {
+  const s = await scene();
+  const at = (p) => `canopy-preview://reply/?path=${encodeURIComponent(p)}`;
+  try {
+    const pic = path.join(s.project, 'my #1 plot.png');
+    assert.equal(s.p.serve(at(pic)), pic);
+    assert.equal(s.p.serve(at('~/a.png')), path.join(s.root, 'home', 'a.png'));
+    for (const p of ['/etc/hosts', '/a/page.html', 'a.png', '', 'https://example.org/a.png']) assert.equal(s.p.serve(at(p)), null, p);
+    const win = createPreview({ dir: path.join(s.root, 'data'), home: s.root, platform: 'win32', send() {} });
+    for (const p of ['\\\\host\\share\\a.png', '//host/share/a.png', '\\/host/a.png', '\\\\?\\UNC\\host\\a.png', '\\??\\UNC\\host\\a.png', 'file://host/a.png', ' //host/a.png']) {
+      assert.equal(win.serve(at(p)), null, p);
+    }
+  } finally { await s.done(); }
+});

@@ -120,18 +120,17 @@ function savedModel(store: Store, history: readonly unknown[]): string {
 
 // Defaults seed a new chat or an explicit handoff. Main has already restored a resumed session's own
 // settings before warming the engine, so never re-send the last choices made in another chat.
-export function applyChoices(store: Store, engine: Engine | undefined, history?: readonly unknown[] | null, permissionMode?: string, restored?: ChatPicks) {
+export function applyChoices(store: Store, engine: Engine | undefined, history?: readonly unknown[] | null, restored?: ChatPicks) {
   store.setEngine(engine);
-  const fork = (history ?? []).find(e => (e as { kind?: string })?.kind === 'fork-origin') as { settings?: ChatPicks & { permissionMode?: string; codeMode?: boolean } } | undefined;
+  const fork = (history ?? []).find(e => (e as { kind?: string })?.kind === 'fork-origin') as { settings?: ChatPicks & { codeMode?: boolean } } | undefined;
   if (history) {
     const c = fork?.settings ?? restored ?? {};
     const claude = store.meta.engine === 'claude';
     const model = c.model || (claude ? savedModel(store, history) : '');
     store.setMeta({ pick: model || null, effortPref: c.effort ?? null, effort: c.effort ?? null, fastPref: c.fast ?? null, ultracode: !!c.ultracode,
-      ...(fork?.settings && { mode: fork.settings.permissionMode ?? store.meta.mode, codePref: fork.settings.codeMode ?? null }) });
+      ...(fork?.settings && { codePref: fork.settings.codeMode ?? null }) });
     if (fork?.settings) return;
     if (model && !c.model) store.set('model', model);
-    if (permissionMode && store.meta.mode !== permissionMode) store.set('permissionMode', permissionMode);
     if (claude && choices.codeMode) store.set('codeMode', true);
     return;
   }
@@ -139,7 +138,6 @@ export function applyChoices(store: Store, engine: Engine | undefined, history?:
   if (own) {
     const c = choices[own] ?? {};
     const row = engineRow(engine!, c.model);
-    if (permissionMode && store.meta.mode !== permissionMode) store.set('permissionMode', permissionMode);
     const effort = row ? keepEffort(row, c.effort) : c.effort;
     store.setMeta({ pick: c.model || null, effortPref: effort ?? null });
     if (c.model) store.set('model', c.model);
@@ -151,7 +149,6 @@ export function applyChoices(store: Store, engine: Engine | undefined, history?:
   store.setMeta({ pick: model || null, effortPref: choices.effort ?? null, ultracode: !!choices.ultracode });
   if (model) store.set('model', model);
   if (choices.effort) store.set('effort', choices.effort);
-  if (permissionMode) store.set('permissionMode', permissionMode);
   if (typeof choices.fast === 'boolean') { store.set('fast', choices.fast); store.setMeta({ fastPref: choices.fast }); }
   if (choices.ultracode) store.set('ultracode', true);
   // A new chat takes the choice. A reopened one keeps the tools it started with, and says so in its answer.

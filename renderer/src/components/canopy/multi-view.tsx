@@ -222,7 +222,7 @@ function ChatPane({ pane, focused, visible, onSid, onSession, onMoveRefused }: C
     // Gone back to the session the other maker already has in this chat's thread (lib/move.ts).
     const back = resume && pane.back?.to === resume ? pane.back : undefined;
     const permissionMode = (move ?? back)?.mode ?? choices.mode;
-    const backAsk = back && back.from !== resume ? { from: back.from, fromModel: back.fromModel, toModel: back.toModel, engine: back.engine } : undefined;
+    const backAsk = back ? { from: back.from, fromModel: back.fromModel, toModel: back.toModel, engine: back.engine } : undefined;
     const ask: OpenOpts = { ...(!resume && asked !== 'claude' && { engine: asked }), ...(replace.current && { replace: replace.current }), ...(move && { move }), ...(backAsk && { back: backAsk }), ...(permissionMode && { permissionMode }) };
     replace.current = undefined;
     (async () => {
@@ -248,13 +248,13 @@ function ChatPane({ pane, focused, visible, onSid, onSession, onMoveRefused }: C
         for (const ev of live.pending ?? []) store.handle(ev);
         store.setQueue(live.queue, live.queueV);
         if (Array.isArray(live.tasks)) store.setMeta({ tasks: live.tasks as never });
-        if (back) applyChoices(store, r.engine ?? live.engine, null, back.mode); // it takes the model you picked
+        if (back) {
+          if (back.mode && back.mode !== store.meta.mode) store.set('permissionMode', back.mode);
+          applyChoices(store, r.engine ?? live.engine);
+        }
       } else {
-        // A chat starting here takes your current choices for its maker, like opening one on the main screen.
-        // Another engine than Claude Code (Codex) is started in the mode asked for, and its open says the mode it took.
-        const ownMode = !!r.engine && r.engine !== 'claude';
-        store.setMeta({ sessionId: resume, mode: (ownMode ? r.defaults?.mode : permissionMode ?? r.defaults?.mode) ?? null, accountId: r.accountId });
-        applyChoices(store, r.engine, resume && !back ? r.history ?? [] : null, permissionMode, r.defaults?.picks);
+        store.setMeta({ sessionId: resume, mode: r.defaults?.mode ?? null, accountId: r.accountId });
+        applyChoices(store, r.engine, resume && !back ? r.history ?? [] : null, r.defaults?.picks);
         store.loadHistory(r.history ?? []);
       }
       // Events that came while it opened, except those its snapshot already covers.

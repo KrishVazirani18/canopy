@@ -5,6 +5,7 @@
 // the Markdown renderer.
 import { toast } from 'sonner';
 import { api } from './api';
+import { windowsCodePath } from './reply-file-links';
 import { feature } from './telemetry';
 import { systemWords } from './platform';
 
@@ -18,6 +19,7 @@ export async function openReplyPath(path: string, reveal: boolean, source: Eleme
 const PATH = /^(?:~|\.{1,2})?\/?(?:[\w.@+-]+\/)*[\w.@+-]+(?::\d+(?::\d+)?)?$/;
 function asPath(text: string): string | null {
   const t = text.trim();
+  if (t.length <= 300 && windowsCodePath(t)) return windowsCodePath(t);
   if (t.length < 3 || t.length > 300 || /\s/.test(t) || /^[a-z]+:\/\//i.test(t) || t.startsWith('--') || t.startsWith('@')) return null; // flags, npm scopes
   if (!PATH.test(t)) return null;
   const bare = t.replace(/:\d+(?::\d+)?$/, '');

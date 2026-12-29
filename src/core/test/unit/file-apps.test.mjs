@@ -80,11 +80,11 @@ test('local document links resolve against their own chat before Markdown normal
   const link = href => ({ type: 'element', tagName: 'a', properties: { href }, children: [] });
   const nodes = ['notes.md', '../guide.md#part', 'https://example.org/notes.md', '/tmp/notes.md', '#part'].map(link);
   const image = { type: 'element', tagName: 'img', properties: { src: 'photo.png' }, children: [] };
-  rehypeLocalFileLinks('/work/My #1 project')()({ type: 'root', children: [...nodes, image] });
+  rehypeLocalFileLinks({ cwd: '/work/My #1 project' })({ type: 'root', children: [...nodes, image] });
   assert.deepEqual(nodes.map(n => n.properties.href), [
     '/work/My%20%231%20project/notes.md', '/work/My%20%231%20project/../guide.md#part', 'https://example.org/notes.md', '/tmp/notes.md', '#part',
   ]);
-  assert.equal(image.properties.src, 'photo.png');
+  assert.equal(image.properties.src, '/work/My%20%231%20project/photo.png', 'a picture is found the same way');
   assert.equal(localReplyPath(nodes[0].properties.href), '/work/My #1 project/notes.md');
   for (const url of ['//example.org/file.md', 'https://example.org/file.md', 'file:///a.md', '#part', '%ab.md']) assert.equal(localReplyPath(url), null);
 });
@@ -92,7 +92,7 @@ test('local document links resolve against their own chat before Markdown normal
 test('a file:/// link (Antigravity writes them) is the local path it names, not a blocked link', () => {
   const link = href => ({ type: 'element', tagName: 'a', properties: { href }, children: [] });
   const nodes = ['file:///Users/sam/My%20Project/src/main.mjs', 'file:///tmp/a.txt#L4', 'file://localhost/tmp/b.md', 'file://other-host/tmp/c.md', 'file:///'].map(link);
-  rehypeLocalFileLinks(null)()({ type: 'root', children: nodes });
+  rehypeLocalFileLinks({ cwd: null })({ type: 'root', children: nodes });
   assert.deepEqual(nodes.map(n => n.properties.href), ['/Users/sam/My%20Project/src/main.mjs', '/tmp/a.txt#L4', '/tmp/b.md', 'file://other-host/tmp/c.md', '/']);
   assert.equal(localReplyPath(nodes[0].properties.href), '/Users/sam/My Project/src/main.mjs', 'it opens as any local path does');
   assert.equal(localReplyPath(nodes[1].properties.href), '/tmp/a.txt');

@@ -393,6 +393,24 @@ test('warm starts the process once and publishes one full meta per process', { s
   assert.ok(!JSON.stringify(w.events).includes('fake-messaging.sock'), 'the messaging socket path is never forwarded');
 });
 
+test('startup metadata cannot overwrite a mode change made while it was loading', { skip: missing }, async () => {
+  const { promise: loading, resolve: allowModels } = Promise.withResolvers();
+  const { promise: started, resolve: requestedModels } = Promise.withResolvers();
+  const { s, fake, w } = make({}, { controls: {
+    initializationResult: () => ({ current_permission_mode: 'default' }),
+    supportedModels: () => { requestedModels(); return loading; },
+  } });
+  const warm = s.warm();
+  await within(started, 2000, 'waiting for Claude models');
+  try {
+    assert.equal((await s.set('permissionMode', 'auto')).ok, true);
+  } finally { allowModels([]); }
+  assert.equal((await warm).ok, true);
+  assert.equal(w.of('meta').at(-1).mode, 'auto');
+  assert.equal(s.snapshot().settings.permissionMode, 'auto');
+  assert.equal(fake.current.mode, 'auto');
+});
+
 test('snapshot keeps the old fields and adds the reload state', { skip: missing }, async () => {
   const { s, fake, w } = make({ model: 'haiku' }, { reply: async (_msgs, run) => { await run.useTool('Write', { file_path: '/tmp/a', content: 'x' }); run.say('done'); } });
   const fresh = s.snapshot();
@@ -977,6 +995,47 @@ test('a background agent counts like a workflow: chat free, its own output does 
   await turnEnd(w, mark);
   assert.equal(w.of('busy').at(-1).busy, false, 'free again once that reply is done, agent still running');
   assert.equal(s.snapshot().tasks[0].status, 'running');
+});
+
+// A reply that ends with an agent still running, frame by frame as Claude Code sends them.
+async function replyBesideAgent({ task = {}, end }) {
+  const { s, fake, w } = make({ extended: ['tasks'] }, { stateEvents: true, auto: false });
+  const { id } = s.send('start an agent');
+  await settle();
+  const f = fake.current;
+  const life = (uuid, state) => f.emit({ type: 'command_lifecycle', command_uuid: uuid, state });
+  f.emit({ type: 'system', subtype: 'session_state_changed', state: 'running' });
+  life(id, 'queued'); life(id, 'started');
+  f.emit({ ...f.init(), user_message_uuids: [id] });
+  f.emit({ type: 'system', subtype: 'background_tasks_changed', tasks: [{ task_id: 'ag1', task_type: 'local_agent', description: 'Probe', ...task }] });
+  f.emit({ type: 'system', subtype: 'task_started', task_id: 'ag1', task_type: 'local_agent', description: 'Probe', is_backgrounded: true, ...task });
+  await settle();
+  assert.equal(w.of('busy').at(-1).busy, true, 'busy while the reply runs');
+  await end({ s, f, id, life });
+  await settle();
+  assert.equal(s.busy, true, 'Claude Code itself is still running');
+  assert.equal(w.of('busy').at(-1).busy, false, 'the chat is free, so what is queued goes out');
+}
+
+test('a send closed after the reply\'s result frees the chat, with an agent still running', { skip: missing }, async () => {
+  await replyBesideAgent({ end: ({ f, id, life }) => {
+    f.emit(f.result([id], { user_message_uuid: undefined, user_message_uuids: undefined }));
+    life(id, 'completed');
+  } });
+  // A steered message the result does not name: only its own completed frame closes it.
+  await replyBesideAgent({ end: async ({ s, f, id, life }) => {
+    const steer = s.send('and this').id;
+    await settle();
+    life(steer, 'queued'); life(steer, 'started');
+    f.emit(f.result([id]));
+    life(id, 'completed'); life(steer, 'completed');
+  } });
+});
+
+test('a housekeeping task or a paused one does not hold the chat busy after the reply', { skip: missing }, async () => {
+  const end = ({ f, id, life }) => { f.emit(f.result([id])); life(id, 'completed'); };
+  await replyBesideAgent({ task: { ambient: true }, end });
+  await replyBesideAgent({ end: (c) => { c.f.emit({ type: 'system', subtype: 'task_updated', task_id: 'ag1', patch: { status: 'paused' } }); end(c); } });
 });
 
 test('background work ending leaves the chat idle once Claude Code reports idle', { skip: missing }, async () => {

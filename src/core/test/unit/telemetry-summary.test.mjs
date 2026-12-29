@@ -475,10 +475,11 @@ test('one run reads only so much: a big first scan is finished over several runs
       const when = new Date(Date.parse(at(10, '10:00')) + i * 60_000); // p7 is the newest
       utimesSync(file, when, when);
     });
+    const now = Date.parse(at(12));
     const budget = { bytes: 1 }; // any read goes over it, so each run reads exactly one file
     const runs = [];
     for (let i = 0; i < ids.length + 1; i++) {
-      const days = await m.days({ budget });
+      const days = await m.days({ budget, now });
       runs.push([days[0].msgs_claude_terminal, days.stats.scanned, days.stats.partial]);
     }
     assert.deepEqual(runs.slice(0, 3), [[1, 1, true], [2, 1, true], [3, 1, true]]);
@@ -486,11 +487,11 @@ test('one run reads only so much: a big first scan is finished over several runs
     assert.deepEqual(runs.at(-1), [8, 0, false]);
     // Newest first: after one run on a fresh cache, the file read is the one written last.
     rmSync(m.cacheFile);
-    await m.days({ budget });
+    await m.days({ budget, now });
     assert.deepEqual(Object.keys(JSON.parse(readFileSync(m.cacheFile, 'utf8')).files).map((f) => path.basename(path.dirname(f))), ['-Users-me-p7']);
     // Out of time is out of budget too.
     rmSync(m.cacheFile);
-    const noTime = await m.days({ budget: { ms: 0 } });
+    const noTime = await m.days({ budget: { ms: 0 }, now });
     assert.deepEqual([noTime.stats.scanned, noTime.stats.partial, noTime.stats.left], [0, true, 8]);
   } finally { m.done(); }
 });
